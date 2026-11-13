@@ -111,18 +111,13 @@ class Packer
     void set_codec(Codec codec)
     {
         codec_ = codec;
-        dtshd_core_only_ = 0;
+        reset();
+        truehd_samples_per_unit_ = 0;
         dtshd_notices_given_ = 0;
         drops_logged_ = 0;
         notice_.clear();
     }
     Codec codec() const { return codec_; }
-
-    // A seek: ends a DTS-HD core-only fallback, as mpv does (it makes a new spdif muxer).
-    void reset()
-    {
-        dtshd_core_only_ = 0;
-    }
 
     // A change worth one log line (DTS-HD falling back to its core or dropping frames,
     // data dropped once per reason and stream), once, or "".
@@ -133,11 +128,24 @@ class Packer
         return notice;
     }
 
+    // A seek: ends a DTS-HD core-only fallback, as mpv does (it makes a new spdif muxer),
+    // and drops a half-built TrueHD MAT frame: the next access unit starts a new frame.
+    void reset()
+    {
+        dtshd_core_only_ = 0;
+        mat_filled_ = 0;
+        truehd_prev_size_ = 0;
+        truehd_prev_time_ = 0;
+    }
+
     // Appends the next burst built from `data` starting at *cursor to `out`
     // and advances *cursor. Returns false at the end of data or on an incomplete/
     // uncarriable frame (then *error says why if fatal). A frame that can never go out (a
     // damaged header, too big for its burst) is dropped instead: it returns true with
     // nothing appended and *cursor past that frame's sync word, or past the frames dropped.
+    // TrueHD: takes access units until one completes a MAT frame; units left
+    // over at the end of `data` are kept for the next frame, so it can return
+    // true with nothing appended.
     bool next_burst(Span<std::uint8_t> data, std::size_t *cursor,
                     std::vector<std::uint8_t> *out, const char **error,
                     bool flush = false);
@@ -185,6 +193,14 @@ class Packer
     unsigned dtshd_notices_given_ = 0; // DtshdNotice bits already logged for this stream
     unsigned drops_logged_ = 0;        // one bit per Drop
     std::string notice_;
+    bool add_truehd_unit(const std::uint8_t *unit, std::size_t size, std::vector<std::uint8_t> *out);
+
+    // The MAT frame being filled, and FFmpeg's state for placing the next access unit.
+    std::vector<std::uint8_t> mat_;
+    std::size_t mat_filled_ = 0;
+    std::size_t truehd_prev_size_ = 0;
+    std::uint16_t truehd_prev_time_ = 0;
+    int truehd_samples_per_unit_ = 0;
 };
 
 // Writes one burst: header words Pa Pb Pc Pd, the payload as big-endian
