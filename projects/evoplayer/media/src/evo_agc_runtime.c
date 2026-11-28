@@ -3789,7 +3789,7 @@ static int agc_upscale_run(const agc_up_plan_t *pl, int64_t pts_us)
     int rc = 0;
 
     int key[13];
-    key[0] = pl->mode; key[1] = pl->net; key[2] = pl->deep;
+    key[0] = pl->mode; key[1] = pl->net; key[2] = 0;   /* no 10-bit upscale path on main yet */
     key[3] = (int)sw; key[4] = (int)sh;
     key[5] = pl->x0; key[6] = pl->y0; key[7] = pl->x1; key[8] = pl->y1;
     key[9] = g_deep_black_mode; key[10] = g_hdr_peak_nits; key[11] = g_hdr_map_mode;
