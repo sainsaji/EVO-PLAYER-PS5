@@ -373,9 +373,9 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
         break;
 
     case SettingKey::AiNetwork:
-        d = valueDef(key, "AI NETWORK", "BIGGER IS SHARPER BUT HEAVIER - MAXIMUM IS FOR PS5 PRO",
-                     "../icons/icon_brain.png", 4, static_cast<int>(settings->getAiNetwork()));
-        for (int i = 0; i < 4; ++i)
+        d = valueDef(key, "AI NETWORK", "BIGGER IS SHARPER BUT HEAVIER - MAXIMUM IS FOR PS5 PRO, MAXIMUM+ ADDS RESTORE FOR ANIME",
+                     "../icons/icon_brain.png", 5, static_cast<int>(settings->getAiNetwork()));
+        for (int i = 0; i < 5; ++i)
             d.opt_label[i] = settings->getAiNetworkName(static_cast<AiNetwork>(i));
         /* Only AI runs a network; Sharp (FSR 1) and Off have nothing to pick. */
         if (settings->getUpscaler() != Upscaler::AI) {
@@ -484,10 +484,15 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
     case SettingKey::AiRestore:
         d = toggleDef(key, "AI RESTORE",
                       "CLEANS BLUR AND NOISE IN ANIME BEFORE THE AI UPSCALE",
-                      "../icons/icon_brain.png", settings->isAiRestoreEnabled());
+                      "../icons/icon_brain.png",
+                      settings->isAiRestoreEnabled() || settings->getAiNetwork() == AiNetwork::MaximumPlus);
         if (settings->getUpscaler() != Upscaler::AI) {
             d.disabled = true;
             d.detail = "ONLY USED WHEN UPSCALING IS SET TO AI";
+        } else if (settings->getAiNetwork() == AiNetwork::MaximumPlus) {
+            /* MAXIMUM+ is Maximum with Restore always on. */
+            d.disabled = true;
+            d.detail = "ALWAYS ON WITH AI NETWORK MAXIMUM+";
         }
         break;
 
