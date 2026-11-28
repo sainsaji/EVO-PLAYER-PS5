@@ -137,6 +137,36 @@ void make_adts_header(uint8_t *header, int sample_rate, int channels, size_t aac
 extern "C"
 {
 
+// One line per reason per stream, then a count every 256 drops, so a damaged
+// stream is visible in evo.log without flooding it (#252). Under g_pt_mutex.
+static const char *g_pt_drop_seen[8];
+static unsigned g_pt_drops;
+
+static void pt_note_drop(const char *reason)
+{
+    ++g_pt_drops;
+    for (const char *&seen : g_pt_drop_seen)
+    {
+        if (seen == reason)
+            break;
+        if (!seen)
+        {
+            seen = reason;
+            evo_boot_log("[PT] dropped: %s (%s)", reason, pt::codec_name(g_pt_codec));
+            return;
+        }
+    }
+    if ((g_pt_drops & 255) == 0)
+        evo_boot_log("[PT] %u frames dropped so far", g_pt_drops);
+}
+
+static void pt_reset_drops()
+{
+    for (const char *&seen : g_pt_drop_seen)
+        seen = nullptr;
+    g_pt_drops = 0;
+}
+
 int evo_pt_probe_sink_support(int av_codec_id)
 {
     const pt::Codec codec = codec_from_av(av_codec_id);
@@ -223,6 +253,7 @@ int evo_pt_open(int av_codec_id)
     g_pt_grain_queue.clear();
     g_pt_pending.clear();
     g_pt_active = 1;
+    pt_reset_drops();
     pthread_mutex_unlock(&g_pt_mutex);
 
     evo_boot_log("[PT] Bitstream passthrough started successfully on handle %d", handle);
@@ -267,6 +298,7 @@ void evo_pt_reset(void)
     g_pt_stream_buf.clear();
     g_pt_grain_queue.clear();
     g_pt_pending.clear();
+    pt_reset_drops();
     pthread_mutex_unlock(&g_pt_mutex);
     evo_boot_log("[PT] Queues flushed (seek)");
 }
@@ -309,6 +341,8 @@ int evo_pt_push_packet(const uint8_t *data, size_t size, int sample_rate, int ch
         }
 
         cursor += consumed;
+        if (error)
+            pt_note_drop(error);
 
         // Split the generated IEC 61937 burst into port grains. A burst that
         // is not a whole number of grains (a 61440-byte MAT burst is 3.75
@@ -329,6 +363,16 @@ int evo_pt_push_packet(const uint8_t *data, size_t size, int sample_rate, int ch
     if (cursor > 0)
     {
         g_pt_stream_buf.erase(g_pt_stream_buf.begin(), g_pt_stream_buf.begin() + cursor);
+    }
+
+    // Last guard (#252): 128 KiB is more than any frame, and more than the
+    // TrueHD units of one MAT frame. Data that has held no frame for that long
+    // never will (TrueHD units out of step, say), so drop it and search on.
+    constexpr size_t kNoFrameLimit = 128 * 1024;
+    if (g_pt_stream_buf.size() > kNoFrameLimit)
+    {
+        pt_note_drop("no frame in 128 KiB of data");
+        g_pt_stream_buf.erase(g_pt_stream_buf.begin(), g_pt_stream_buf.end() - 16);
     }
 
     pthread_mutex_unlock(&g_pt_mutex);

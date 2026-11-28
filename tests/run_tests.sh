@@ -95,6 +95,8 @@ SRCS=(
     "${CORE}/src/services/ReleaseName.cpp"
     "${REPO_ROOT}/tests/test_web_url.cpp"
     "${EVO}/src/evo_web_url.c"
+    "${REPO_ROOT}/tests/test_iec61937.cpp"
+    "${CORE}/src/audio/iec61937.cpp"
     "${REPO_ROOT}/tests/test_dovi_fel.cpp"
     "${MEDIA}/src/evo_dovi_fel.c"
     "${REPO_ROOT}/tests/test_cast_dial.cpp"

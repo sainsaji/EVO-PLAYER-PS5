@@ -71,9 +71,12 @@ struct Frame
     int blocks = 0;         // E-AC-3: audio blocks (6 make one burst)
     bool dependent = false; // E-AC-3 dependent substream (7.1 extension)
     int bsmod = 0;          // AC-3 bitstream mode, goes into the burst header
+    bool bad = false;       // the header is damaged: more data can never make it a frame
 };
 
-// Size and kind of the frame at `at`, or size 0 if there is no valid frame.
+// Size and kind of the frame at `at`, or size 0 if there is no valid frame:
+// with `bad` set when the header is damaged, clear when the frame has not all
+// arrived yet.
 Frame parse_frame(Codec codec, Span<std::uint8_t> data, std::size_t at);
 
 // Splits an elementary stream into bursts, each exactly as long as the
@@ -89,8 +92,11 @@ class Packer
     Codec codec() const { return codec_; }
 
     // Appends the next burst built from `data` starting at *cursor to `out`
-    // and advances *cursor. Returns false at the end of data or on an incomplete/
-    // uncarriable frame (then *error says why if fatal).
+    // and advances *cursor. Returns false when it needs more data. A frame
+    // that can never be sent (damaged header, too big for its burst) is
+    // dropped: it returns true, appends nothing, moves *cursor past it and sets
+    // *error to the reason (#252). A damaged frame costs that frame, not the
+    // rest of the stream.
     bool next_burst(Span<std::uint8_t> data, std::size_t *cursor,
                     std::vector<std::uint8_t> *out, const char **error,
                     bool flush = false);

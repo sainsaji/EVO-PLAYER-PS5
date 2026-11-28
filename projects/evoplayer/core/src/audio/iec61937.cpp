@@ -89,6 +89,57 @@ bool is_sync_any(Codec codec, Span<std::uint8_t> d, std::size_t at)
     }
 }
 
+// The DTS core header up to pcmr_code, with the CRC word if present.
+constexpr std::size_t kDtsHeaderBytes = 16;
+
+struct BitReader
+{
+    Span<std::uint8_t> d;
+    std::size_t bit;
+    unsigned get(int n)
+    {
+        unsigned v = 0;
+        for (int i = 0; i < n; ++i, ++bit)
+            v = (v << 1) | ((d[bit >> 3] >> (7 - (bit & 7))) & 1u);
+        return v;
+    }
+};
+
+// The checks of FFmpeg's ff_dca_parse_core_frame_header (libavcodec/dca.c).
+bool dts_header_ok(Span<std::uint8_t> d, std::size_t at)
+{
+    static const bool kRate[16] = {false, true, true, true, false, false, true, true,
+                                   true, false, false, true, true, true, false, false};
+    static const bool kPcmRes[8] = {true, true, true, true, false, true, true, false};
+    BitReader br{d, at * 8 + 32};
+    br.get(1);                              // normal_frame
+    if (br.get(5) + 1 != 32) return false;  // deficit samples
+    const bool crc = br.get(1) != 0;
+    if ((br.get(7) + 1) & 7) return false;  // PCM blocks: a whole number of subband blocks
+    if (br.get(14) + 1 < 96) return false;  // frame size
+    if (br.get(6) >= 10) return false;      // audio mode
+    if (!kRate[br.get(4)]) return false;    // sample rate
+    br.get(5);                              // bit rate
+    if (br.get(1)) return false;            // reserved
+    br.get(4);                              // drc, ts, aux, hdcd
+    br.get(5);                              // ext audio type + present, sync_ssf
+    if (br.get(2) == 3) return false;       // LFE flag
+    br.get(1);                              // predictor history
+    if (crc) br.get(16);
+    br.get(7);                              // filter, encoder rev, copy history
+    return kPcmRes[br.get(3)];              // source PCM resolution
+}
+
+// TrueHD has no sync word on every unit; the major sync word (F8 72 6F BA,
+// right after the unit's 4 header bytes) starts a unit every few units.
+std::size_t truehd_next_major_sync(Span<std::uint8_t> d, std::size_t from)
+{
+    for (std::size_t u = from; u + 8 <= d.size(); ++u)
+        if (d[u + 4] == 0xF8 && d[u + 5] == 0x72 && d[u + 6] == 0x6F && d[u + 7] == 0xBA)
+            return u;
+    return static_cast<std::size_t>(-1);
+}
+
 } // namespace
 
 const char *codec_name(Codec codec)
@@ -154,12 +205,20 @@ Frame parse_frame(Codec codec, Span<std::uint8_t> d, std::size_t at)
         if (!is_ac3_sync(d, at))
             return f;
         const int bsid = d[at + 5] >> 3;
+        if (bsid > 16)
+        {
+            f.bad = true;
+            return f;
+        }
         if (bsid <= 10)
         {
             const int fscod = d[at + 4] >> 6;
             const int frmsizecod = d[at + 4] & 0x3F;
             if (fscod > 2 || frmsizecod > 37)
+            {
+                f.bad = true;
                 return f;
+            }
             f.size = static_cast<std::size_t>(kAc3Words[frmsizecod][fscod]) * 2;
             f.samples = 1536;
             f.blocks = 6;
@@ -170,7 +229,12 @@ Frame parse_frame(Codec codec, Span<std::uint8_t> d, std::size_t at)
             const int strmtyp = d[at + 2] >> 6;
             const int frmsiz = ((d[at + 2] & 7) << 8) | d[at + 3];
             const int fscod = d[at + 4] >> 6;
-            const int numblkscod = (d[at + 4] >> 4) & 3;
+            const int numblkscod = (d[at + 4] >> 4) & 3; // fscod2 when fscod is 3
+            if (strmtyp == 3 || (frmsiz + 1) * 2 < 7 || (fscod == 3 && numblkscod == 3))
+            {
+                f.bad = true;
+                return f;
+            }
             f.size = static_cast<std::size_t>(frmsiz + 1) * 2;
             f.blocks = fscod == 3 ? 6 : kEac3Blocks[numblkscod];
             f.samples = f.blocks * 256;
@@ -181,6 +245,13 @@ Frame parse_frame(Codec codec, Span<std::uint8_t> d, std::size_t at)
     {
         if (!is_dts_sync(d, at))
             return f;
+        if (at + kDtsHeaderBytes > d.size())
+            return f; // the header has not all arrived
+        if (!dts_header_ok(d, at))
+        {
+            f.bad = true;
+            return f;
+        }
         const int nblks = ((d[at + 4] & 1) << 6) | (d[at + 5] >> 2);
         const int fsize = (((d[at + 5] & 3) << 12) | (d[at + 6] << 4) | (d[at + 7] >> 4)) + 1;
         f.samples = (nblks + 1) * 32;
@@ -191,6 +262,11 @@ Frame parse_frame(Codec codec, Span<std::uint8_t> d, std::size_t at)
         if (!is_adts_sync(d, at))
             return f;
         const int length = ((d[at + 3] & 3) << 11) | (d[at + 4] << 3) | (d[at + 5] >> 5);
+        if (length < 7)
+        {
+            f.bad = true; // shorter than its own header
+            return f;
+        }
         f.size = static_cast<std::size_t>(length);
         f.samples = ((d[at + 6] & 3) + 1) * 1024; // raw data blocks in the frame
     }
@@ -202,6 +278,12 @@ Frame parse_frame(Codec codec, Span<std::uint8_t> d, std::size_t at)
             return f;
         f.size = ((static_cast<std::size_t>(d[at] & 0x0F) << 8) | d[at + 1]) * 2;
         f.samples = 40;
+        if (f.size < 4)
+        {
+            f.bad = true; // a unit is at least its length and timing words
+            f.size = 0;
+            return f;
+        }
     }
     if (at + f.size > d.size())
         f.size = 0;
@@ -250,6 +332,24 @@ bool Packer::next_burst(Span<std::uint8_t> d, std::size_t *cursor,
         return false;
 
     const Frame first = parse_frame(codec_, d, *cursor);
+    if (first.bad)
+    {
+        // A damaged header never becomes a frame (#252): skip it and search on.
+        if (codec_ == Codec::truehd)
+        {
+            *error = "TrueHD access unit with a damaged length";
+            const std::size_t u = truehd_next_major_sync(d, *cursor + 1);
+            *cursor = u != static_cast<std::size_t>(-1) ? u : std::max(*cursor + 1, d.size() > 7 ? d.size() - 7 : d.size());
+        }
+        else
+        {
+            *error = codec_ == Codec::dts ? "DTS frame with a damaged header"
+                     : codec_ == Codec::aac ? "AAC frame with a damaged header"
+                     : "AC-3 / E-AC-3 frame with a damaged header";
+            *cursor += 1;
+        }
+        return true;
+    }
     if (first.size == 0)
     {
         // Incomplete frame at the tail of the buffer; wait for more data
@@ -262,7 +362,8 @@ bool Packer::next_burst(Span<std::uint8_t> d, std::size_t *cursor,
         if (first.size + 8 > kBurst)
         {
             *error = "AC-3 frame too large for one burst";
-            return false;
+            *cursor += first.size;
+            return true;
         }
         write_burst(static_cast<std::uint16_t>(kTypeAc3 | (first.bsmod << 8)),
                     static_cast<std::uint16_t>(first.size * 8),
@@ -278,11 +379,21 @@ bool Packer::next_burst(Span<std::uint8_t> d, std::size_t *cursor,
         // in port frames because the port runs at 192 kHz: 6144 stereo frames.
         constexpr std::size_t kBurst = 6144 * 4;
         std::size_t end = *cursor;
+        std::size_t last = *cursor;
         int blocks = 0;
         bool incomplete_tail = false;
+        bool broken = false;
         for (;;)
         {
             const Frame f = parse_frame(codec_, d, end);
+            if (f.bad || (f.size == 0 && end + 6 <= d.size() && !is_ac3_sync(d, end)))
+            {
+                // A damaged header, or bytes that are no frame where the last
+                // frame said the next one starts: its size was wrong, or
+                // stray bytes follow it. More data never fixes either.
+                broken = true;
+                break;
+            }
             if (f.size == 0)
             {
                 incomplete_tail = true;
@@ -292,7 +403,21 @@ bool Packer::next_burst(Span<std::uint8_t> d, std::size_t *cursor,
                 break; // the next independent frame starts the next burst
             if (!f.dependent)
                 blocks += f.blocks;
+            last = end;
             end += f.size;
+        }
+
+        if (broken && blocks < 6 && !flush)
+        {
+            // These frames can never fill their burst. Drop them and search
+            // on from just after the last one's sync word, so a damaged size
+            // costs this burst, not the frames that size covered.
+            std::size_t s = last + 2;
+            while (s + 6 <= d.size() && !is_ac3_sync(d, s))
+                ++s;
+            *cursor = s;
+            *error = "E-AC-3 frame size damaged, or stray bytes after a frame";
+            return true;
         }
 
         if (blocks < 6 && incomplete_tail && !flush)
@@ -305,7 +430,8 @@ bool Packer::next_burst(Span<std::uint8_t> d, std::size_t *cursor,
         if (length + 8 > kBurst)
         {
             *error = "E-AC-3 frames too large for one burst";
-            return false;
+            *cursor = end;
+            return true;
         }
         write_burst(kTypeEac3, static_cast<std::uint16_t>(length),
                     d.subspan(*cursor, length),
@@ -320,13 +446,15 @@ bool Packer::next_burst(Span<std::uint8_t> d, std::size_t *cursor,
         if (first.samples != 1024)
         {
             *error = "AAC frame is not 1024 samples (multi-block ADTS)";
-            return false;
+            *cursor += first.size;
+            return true;
         }
         constexpr std::size_t kBurst = 1024 * 4;
         if (first.size + 8 > kBurst)
         {
             *error = "AAC frame too large for one burst";
-            return false;
+            *cursor += first.size;
+            return true;
         }
         write_burst(kTypeAac, static_cast<std::uint16_t>(((first.size + 1) & ~std::size_t{1}) * 8), // Pd: bits, padded to a whole 16-bit word
                     d.subspan(first.offset, first.size), kBurst, out);
@@ -341,13 +469,28 @@ bool Packer::next_burst(Span<std::uint8_t> d, std::size_t *cursor,
         // unless the stream is ending.
         std::size_t cur = *cursor;
         int available = 0;
+        bool broken = false;
         while (available < kMatAccessUnits)
         {
             const Frame f = parse_frame(codec_, d, cur);
+            if (f.bad)
+            {
+                broken = true;
+                break;
+            }
             if (f.size == 0)
                 break;
             cur += f.size;
             ++available;
+        }
+        if (broken)
+        {
+            // A short MAT frame would run the audio fast, so the units before
+            // the damaged one go too; pick up again at the next major sync.
+            *error = "TrueHD access unit with a damaged length";
+            const std::size_t u = truehd_next_major_sync(d, cur + 1);
+            *cursor = u != static_cast<std::size_t>(-1) ? u : std::max(cur + 1, d.size() > 7 ? d.size() - 7 : d.size());
+            return true;
         }
         if (available == 0 || (available < kMatAccessUnits && !flush))
             return false;
@@ -387,7 +530,8 @@ bool Packer::next_burst(Span<std::uint8_t> d, std::size_t *cursor,
         if (packed == 0)
         {
             *error = "TrueHD access unit does not fit a MAT frame";
-            return false;
+            *cursor += parse_frame(codec_, d, *cursor).size;
+            return true;
         }
 
         write_burst(kTypeTruehd, static_cast<std::uint16_t>(kMatFrameSize),
@@ -412,13 +556,30 @@ bool Packer::next_burst(Span<std::uint8_t> d, std::size_t *cursor,
             break;
         default:
             *error = "DTS frame length not 512, 1024 or 2048 samples";
-            return false;
+            *cursor += first.size;
+            return true;
         }
         const std::size_t burst = static_cast<std::size_t>(first.samples) * 4;
+        if (first.size == burst)
+        {
+            // The frame fills its burst exactly: it goes out alone, with no
+            // preamble, as FFmpeg's spdif muxer sends DTS discs and DTS-in-WAV.
+            const std::size_t start = out->size();
+            out->resize(start + burst, 0);
+            std::uint8_t *b = out->data() + start;
+            for (std::size_t i = 0; i < burst; i += 2)
+            {
+                b[i] = d[first.offset + i + 1];
+                b[i + 1] = d[first.offset + i];
+            }
+            *cursor += first.size;
+            return true;
+        }
         if (first.size + 8 > burst)
         {
             *error = "DTS frame too large for one burst (bitrate too high for type I-III)";
-            return false;
+            *cursor += first.size;
+            return true;
         }
         write_burst(type, static_cast<std::uint16_t>(first.size * 8),
                     d.subspan(first.offset, first.size), burst, out);
