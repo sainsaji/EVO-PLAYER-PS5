@@ -92,6 +92,9 @@ public:
 
     virtual AiNetwork getAiNetwork() const = 0;
     virtual void setAiNetwork(AiNetwork network) = 0;
+    /* AI RESTORE: Anime4K Restore before the AI upscaler (settings line 48). */
+    virtual bool isAiRestoreEnabled() const = 0;
+    virtual void setAiRestoreEnabled(bool enabled) = 0;
     virtual const char* getAiNetworkName(AiNetwork network) const = 0;
 
     virtual MotionSmoothing getMotionSmoothing() const = 0;
