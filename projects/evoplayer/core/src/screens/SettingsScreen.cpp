@@ -46,6 +46,7 @@ enum class SettingKey : int {
     VideoDecoder,
     Upscaling,
     AiNetwork,
+    AiRestore,
     RefreshRate,
     HdrOutput,
     HdrPeak,
@@ -137,6 +138,8 @@ const PreviewSpec kPreviews[] = {
      "Dark scenes look deeper instead of washed out. Best on OLED and HDR screens."},
     {SettingKey::AiNetwork, EVO_RMLUI_PREVIEW_AI_NETWORK,
      "A bigger network gives a sharper picture but is heavier. Maximum is for PS5 Pro."},
+    {SettingKey::AiRestore, EVO_RMLUI_PREVIEW_AI_NETWORK,
+     "Cleans blur, ringing and compression noise from anime before the AI upscale (Anime4K Restore, mpv's Mode A). Costs about as much GPU as the Large network."},
     {SettingKey::MotionSmoothing, EVO_RMLUI_PREVIEW_MOTION,
      "Pans and sports look fluid. Films can look too smooth, and fast motion can show haloes."},
     {SettingKey::RefreshRate, EVO_RMLUI_PREVIEW_REFRESH,
@@ -221,7 +224,7 @@ const PreviewSpec kPreviews[] = {
 
 const SettingKey kVideoKeys[] = {
     SettingKey::DefaultAspect, SettingKey::ResumePlayback, SettingKey::SkipSegments, SettingKey::VideoDecoder,
-    SettingKey::Upscaling, SettingKey::AiNetwork, SettingKey::RefreshRate,
+    SettingKey::Upscaling, SettingKey::AiNetwork, SettingKey::AiRestore, SettingKey::RefreshRate,
     SettingKey::HdrOutput, SettingKey::HdrPeak, SettingKey::NetworkBuffer,
 };
 const SettingKey kAudioKeys[] = {
@@ -476,6 +479,16 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
                      static_cast<int>(settings->getAudioOutputChannels()));
         for (int i = 0; i < 2; ++i)
             d.opt_label[i] = settings->getAudioOutputChannelsName(static_cast<AudioOutputChannels>(i));
+        break;
+
+    case SettingKey::AiRestore:
+        d = toggleDef(key, "AI RESTORE",
+                      "CLEANS BLUR AND NOISE IN ANIME BEFORE THE AI UPSCALE",
+                      "../icons/icon_brain.png", settings->isAiRestoreEnabled());
+        if (settings->getUpscaler() != Upscaler::AI) {
+            d.disabled = true;
+            d.detail = "ONLY USED WHEN UPSCALING IS SET TO AI";
+        }
         break;
 
     case SettingKey::StereoUpmix:
@@ -954,6 +967,7 @@ void toggleSetting(SettingKey key) {
     case SettingKey::ResumePlayback:   st->setResumePlaybackEnabled(!st->isResumePlaybackEnabled()); break;
     case SettingKey::AudioPassthrough: st->setAudioPassthroughEnabled(!st->isAudioPassthroughEnabled()); break;
     case SettingKey::StereoUpmix:      st->setStereoUpmixEnabled(!st->isStereoUpmixEnabled()); break;
+    case SettingKey::AiRestore:        st->setAiRestoreEnabled(!st->isAiRestoreEnabled()); break;
     case SettingKey::PhoneSpeaker:     st->setPhoneSpeakerEnabled(!st->isPhoneSpeakerEnabled()); break;
     case SettingKey::MatchVideoRate:   st->setMatchVideoRateEnabled(!st->isMatchVideoRateEnabled()); break;
     case SettingKey::WebBrowser:
