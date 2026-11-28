@@ -74,6 +74,8 @@ public:
 
     AiNetwork getAiNetwork() const override { return m_aiNetwork; }
     void setAiNetwork(AiNetwork network) override { m_aiNetwork = network; }
+    bool isAiRestoreEnabled() const override { return m_aiRestoreEnabled; }
+    void setAiRestoreEnabled(bool enabled) override { m_aiRestoreEnabled = enabled; }
     const char* getAiNetworkName(AiNetwork network) const override;
 
     MotionSmoothing getMotionSmoothing() const override { return m_motionSmoothing; }
@@ -172,6 +174,7 @@ private:
     // Off until the upscaler is hardware-verified (#103), then Sharp.
     Upscaler m_upscaler = Upscaler::Off;
     AiNetwork m_aiNetwork = AiNetwork::Auto;
+    bool m_aiRestoreEnabled = false;
     MotionSmoothing m_motionSmoothing = MotionSmoothing::Off;
     DeepBlacks m_deepBlacks = DeepBlacks::Off;
     RefreshRateMode m_refreshRateMode = RefreshRateMode::Off;

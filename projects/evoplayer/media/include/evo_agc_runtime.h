@@ -64,7 +64,12 @@ enum {
     /* HDR10 / Dolby Vision base layer on a HDR10 scanout, fitted to the panel
      * peak (evo_agc_runtime_set_hdr_peak). Reads a DoviParams-shaped buffer. */
     EVO_AGC_PIPE_VIDEO_HDR_PQ_DYN = 82,
-    EVO_AGC_PIPE_COUNT = 83,
+    /* Anime4K Restore CNN M (AI RESTORE): Upscale M's shape at 1x, its 1x1
+     * conv an RGB residual that RST_FINAL adds to the source. */
+    EVO_AGC_PIPE_UP_RST_CONV0 = 83,  /* ..89 */
+    EVO_AGC_PIPE_UP_RST_ACC0 = 90,   /* ..96 */
+    EVO_AGC_PIPE_UP_RST_FINAL = 97,
+    EVO_AGC_PIPE_COUNT = 98,
 
     EVO_AGC_UP_S_CONVS = 4,
     EVO_AGC_UP_M_CONVS = 7,
@@ -341,6 +346,11 @@ enum {
     EVO_AGC_UPNET_MAXIMUM = 3,       /* Anime4K UL - meant for a PS5 Pro */
 };
 void        evo_agc_upscale_set_network(int pref);
+/* AI RESTORE: run Anime4K Restore (CNN M) on the source before the AI
+ * network, as mpv's Anime4K "Mode A" does - it removes blur, ringing and
+ * compression noise from anime. Only with AI upscaling; dropped first when
+ * the GPU goes over budget. */
+void        evo_agc_upscale_set_restore(int on);
 /* What the last video frame actually used: "Off", "Sharp", "AI (Standard)",
  * "AI (Large)",
  * with the bypass reason appended when the requested mode was not Off. */

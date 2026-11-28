@@ -33,6 +33,18 @@ and runs only the final pass: 0.5-0.75 ms average instead of 2.5 ms with
 Maximum, 85-95 % of draws reused with subtitles on (`reused=` in the
 `agc upscale us=` line). See `agc_upscale_run`.
 
+**AI RESTORE** (same screen, off by default, settings line 48) runs Anime4K
+`Restore_CNN_M` on the source before the AI network, as mpv's Anime4K
+"Mode A" does: it removes blur, ringing and compression noise from anime. It
+is Upscale M's shape at 1x (7 convs + a 1x1 conv split into accumulate
+passes, through slots 1-4), and its last pass writes source + residual to
+slot 5 (slot 13 for Maximum, which fills 1-12). The network and its final
+pass then read that slot where they read L0. Measured on the dev PS5 Pro,
+960x540 10-bit source: +~0.5 ms per full run (Maximum 2.5 -> ~3.0 ms). Over
+the GPU budget it is the first thing dropped, before the network steps down.
+On grain or noise that is not anime (a test pattern) it sharpens the noise
+into worm-like texture: it is meant for anime.
+
 The override exists because the Pro probe cannot identify every Pro (it fails
 on the dev console, which *is* a Pro). Every choice works on any PS5; each
 steps down one network (Maximum → Large → Standard) on its own if its
