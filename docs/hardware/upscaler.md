@@ -61,7 +61,10 @@ pass then read that slot where they read L0. Measured on the dev PS5 Pro,
 960x540 10-bit source: +~0.5 ms per full run (Maximum 2.5 -> ~3.0 ms). Over
 the GPU budget it is the first thing dropped, before the network steps down.
 On grain or noise that is not anime (a test pattern) it sharpens the noise
-into worm-like texture: it is meant for anime.
+into worm-like texture: it is meant for anime. **AI NETWORK = MAXIMUM+
+(ANIME)** (value 5) is Maximum with Restore forced on, whatever AI RESTORE
+says; that row then shows ON and is greyed out. It is not folded into
+Maximum because Restore hurts non-anime sources and clean Blu-rays.
 
 The override exists because the Pro probe cannot identify every Pro (it fails
 on the dev console, which *is* a Pro). Every choice works on any PS5; each

@@ -143,7 +143,7 @@ extern "C" void test_settings_save_load_roundtrip(void)
     svc1.setKeyboardType(0);
     svc1.setVideoDecoderPreference(evo::DecoderPreference::NativeHardware);
     svc1.setUpscaler(evo::Upscaler::Off);  // not the default (Sharp): a saved Off must survive (#111)
-    svc1.setAiNetwork(evo::AiNetwork::Standard);
+    svc1.setAiNetwork(evo::AiNetwork::MaximumPlus);
     TEST_ASSERT(!svc1.isAiRestoreEnabled(), "Initial AiRestore default must be off");
     svc1.setAiRestoreEnabled(true);
     svc1.setAutoPlayNextEnabled(false);   /* line 48, just before Restore */
@@ -203,7 +203,7 @@ extern "C" void test_settings_save_load_roundtrip(void)
     TEST_ASSERT(svc2.getKeyboardType() == 0, "KeyboardType round-trip mismatch");
     TEST_ASSERT(svc2.getVideoDecoderPreference() == evo::DecoderPreference::NativeHardware, "VideoDecoderPreference round-trip mismatch");
     TEST_ASSERT(svc2.getUpscaler() == evo::Upscaler::Off, "Upscaler round-trip mismatch (saved Off lost to the Sharp default)");
-    TEST_ASSERT(svc2.getAiNetwork() == evo::AiNetwork::Standard, "AiNetwork round-trip mismatch");
+    TEST_ASSERT(svc2.getAiNetwork() == evo::AiNetwork::MaximumPlus, "AiNetwork round-trip mismatch");
     TEST_ASSERT(svc2.isAiRestoreEnabled(), "AiRestore round-trip mismatch (line 49)");
     TEST_ASSERT(!svc2.isAutoPlayNextEnabled(), "AutoPlayNext round-trip mismatch (line 48)");
     TEST_ASSERT(svc2.getRefreshRateMode() == evo::RefreshRateMode::Always, "RefreshRateMode round-trip mismatch");
