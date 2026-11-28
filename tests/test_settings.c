@@ -144,6 +144,9 @@ extern "C" void test_settings_save_load_roundtrip(void)
     svc1.setVideoDecoderPreference(evo::DecoderPreference::NativeHardware);
     svc1.setUpscaler(evo::Upscaler::Off);  // not the default (Sharp): a saved Off must survive (#111)
     svc1.setAiNetwork(evo::AiNetwork::Standard);
+    TEST_ASSERT(!svc1.isAiRestoreEnabled(), "Initial AiRestore default must be off");
+    svc1.setAiRestoreEnabled(true);
+    svc1.setAutoPlayNextEnabled(false);   /* line 48, just before Restore */
     svc1.setRefreshRateMode(evo::RefreshRateMode::Always);
     svc1.setHdrOutputMode(evo::HdrOutputMode::Off);
     svc1.setSecondarySubtitlePosition(1);
@@ -201,6 +204,8 @@ extern "C" void test_settings_save_load_roundtrip(void)
     TEST_ASSERT(svc2.getVideoDecoderPreference() == evo::DecoderPreference::NativeHardware, "VideoDecoderPreference round-trip mismatch");
     TEST_ASSERT(svc2.getUpscaler() == evo::Upscaler::Off, "Upscaler round-trip mismatch (saved Off lost to the Sharp default)");
     TEST_ASSERT(svc2.getAiNetwork() == evo::AiNetwork::Standard, "AiNetwork round-trip mismatch");
+    TEST_ASSERT(svc2.isAiRestoreEnabled(), "AiRestore round-trip mismatch (line 49)");
+    TEST_ASSERT(!svc2.isAutoPlayNextEnabled(), "AutoPlayNext round-trip mismatch (line 48)");
     TEST_ASSERT(svc2.getRefreshRateMode() == evo::RefreshRateMode::Always, "RefreshRateMode round-trip mismatch");
     TEST_ASSERT(svc2.getHdrOutputMode() == evo::HdrOutputMode::Off, "HdrOutputMode round-trip mismatch");
     TEST_ASSERT(svc2.getSecondarySubtitlePosition() == 1, "SecondarySubtitlePosition round-trip mismatch");
@@ -468,6 +473,7 @@ extern "C" void test_settings_legacy_compat(void)
     TEST_ASSERT(svc45.isCastNativePlayerEnabled() == false, "45-line legacy castNativePlayer mismatch");
     TEST_ASSERT(svc45.getSecondarySubtitleSize() == 1, "Missing 46th line must keep default MEDIUM (1)");
     TEST_ASSERT(svc45.getSecondarySubtitleBackground() == 0, "Missing 47th line must keep default BOX (0)");
+    TEST_ASSERT(!svc45.isAiRestoreEnabled(), "Missing 49th line must keep AI RESTORE off");
 
     TEST_PASS();
 }

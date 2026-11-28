@@ -68,9 +68,14 @@ enum {
      * final pass that swaps the 2x luma into a bilinear RGB base. */
     EVO_AGC_PIPE_UP_FX_P0 = 83,      /* ..95 */
     EVO_AGC_PIPE_UP_FX_FINAL = 96,
-    EVO_AGC_PIPE_COUNT = 97,
 
     EVO_AGC_UP_FX_PASSES = 13,
+    /* Anime4K Restore CNN M (AI RESTORE): Upscale M's shape at 1x, its 1x1
+     * conv an RGB residual that RST_FINAL adds to the source. */
+    EVO_AGC_PIPE_UP_RST_CONV0 = 97,  /* ..103 */
+    EVO_AGC_PIPE_UP_RST_ACC0 = 104,  /* ..110 */
+    EVO_AGC_PIPE_UP_RST_FINAL = 111,
+    EVO_AGC_PIPE_COUNT = 112,
 
     EVO_AGC_UP_S_CONVS = 4,
     EVO_AGC_UP_M_CONVS = 7,
@@ -348,6 +353,11 @@ enum {
     EVO_AGC_UPNET_LIVE = 4,          /* #123 FSRCNNX - live action; falls back to Sharp */
 };
 void        evo_agc_upscale_set_network(int pref);
+/* AI RESTORE: run Anime4K Restore (CNN M) on the source before the AI
+ * network, as mpv's Anime4K "Mode A" does - it removes blur, ringing and
+ * compression noise from anime. Only with AI upscaling; dropped first when
+ * the GPU goes over budget. */
+void        evo_agc_upscale_set_restore(int on);
 /* What the last video frame actually used: "Off", "Sharp", "AI (Standard)",
  * "AI (Large)",
  * with the bypass reason appended when the requested mode was not Off. */
