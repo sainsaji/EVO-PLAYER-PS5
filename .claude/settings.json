@@ -34,8 +34,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v graphify >/dev/null 2>&1 && graphify hook-guard search || true",
-            "timeout": 10
+            "command": "python3 -X utf8 \"$CLAUDE_PROJECT_DIR/.claude/hooks/graph-callers.py\"",
+            "timeout": 15
           }
         ]
       },
@@ -67,6 +67,16 @@
           {
             "type": "command",
             "command": "python3 -X utf8 \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-commands.py\" edit",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -X utf8 \"$CLAUDE_PROJECT_DIR/.claude/hooks/graph-refresh.py\"",
             "timeout": 10
           }
         ]

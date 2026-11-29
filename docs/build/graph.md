@@ -16,16 +16,33 @@ It complements `evo_search` ([tools/rag/](../../tools/rag/README.md)):
 ## Setup (once per machine)
 
 ```bash
-uv tool install graphifyy          # PyPI name has two y's; installs graphify + graphify-mcp
+uv tool install "graphifyy[mcp]"   # PyPI name has two y's; [mcp] is needed for graphify-mcp
 graphify extract . --code-only     # ~40 s, writes graphify-out/
 graphify cluster-only . --no-label # optional: GRAPH_REPORT.md + graph.html, no LLM
 graphify hook install              # optional: refresh the graph after every commit/checkout
 ```
 
-The `/graphify` skill (`.claude/skills/graphify/`) and its Claude Code hooks
-(`graphify hook-guard` in `.claude/settings.json`) are committed. The hooks add a
-short "the graph already has ..." hint to Grep/Read calls; they are silent when
-`graphify-out/` is missing.
+## Claude Code wiring (committed)
+
+- **MCP server** `graphify` in `.mcp.json` (`graphify-mcp graphify-out/graph.json`).
+  Enable it once per machine in `.claude/settings.local.json`
+  (`"enabledMcpjsonServers": [..., "graphify"]`). Tools: `query_graph`,
+  `get_node`, `get_neighbors`, `get_community`, `god_nodes`, `graph_stats`,
+  `shortest_path`, `get_pr_impact`. The server hot-reloads `graph.json`.
+- **`.claude/hooks/graph-callers.py`** (PreToolUse Grep|Bash): a search for one
+  symbol name gets the graph's answer added as context (definition, callers,
+  impact hint). Other searches get graphify's generic `hook-guard search` hint.
+- **`graphify hook-guard read`** (PreToolUse Read|Glob): names the symbols the
+  graph has for a file before it is read.
+- **`.claude/hooks/graph-refresh.py`** (PostToolUse Edit|Write|Bash): after a code
+  edit, or a Bash command that rewrites code (agy-run, `sed -i`, `git restore`,
+  ...), stamps `graphify-out/.dirty` and starts one detached worker that runs
+  `graphify update .` once edits pause for 4 s. Results go to
+  `graphify-out/refresh.log`.
+- **`graphify hook-guard compact`** (SessionStart compact): restates the graph
+  after a context compaction.
+
+All hooks fail open and stay silent when `graphify-out/` is missing.
 
 ## Daily use
 

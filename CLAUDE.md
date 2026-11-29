@@ -210,12 +210,22 @@ local, no LLM; `.graphifyignore` keeps out third_party/, vendored QuickJS/cJSON/
 and generated shader blobs). It is not committed: build it with
 `graphify extract . --code-only` (~40 s). Setup: [graph.md](docs/build/graph.md).
 
-- **evo_search answers "why" and "where is the doc/issue"; graphify answers
-  "who calls this" and "what breaks if I change it".** Use `graphify explain
-  "<symbol>"` (callers + callees with `file:line`), `graphify affected "<symbol>"`
-  before changing a shared function, `graphify path "<A>" "<B>"` for how two
-  pieces connect, `graphify query "<question>"` for a scoped subgraph. Then Read
-  only the lines it names.
-- **After changing code, run `graphify update .`** (~15 s, AST only). Skip the
-  `/graphify` skill's doc/image pass: it spends model tokens and evo_search
+- **Graph first for any code-structure question.** evo_search answers "why" and
+  "where is the doc/issue"; graphify answers "who calls this", "what does it
+  call", "what breaks if I change it", "how do A and B connect". Ask the graph
+  before you Grep or Read, then Read only the `file:line` it names.
+- **Use the `graphify` MCP tools** (`mcp__graphify__*`, graph stays loaded and
+  hot-reloads): `get_neighbors` (callers/callees), `get_node`, `shortest_path`,
+  `query_graph` (scoped subgraph for a question), `god_nodes`, `get_community`.
+  CLI equivalents: `graphify explain "<sym>"`, `affected "<sym>"` (run before
+  changing a shared function), `path "<A>" "<B>"`, `query "<q>"`.
+- **Grep confirms, it does not lead.** The graph misses function pointers,
+  macros, comments and ignored files, and `INFERRED` edges are name matches. For
+  "is this used anywhere / safe to delete", take the graph answer, then one Grep
+  to confirm. A Grep for a bare symbol name gets the graph's callers injected by
+  `.claude/hooks/graph-callers.py`: read that first.
+- **The graph keeps itself fresh**: `.claude/hooks/graph-refresh.py` runs
+  `graphify update .` in the background after code edits (log:
+  `graphify-out/refresh.log`), and the git hooks do it on commit/checkout. Skip
+  the `/graphify` skill's doc/image pass: it spends model tokens and evo_search
   already covers the docs.

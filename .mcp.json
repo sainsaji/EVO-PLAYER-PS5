@@ -3,6 +3,10 @@
     "evo-rag": {
       "command": "python",
       "args": ["tools/rag/evo_rag_mcp.py"]
+    },
+    "graphify": {
+      "command": "graphify-mcp",
+      "args": ["graphify-out/graph.json"]
     }
   }
 }
