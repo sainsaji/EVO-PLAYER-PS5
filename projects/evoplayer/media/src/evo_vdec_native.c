@@ -54,6 +54,7 @@
  * misbehaves, build with -DEVO_VDEC_NATIVE_DECODE_ORDER=1 and a deeper
  * -DEVO_VDEC_REORDER_DEPTH.
  */
+#include "evo_deint.h"
 #include "evo_vdec_native.h"
 #include "evo_boot_log.h"
 
@@ -1134,23 +1135,16 @@ static void ro_reset(evo_vdec_native *n)
 
 /* An interlaced H.264 picture (broadcast 1080i) comes out as its two fields
  * woven into one frame (picture_count == 2): two moments on alternate lines,
- * which shows as a comb on motion. Each line becomes the mean of itself and the
- * one under it. In place, on the decoder's own copy; 8-bit NV12 only. */
-static void blend_rows(uint8_t *plane, uint32_t pitch, uint32_t rows, uint32_t bytes)
-{
-    for (uint32_t y = 0; y + 1u < rows; y++) {
-        uint8_t *row = plane + (size_t)y * pitch;
-        const uint8_t *below = row + pitch;
-        for (uint32_t x = 0; x < bytes; x++)
-            row[x] = (uint8_t)((row[x] + below[x] + 1u) >> 1);
-    }
-}
-
+ * which shows as a comb on motion. evo_deint rebuilds the bottom field where it
+ * combs and keeps still areas sharp (#188); this used to blend every line with
+ * the one under it, which halved the vertical detail everywhere. In place, on
+ * the decoder's own copy; 8-bit NV12 only. */
 static void blend_fields(const SceVideodec2OutputInfo *out, uint32_t pitch)
 {
     uint8_t *luma = (uint8_t *)out->buffer;
-    blend_rows(luma, pitch, out->height, out->width);
-    blend_rows(luma + (size_t)pitch * out->height, pitch, (out->height + 1u) / 2u, out->width);
+    evo_deint_plane(luma, (int)pitch, (int)out->width, (int)out->height, 1);
+    evo_deint_plane(luma + (size_t)pitch * out->height, (int)pitch, (int)out->width,
+                    (int)((out->height + 1u) / 2u), 2);
 }
 
 static void ro_harvest(evo_vdec_native *n, const SceVideodec2OutputInfo *out)
