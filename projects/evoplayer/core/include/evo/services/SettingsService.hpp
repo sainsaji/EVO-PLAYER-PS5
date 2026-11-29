@@ -16,6 +16,8 @@ public:
 
     bool isResumePlaybackEnabled() const override { return m_resumePlaybackEnabled; }
     void setResumePlaybackEnabled(bool enabled) override { m_resumePlaybackEnabled = enabled; }
+    bool isAutoPlayNextEnabled() const override { return m_autoPlayNext; }
+    void setAutoPlayNextEnabled(bool enabled) override { m_autoPlayNext = enabled; }
 
     ViewMode getDefaultViewMode() const override { return m_defaultViewMode; }
     void setDefaultViewMode(ViewMode mode) override { m_defaultViewMode = mode; }
@@ -148,6 +150,7 @@ public:
 
 private:
     bool m_resumePlaybackEnabled = true;
+    bool m_autoPlayNext = true;   /* #267 */
     ViewMode m_defaultViewMode = ViewMode::Fit;
     bool m_autoSubtitlesEnabled = true;
     bool m_sortFoldersFirst = true;

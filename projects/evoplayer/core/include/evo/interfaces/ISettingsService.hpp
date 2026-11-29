@@ -21,6 +21,10 @@ public:
 
     virtual bool isResumePlaybackEnabled() const = 0;
     virtual void setResumePlaybackEnabled(bool enabled) = 0;
+    /* #267: at the end of a file, play the next one in its folder, or a media
+     * server's next episode. */
+    virtual bool isAutoPlayNextEnabled() const = 0;
+    virtual void setAutoPlayNextEnabled(bool enabled) = 0;
 
     virtual ViewMode getDefaultViewMode() const = 0;
     virtual void setDefaultViewMode(ViewMode mode) = 0;

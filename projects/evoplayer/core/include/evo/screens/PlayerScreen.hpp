@@ -4,6 +4,9 @@
 #include "evo/screens/StatefulScreen.hpp"
 #include "evo/fsm/StateMachine.hpp"
 
+#include <string>
+#include <vector>
+
 namespace evo {
 
 /**
@@ -51,6 +54,15 @@ public:
     void toggleStatsForNerds();
     bool hasActiveOverlay() const;
     double subtitleClockSeconds() const;
+
+    /*
+     * #267: the folder a file was started from, as the browser lists it (paths
+     * and display names, same order, one category). When the playing file is
+     * in it, the next entry is "up next": it plays at the end of the file
+     * (Settings -> AUTO PLAY NEXT) and the credits button offers it.
+     */
+    static void setFolderQueue(const std::vector<std::string>& paths,
+                               const std::vector<std::string>& names);
 
 private:
     void initPlayerStateMachine();

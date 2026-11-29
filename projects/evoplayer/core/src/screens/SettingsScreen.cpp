@@ -43,6 +43,7 @@ enum class SettingKey : int {
     DefaultAspect,
     ResumePlayback,
     SkipSegments,
+    AutoPlayNext,
     VideoDecoder,
     Upscaling,
     AiNetwork,
@@ -127,6 +128,8 @@ const PreviewSpec kPreviews[] = {
     {SettingKey::DefaultAspect, EVO_RMLUI_PREVIEW_ASPECT,
      "Sets how video fills the screen: fit keeps its shape, fill crops the edges, stretch fills the screen and distorts."},
     {SettingKey::ResumePlayback, EVO_RMLUI_PREVIEW_RESUME, "Picks a film up where you stopped instead of from the start."},
+    {SettingKey::AutoPlayNext, EVO_RMLUI_PREVIEW_INFO,
+     "When a file ends, the next one in its folder starts, so a series plays episode after episode. Media servers play their next episode."},
     {SettingKey::SkipSegments, EVO_RMLUI_PREVIEW_SKIP_SEGMENTS,
      "Off never offers a skip. Ask shows a Skip button during an intro or credits and Triangle presses it. Auto skips by itself once and says so."},
     {SettingKey::VideoDecoder, EVO_RMLUI_PREVIEW_DECODER,
@@ -220,7 +223,8 @@ const PreviewSpec kPreviews[] = {
 };
 
 const SettingKey kVideoKeys[] = {
-    SettingKey::DefaultAspect, SettingKey::ResumePlayback, SettingKey::SkipSegments, SettingKey::VideoDecoder,
+    SettingKey::DefaultAspect, SettingKey::ResumePlayback, SettingKey::SkipSegments,
+    SettingKey::AutoPlayNext, SettingKey::VideoDecoder,
     SettingKey::Upscaling, SettingKey::AiNetwork, SettingKey::RefreshRate,
     SettingKey::HdrOutput, SettingKey::HdrPeak, SettingKey::NetworkBuffer,
 };
@@ -337,6 +341,11 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
     case SettingKey::ResumePlayback:
         d = toggleDef(key, "RESUME PLAYBACK", "REMEMBER PLAYBACK POSITION",
                       "../icons/icon_rotate_ccw.png", settings->isResumePlaybackEnabled());
+        break;
+
+    case SettingKey::AutoPlayNext:
+        d = toggleDef(key, "AUTO PLAY NEXT", "PLAY THE NEXT FILE IN THE FOLDER WHEN ONE ENDS",
+                      "../icons/icon_list_video.png", settings->isAutoPlayNextEnabled());
         break;
 
     case SettingKey::SkipSegments:
@@ -952,6 +961,7 @@ void toggleSetting(SettingKey key) {
     if (!st) return;
     switch (key) {
     case SettingKey::ResumePlayback:   st->setResumePlaybackEnabled(!st->isResumePlaybackEnabled()); break;
+    case SettingKey::AutoPlayNext:     st->setAutoPlayNextEnabled(!st->isAutoPlayNextEnabled()); break;
     case SettingKey::AudioPassthrough: st->setAudioPassthroughEnabled(!st->isAudioPassthroughEnabled()); break;
     case SettingKey::StereoUpmix:      st->setStereoUpmixEnabled(!st->isStereoUpmixEnabled()); break;
     case SettingKey::PhoneSpeaker:     st->setPhoneSpeakerEnabled(!st->isPhoneSpeakerEnabled()); break;

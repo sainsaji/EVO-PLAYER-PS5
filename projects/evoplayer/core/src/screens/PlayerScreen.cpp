@@ -16,6 +16,7 @@
 #include "evo_feedback.h"
 #include "evo_boot_log.h"
 #include "evo_dovi.h"
+#include "evo_error.h"   /* evo_url_sanitize */
 #include "evo_pt.h"
 #include "evo_data_path.h"
 #include "evo_agc_runtime.h"
@@ -170,9 +171,90 @@ void on_next(int ok, const char* id, const char* title, void* ud)
     delete c;
 }
 
+/* A media server's next episode for the item playing now (not a stale one). */
+bool provider_has_next(const PlaybackSource& src)
+{
+    return src.isProvider() && src.item_id == g_seg.item && !g_seg.nextId.empty();
+}
+
+/*
+ * #267: the folder the playing file was started from. `keys` are the paths as
+ * PlaybackController stores them (credentials attached, sanitised), so they
+ * compare with getCurrentFilePath().
+ */
+struct FolderQueue {
+    std::vector<std::string> paths, names, keys;
+    std::string curKey;      /* file `next` was worked out for */
+    int next = -1;           /* index of the entry after it, -1 for none */
+    std::string doneFor;     /* file already advanced from - once per file */
+};
+FolderQueue g_folder;
+
+std::string folder_key(const std::string& path)
+{
+    const std::string url = NetworkStorageService::attachCredentials(path);
+    char buf[4096];
+    evo_url_sanitize(url.c_str(), buf, sizeof buf);
+    return buf;
+}
+
+/* Index of the entry after the playing file, refreshed when the file changes. */
+int folder_next(const PlaybackSource& src, const std::string& current)
+{
+    if (src.isProvider() || src.is_live) return -1;
+    if (current != g_folder.curKey) {
+        g_folder.curKey = current;
+        g_folder.next = -1;
+        for (size_t i = 0; i < g_folder.keys.size(); ++i) {
+            if (g_folder.keys[i] == current) {
+                if (i + 1 < g_folder.keys.size()) g_folder.next = static_cast<int>(i + 1);
+                break;
+            }
+        }
+    }
+    return g_folder.next;
+}
+
+/*
+ * The file has finished PLAYING. evo_pb_is_eof() alone only says the demuxer
+ * has read to the end: a 10 s clip is read in a second, and a network file can
+ * be minutes ahead of the picture. So: read to the end, not paused, and the
+ * clock has stood still for 1.5 s. Call once per frame.
+ */
+bool playback_finished(double pos, uint64_t now)
+{
+    static double lastPos = -1.0;
+    static uint64_t since = 0;
+    if (!evo_pb_is_eof() || evo_pb_is_paused()) {
+        lastPos = -1.0;
+        return false;
+    }
+    if (std::fabs(pos - lastPos) > 0.01) {
+        lastPos = pos;
+        since = now;
+        return false;
+    }
+    return now - since >= 1500;
+}
+
+/* Start the next file in the folder. True when it was asked to start. */
+template <class P>
+bool start_next_file(P& playback, const PlaybackSource& src)
+{
+    const std::string cur = playback->getCurrentFilePath();
+    const int n = folder_next(src, cur);
+    if (n < 0 || g_folder.doneFor == cur) return false;
+    g_folder.doneFor = cur;
+    const std::string path = g_folder.paths[n];
+    const std::string name = g_folder.names[n];
+    evo_boot_log("up next: %s", name.c_str());
+    toast("UP NEXT", name.c_str());
+    return playback->startPlayback(path, 0.0);
+}
+
 void start_next_episode(const PlaybackSource& src)
 {
-    if (g_seg.nextId.empty() || g_seg.autoplayed) return;
+    if (!provider_has_next(src) || g_seg.autoplayed) return;
     g_seg.autoplayed = true;
     toast("UP NEXT", g_seg.nextTitle.c_str());
     std::string path = "evo://" + src.provider + "/" + g_seg.nextId;
@@ -268,20 +350,23 @@ int active_segment(double pos)
 }
 
 /* What the button says for a stretch. */
-const char* skip_text(const evo_provider_segment_t& sg)
+const char* skip_text(const evo_provider_segment_t& sg, bool has_next)
 {
     if (sg.kind == EVO_SEGMENT_INTRO) return "Skip intro";
-    return g_seg.nextId.empty() ? "Skip credits" : "Next episode";
+    return has_next ? "Next episode" : "Skip credits";
 }
 
 /* Move past a stretch. True when the playhead moved within this item (so it can be undone). */
 template <class P>
 bool skip_past(P& playback, const PlaybackSource& src, const evo_provider_segment_t& sg)
 {
-    if (sg.kind == EVO_SEGMENT_OUTRO && !g_seg.nextId.empty()) {
+    if (sg.kind == EVO_SEGMENT_OUTRO && provider_has_next(src)) {
         start_next_episode(src);
         return false;
     }
+    /* #267: credits of a file in a folder - the next file, as a server's next episode. */
+    if (sg.kind == EVO_SEGMENT_OUTRO && start_next_file(playback, src))
+        return false;
     const double dur = playback->getDurationSeconds();
     playback->seekTo(sg.end_sec < dur - 2.0 ? sg.end_sec : dur - 1.0);
     return true;
@@ -351,7 +436,8 @@ void skip_tick(P& playback, const PlaybackSource& src, uint64_t now)
     /* Ask */
     if (now - f.shownAt >= kSkipShowMs) return;
     g_skip.shown = i;
-    g_skip.label = skip_text(sg);
+    g_skip.label = skip_text(sg, provider_has_next(src) ||
+                                 folder_next(src, playback->getCurrentFilePath()) >= 0);
 }
 
 /* Triangle: press the button, or undo an automatic skip. False = not ours. */
@@ -377,6 +463,16 @@ bool skip_press(P& playback, const PlaybackSource& src, uint64_t now)
 }
 
 } // namespace
+
+void PlayerScreen::setFolderQueue(const std::vector<std::string>& paths,
+                                  const std::vector<std::string>& names)
+{
+    g_folder = FolderQueue();
+    g_folder.paths = paths;
+    g_folder.names = names;
+    g_folder.keys.reserve(paths.size());
+    for (const std::string& p : paths) g_folder.keys.push_back(folder_key(p));
+}
 
 bool PlayerScreen::hasActiveOverlay() const {
     if (m_osdVisibilityAlpha > 0 || m_showStatsForNerds || g_skip.shown >= 0) {
@@ -615,9 +711,14 @@ void PlayerScreen::update(double deltaMs) {
     /* #219: the skip button, or the automatic skip, for any file with intro / credits marks. */
     skip_tick(playback, playback->getSource(), now);
 
-    /* "Up next": only for a media-server item with a timeline. */
+    /* "Up next": a media server's next episode, or (#267) the next file in the folder. */
     {
         const PlaybackSource& src = playback->getSource();
+        ISettingsService* st = Application::getInstance().getSettingsService();
+        const bool autoNext = st ? st->isAutoPlayNextEnabled() : true;
+        const bool finished = playback_finished(playback->getPositionSeconds(), now);
+        if (!src.isProvider() && autoNext && finished && start_next_file(playback, src))
+            return;
         if (src.isProvider() && !src.is_live && !src.item_id.empty()) {
             if (src.item_id != g_seg.item) {
                 g_seg = SegState();
@@ -627,7 +728,7 @@ void PlayerScreen::update(double deltaMs) {
                     if (p->next_item) p->next_item(src.item_id.c_str(), on_next, new SegCtx{src.item_id});
                 }
             }
-            if (evo_pb_is_eof() && !g_seg.nextId.empty())
+            if (autoNext && finished && !g_seg.nextId.empty())
                 start_next_episode(src);
         }
     }

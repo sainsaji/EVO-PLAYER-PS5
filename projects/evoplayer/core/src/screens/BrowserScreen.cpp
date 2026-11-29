@@ -1,5 +1,6 @@
 #include "evo/screens/ProviderHostScreen.hpp"
 #include "evo/screens/BrowserScreen.hpp"
+#include "evo/screens/PlayerScreen.hpp"
 #include "evo_jailbreak.h"
 #include "evo/screens/TextReaderScreen.hpp"
 #include "evo/screens/ImageViewerScreen.hpp"
@@ -1709,6 +1710,19 @@ void BrowserScreen::activateSelection() {
         ProviderHostScreen::launchRecent(
             item.fullPath.c_str(), item.name.c_str(), item.lastPos);
     } else if (item.category == FileCategory::Video || item.category == FileCategory::Audio) {
+        /* #267: the rest of this folder, as listed, is what plays next. Only a
+         * real folder (USB, internal, network); Favorites and Recent are not
+         * a series. */
+        {
+            std::vector<std::string> paths, names;
+            const bool folder = m_activeSource == 0 || m_activeSource == 1 || m_activeSource == 2;
+            for (const auto& it : m_items) {
+                if (!folder || it.category != item.category) continue;
+                paths.push_back(it.fullPath);
+                names.push_back(it.name);
+            }
+            PlayerScreen::setFolderQueue(paths, names);
+        }
         auto settings = Application::getInstance().getSettingsService();
         bool resumeEnabled = settings ? settings->isResumePlaybackEnabled() : true;
         double resumePos = (item.lastPos > 0.0) ? item.lastPos :
