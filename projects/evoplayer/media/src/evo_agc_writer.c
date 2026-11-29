@@ -387,6 +387,56 @@ int evo_agc_writer_flush_color_target(SceAgcCommandBuffer *cb)
     return sceAgcCbReleaseMem(cb, 45, 12, 1, 0, NULL, 0, 0, 0, 1, 0, 0) ? 0 : -1;
 }
 
+/* #123: WAIT_REG_MEM, 32-bit (size 0), compare 3 = equal, operation 0 =
+ * wait, cache policy 0, full mask, ~80-cycle poll. */
+int evo_agc_writer_wait_label(SceAgcCommandBuffer *cb, uint64_t label_address,
+                              uint32_t value)
+{
+    if (!cb || !label_address || (label_address & 3u) != 0u)
+        return -1;
+    return sceAgcDcbWaitRegMem(cb, 0, 3, 0, 0,
+                               (const volatile void *)(uintptr_t)label_address,
+                               value, 0xffffffffu, 80) ? 0 : -1;
+}
+
+extern void evo_boot_log(const char *fmt, ...);
+
+int evo_agc_writer_wait_probe(uint64_t label_address)
+{
+    enum { CAP = 64 };
+    uint32_t buf[CAP];
+    memset(buf, 0, sizeof(buf));
+    SceAgcCommandBuffer probe;
+    evo_agc_writer_init(&probe, buf, CAP);
+    const uint32_t ref = 0x5eedf00du;
+    if (evo_agc_writer_wait_label(&probe, label_address, ref) != 0) {
+        evo_boot_log("agc pass barrier probe: sceAgcDcbWaitRegMem returned NULL");
+        return 0;
+    }
+    const uint32_t n = (uint32_t)(probe.up - probe.bottom);
+    /* Find the WAIT_REG_MEM packet: type-3 header, opcode 0x3C. */
+    int ok = 0;
+    for (uint32_t i = 0; i + 6 < n && i < CAP - 6; ++i) {
+        const uint32_t h = buf[i];
+        if ((h >> 30) != 3u || ((h >> 8) & 0xffu) != 0x3cu)
+            continue;
+        const uint32_t ctl = buf[i + 1];
+        ok = (ctl & 7u) == 3u &&                 /* function: equal */
+             (ctl & 0x10u) != 0u &&              /* MEM_SPACE: memory */
+             ((ctl >> 8) & 3u) == 0u &&          /* operation: wait */
+             buf[i + 2] == (uint32_t)label_address &&
+             buf[i + 3] == (uint32_t)(label_address >> 32) &&
+             buf[i + 4] == ref &&
+             buf[i + 5] == 0xffffffffu;
+        break;
+    }
+    evo_boot_log("agc pass barrier probe: %u dwords [%08x %08x %08x %08x %08x %08x %08x %08x "
+                 "%08x %08x %08x] -> %s",
+                 n, buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+                 buf[8], buf[9], buf[10], ok ? "WAIT_REG_MEM ok" : "UNEXPECTED, not used");
+    return ok;
+}
+
 int evo_agc_writer_release_mem(SceAgcCommandBuffer *cb, uint64_t fence_address,
                                uint32_t marker)
 {

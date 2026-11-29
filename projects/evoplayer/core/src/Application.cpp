@@ -875,8 +875,9 @@ constexpr UpcmpMode kUpcmpModes[] = {
     { EVO_AGC_UPSCALE_AI,    EVO_AGC_UPNET_STANDARD },
     { EVO_AGC_UPSCALE_AI,    EVO_AGC_UPNET_LARGE },
     { EVO_AGC_UPSCALE_AI,    EVO_AGC_UPNET_MAXIMUM },
+    { EVO_AGC_UPSCALE_AI,    EVO_AGC_UPNET_LIVE },   /* #123 FSRCNNX */
 };
-constexpr const char* kUpcmpNames[] = { "off", "sharp", "ai", "ai_large", "ai_max" };
+constexpr const char* kUpcmpNames[] = { "off", "sharp", "ai", "ai_large", "ai_max", "ai_live" };
 /* #119 `dbcompare`: the same held frame with Deep Blacks Off / Low / High. */
 constexpr const char* kDbcmpNames[] = { "off", "low", "high" };
 inline int upcmpSteps() { return s_upcmp.kind ? 3 : static_cast<int>(sizeof kUpcmpModes / sizeof kUpcmpModes[0]); }

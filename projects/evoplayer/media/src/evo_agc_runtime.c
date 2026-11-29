@@ -362,6 +362,14 @@ typedef struct evo_agc_device {
         uint32_t     window_frames;
         uint64_t     window_us;
         uint32_t     over_budget_windows;
+        /* #123 pass barrier: a release that writes `bar_value` to `bar_label`
+         * at end-of-pipe, then a WAIT_REG_MEM on it, so the next pass cannot
+         * read a surface before the previous pass has finished writing it.
+         * bar_state: 0 not probed, 1 probe ok, -1 probe failed (old barrier). */
+        volatile uint32_t *bar_label;
+        uint32_t     bar_value;
+        int          bar_state;
+        int          strong_bar;       /* the chain being recorded wants it */
     } up;
 
     /* #105 frame interpolation (motion smoothing). See agc_motion_smoothing_* below. */
@@ -1172,6 +1180,13 @@ int evo_agc_runtime_init(int width, int height, int hdr)
         g_agc_dev.fence_expect[i] = 0; /* 0 = never submitted, nothing to wait for */
     }
     g_agc_dev.fence_marker = 0;
+    /* #123 pass-barrier label, in the same GPU-mapped fence block, well clear
+     * of the per-slot fences at 0, 256, 512. */
+    g_agc_dev.up.bar_label = (volatile uint32_t *)(fence_base + 0x1000);
+    *g_agc_dev.up.bar_label = 0;
+    evo_agc_runtime_cache_flush((const void *)g_agc_dev.up.bar_label, 4);
+    g_agc_dev.up.bar_value = 0;
+    g_agc_dev.up.bar_state = 0;
     cur_offset += EVO_AGC_FENCE_STORAGE_SIZE;
 
     /* GPU-mapped registers for color targets and pipeline states */
@@ -1353,6 +1368,21 @@ int evo_agc_runtime_init(int width, int height, int hdr)
         {EVO_AGC_PIPE_UP_M_ACC0 + 6, &upscale_a4k_m_acc6_metadata, "upscale_a4k_m_acc6"},
         {EVO_AGC_PIPE_UP_RGB_FINAL, &upscale_a4k_rgb_final_metadata, "upscale_a4k_rgb_final"},
 #include "upscale_wide_pipes.inc"
+        /* #123 FSRCNNX ("Live action") */
+        {EVO_AGC_PIPE_UP_FX_P0 + 0,  &upscale_fsrcnnx8_p00_metadata, "upscale_fsrcnnx8_p00"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 1,  &upscale_fsrcnnx8_p01_metadata, "upscale_fsrcnnx8_p01"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 2,  &upscale_fsrcnnx8_p02_metadata, "upscale_fsrcnnx8_p02"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 3,  &upscale_fsrcnnx8_p03_metadata, "upscale_fsrcnnx8_p03"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 4,  &upscale_fsrcnnx8_p04_metadata, "upscale_fsrcnnx8_p04"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 5,  &upscale_fsrcnnx8_p05_metadata, "upscale_fsrcnnx8_p05"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 6,  &upscale_fsrcnnx8_p06_metadata, "upscale_fsrcnnx8_p06"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 7,  &upscale_fsrcnnx8_p07_metadata, "upscale_fsrcnnx8_p07"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 8,  &upscale_fsrcnnx8_p08_metadata, "upscale_fsrcnnx8_p08"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 9,  &upscale_fsrcnnx8_p09_metadata, "upscale_fsrcnnx8_p09"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 10, &upscale_fsrcnnx8_p10_metadata, "upscale_fsrcnnx8_p10"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 11, &upscale_fsrcnnx8_p11_metadata, "upscale_fsrcnnx8_p11"},
+        {EVO_AGC_PIPE_UP_FX_P0 + 12, &upscale_fsrcnnx8_p12_metadata, "upscale_fsrcnnx8_p12"},
+        {EVO_AGC_PIPE_UP_FX_FINAL,   &upscale_fsrcnnx_final_metadata, "upscale_fsrcnnx_final"},
         /* #105 frame interpolation (motion smoothing) */
         {EVO_AGC_PIPE_INTERP_PYR,    &interp_pyr_metadata,    "interp_pyr"},
         {EVO_AGC_PIPE_INTERP_ME,     &interp_me_metadata,     "interp_me"},
@@ -3479,6 +3509,48 @@ static int agc_up_bind_target(const agc_up_surface_t *t, int x, int y, int w, in
     return 0;
 }
 
+/*
+ * Between two passes, the second reading what the first wrote.
+ *
+ * The plain barrier (evo_agc_flush_color_target) is a RELEASE_MEM that
+ * schedules a CB flush at end-of-pipe but makes the command processor wait
+ * for nothing, so the next draw can start sampling before the previous one
+ * has finished. #123's FSRCNNX showed it as scattered black tiles; Anime4K's
+ * residual chains hide it. With strong_bar set (and the probe passed) the
+ * barrier is: CB flush, then a RELEASE_MEM that writes a fresh value to a
+ * label once everything before it has retired and GL2 is written back, then
+ * WAIT_REG_MEM on that value - the canonical render-target-to-texture sync.
+ */
+/* /mnt/usb0/evo_fx_plain_barrier: FSRCNNX keeps the plain barrier, for an
+ * A/B of the same frame. Read once per session. */
+static int agc_fx_plain_barrier(void)
+{
+    static int s_plain = -1;
+    if (s_plain < 0) {
+        /* fopen, like the interp flags below: access() did not see this file
+         * from the render thread on the console (2026-11-28). */
+        FILE *f = fopen("/mnt/usb0/evo_fx_plain_barrier", "r");
+        s_plain = f != NULL;
+        if (f)
+            fclose(f);
+    }
+    return s_plain;
+}
+
+static void agc_up_barrier(void)
+{
+    if (!g_agc_dev.up.strong_bar || g_agc_dev.up.bar_state <= 0 || !g_agc_dev.up.bar_label) {
+        evo_agc_flush_color_target();
+        return;
+    }
+    if (++g_agc_dev.up.bar_value == 0u)
+        g_agc_dev.up.bar_value = 1u;
+    const uint64_t label = (uint64_t)(uintptr_t)g_agc_dev.up.bar_label;
+    evo_agc_writer_flush_color_target(&g_agc_dev.current_cb);
+    evo_agc_writer_release_mem(&g_agc_dev.current_cb, label, g_agc_dev.up.bar_value);
+    evo_agc_writer_wait_label(&g_agc_dev.current_cb, label, g_agc_dev.up.bar_value);
+}
+
 /* One fullscreen pass of an upscale or interpolation pipe: shares the vertex stage
  * (vec4 source-UV rect plus optional vec4 params) and reads `n`
  * combined textures from one fragment table. */
@@ -3542,7 +3614,7 @@ static int agc_up_pass_params(int pipe_id, const agc_up_surface_t *dst,
                                        g_agc_dev.pipelines[pipe_id].draw_modifier);
     /* The next pass samples what this one wrote. */
     if (!dst->scanout)
-        evo_agc_flush_color_target();
+        agc_up_barrier();
     return 0;
 }
 
@@ -3613,7 +3685,19 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
             reason = "size";
     }
     /* AI: Anime4K only engages above 1.2x, and needs its feature maps to fit. */
-    if (!reason && mode == EVO_AGC_UPSCALE_AI) {
+    if (!reason && mode == EVO_AGC_UPSCALE_AI && g_agc_dev.up.net_pref == EVO_AGC_UPNET_LIVE) {
+        /* #123 FSRCNNX: its own network, not a size of Anime4K, so it never
+         * steps down to another network - it gives way to Sharp. */
+        net = 3;
+        if (ratio < 1.2f || !up_fits(src_w, src_h, 8u) ||
+            !up_pipes_valid(EVO_AGC_PIPE_UP_FX_P0, EVO_AGC_UP_FX_PASSES) ||
+            !up_pipes_valid(EVO_AGC_PIPE_UP_FX_FINAL, 1))
+            mode = EVO_AGC_UPSCALE_SHARP;
+        if (mode == EVO_AGC_UPSCALE_AI && g_agc_dev.up.bar_state == 0) {
+            g_agc_dev.up.bar_state =
+                evo_agc_writer_wait_probe((uint64_t)(uintptr_t)g_agc_dev.up.bar_label) ? 1 : -1;
+        }
+    } else if (!reason && mode == EVO_AGC_UPSCALE_AI) {
         /* Auto follows detection; Standard/Large/Maximum are the Settings
          * override, which is how a PS5 Pro the probe cannot identify still
          * gets the big networks. Each steps down one network when it cannot
@@ -3655,7 +3739,8 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
             : "Off (unavailable)";
         mode = EVO_AGC_UPSCALE_OFF;
     } else {
-        static const char *const k_net_label[] = { "AI (Standard)", "AI (Large)", "AI (Maximum)" };
+        static const char *const k_net_label[] = { "AI (Standard)", "AI (Large)", "AI (Maximum)",
+                                                   "AI (Live action)" };
         g_agc_dev.up.label = mode != EVO_AGC_UPSCALE_AI ? "Sharp" : k_net_label[net];
     }
 
@@ -3675,6 +3760,9 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
                              "(image %dx%d, %.2fx) cap=%s",
                              k_up_mode_name[mode],
                              mode != EVO_AGC_UPSCALE_AI ? "fsr1"
+                             : net == 3 ? (g_agc_dev.up.bar_state > 0 && !agc_fx_plain_barrier()
+                                               ? "fsrcnnx (wait barrier)"
+                                               : "fsrcnnx (plain barrier)")
                              : net == 2 ? "anime4k-UL" : net ? "anime4k-M" : "anime4k-S",
                              src_w, src_h, x0, y0, x1 - x0, y1 - y0,
                              (int)img_w, (int)img_h, (double)ratio,
@@ -3745,6 +3833,65 @@ static int agc_upscale_run_ul(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
     return rc;
 }
 
+/*
+ * #123 FSRCNNX x2 8-0-4-1 ("Live action"). Every intermediate is source-size
+ * RGBA16F (4 channels each). The network's surfaces map onto block 0:
+ *
+ *   slot 1 FEATURE1 (then SUBCONV1)  slot 3 MODEL21 (then RES1)  slot 5 MODEL1
+ *   slot 2 FEATURE2                  slot 4 MODEL22 (then RES2)  slot 6 MODEL2
+ *
+ * FEATURE1/2 are written by passes 0-1 and read again by 10-11, so they must
+ * not be reused before then. RES1/2 reuse MODEL21/22, which pass 9 read last;
+ * SUBCONV1 reuses FEATURE1, which pass 10 read last. Pass order and bindings
+ * follow the vendored FSRCNNX_x2_8-0-4-1.glsl hook by hook.
+ *
+ * /mnt/usb0/evo_fx_plain_barrier forces the old barrier, so the same frame
+ * can be compared with and without the wait.
+ */
+static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_tex,
+                              const agc_up_surface_t *scan)
+{
+    static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    const int s_plain = agc_fx_plain_barrier();
+    const uint32_t sw = pl->src_w, sh = pl->src_h;
+    agc_up_surface_t s[7];
+    for (int i = 1; i < 7; ++i)
+        s[i] = up_surface(i, sw, sh, 1);
+    enum { F1 = 1, F2 = 2, M21 = 3, M22 = 4, M1 = 5, M2 = 6, RES1 = 3, RES2 = 4, SUB = 1 };
+    /* {output slot, inputs (0 = L0)} per pass, in draw order. */
+    static const struct { int out; int in[3]; int n; } k_pass[EVO_AGC_UP_FX_PASSES] = {
+        { F1,   { 0 },            1 },  /* feature map 1     <- LUMA */
+        { F2,   { 0 },            1 },  /* feature map 2     <- LUMA */
+        { M21,  { F1, F2 },       2 },  /* mapping 1_1 */
+        { M22,  { F1, F2 },       2 },  /* mapping 1_2 */
+        { M1,   { M21, M22 },     2 },  /* mapping 2_1 */
+        { M2,   { M21, M22 },     2 },  /* mapping 2_2 */
+        { M21,  { M1, M2 },       2 },  /* mapping 3_1 */
+        { M22,  { M1, M2 },       2 },  /* mapping 3_2 */
+        { M1,   { M21, M22 },     2 },  /* mapping 4_1 */
+        { M2,   { M21, M22 },     2 },  /* mapping 4_2 */
+        { RES1, { M1, M2, F1 },   3 },  /* sub-band residuals 1 */
+        { RES2, { M1, M2, F2 },   3 },  /* sub-band residuals 2 */
+        { SUB,  { RES1, RES2 },   2 },  /* sub-pixel convolution */
+    };
+    g_agc_dev.up.strong_bar = !s_plain;
+    int rc = 0;
+    for (int p = 0; p < EVO_AGC_UP_FX_PASSES && rc == 0; ++p) {
+        agc_up_tex_t in[3];
+        for (int j = 0; j < k_pass[p].n; ++j)
+            in[j] = k_pass[p].in[j] ? up_tex(&s[k_pass[p].in[j]], 0) : *l0_tex;
+        rc = agc_up_pass(EVO_AGC_PIPE_UP_FX_P0 + p, &s[k_pass[p].out], 0, 0,
+                         (int)sw, (int)sh, full, in, k_pass[p].n);
+    }
+    g_agc_dev.up.strong_bar = 0;
+    if (rc == 0) {
+        const agc_up_tex_t fin[2] = { *l0_tex, up_tex(&s[SUB], 0) };
+        rc = agc_up_pass(EVO_AGC_PIPE_UP_FX_FINAL, scan, pl->x0, pl->y0,
+                         pl->x1 - pl->x0, pl->y1 - pl->y0, pl->uv, fin, 2);
+    }
+    return rc;
+}
+
 /* Everything after the YUV pass has filled L0. */
 static int agc_upscale_run(const agc_up_plan_t *pl)
 {
@@ -3773,6 +3920,10 @@ static int agc_upscale_run(const agc_up_plan_t *pl)
         agc_up_tex_t in = l0_tex, residual;
         if (pl->net == 2) {
             rc = agc_upscale_run_ul(pl, &l0_tex, &scan);
+            goto done;
+        }
+        if (pl->net == 3) {
+            rc = agc_upscale_run_fx(pl, &l0_tex, &scan);
             goto done;
         }
         if (!pl->net) {
@@ -3840,7 +3991,9 @@ static void agc_upscale_note_gpu_time(uint64_t us)
         return;
     g_agc_dev.up.over_budget_windows = 0;
     /* A big network steps down one size before AI gives way to Sharp. */
-    if (g_agc_dev.up.last_key[1] == EVO_AGC_UPSCALE_AI && g_agc_dev.up.last_key[2] > 0) {
+    /* FSRCNNX (net 3) has no smaller size: it goes straight to Sharp below. */
+    if (g_agc_dev.up.last_key[1] == EVO_AGC_UPSCALE_AI && g_agc_dev.up.last_key[2] > 0 &&
+        g_agc_dev.up.last_key[2] < 3) {
         static const char *const k_net[] = { "Standard", "Large", "Maximum" };
         const int from_net = g_agc_dev.up.last_key[2];
         g_agc_dev.up.net_cap = from_net - 1;
@@ -3903,7 +4056,7 @@ void evo_agc_upscale_set_mode(int mode)
 
 void evo_agc_upscale_set_network(int pref)
 {
-    if (pref < EVO_AGC_UPNET_AUTO || pref > EVO_AGC_UPNET_MAXIMUM)
+    if (pref < EVO_AGC_UPNET_AUTO || pref > EVO_AGC_UPNET_LIVE)
         pref = EVO_AGC_UPNET_AUTO;
     if (pref == g_agc_dev.up.net_pref)
         return;

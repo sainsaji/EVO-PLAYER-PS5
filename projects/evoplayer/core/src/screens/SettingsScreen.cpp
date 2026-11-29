@@ -370,9 +370,9 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
         break;
 
     case SettingKey::AiNetwork:
-        d = valueDef(key, "AI NETWORK", "BIGGER IS SHARPER BUT HEAVIER - MAXIMUM IS FOR PS5 PRO",
-                     "../icons/icon_brain.png", 4, static_cast<int>(settings->getAiNetwork()));
-        for (int i = 0; i < 4; ++i)
+        d = valueDef(key, "AI NETWORK", "BIGGER IS SHARPER BUT HEAVIER - MAXIMUM IS FOR PS5 PRO, LIVE ACTION IS FOR FILMS",
+                     "../icons/icon_brain.png", 5, static_cast<int>(settings->getAiNetwork()));
+        for (int i = 0; i < 5; ++i)
             d.opt_label[i] = settings->getAiNetworkName(static_cast<AiNetwork>(i));
         /* Only AI runs a network; Sharp (FSR 1) and Off have nothing to pick. */
         if (settings->getUpscaler() != Upscaler::AI) {

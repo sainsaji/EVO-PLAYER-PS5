@@ -96,6 +96,15 @@ uint32_t *sceAgcDcbDmaData(void *writer, uint32_t arg2, uint32_t dst_select, uin
                            uint32_t raw_wait, uint32_t disable_write_confirm, uint32_t cp_sync);
 uint32_t *sceAgcDcbAcquireMem(void *writer, uint8_t engine, uint32_t cb_db_op, uint32_t gcr_control,
                               const volatile void *base, uint64_t size_bytes, uint32_t poll_cycles);
+/* WAIT_REG_MEM: stall the command processor until *address compares true.
+ * size 0 = 32-bit, compare_function 3 = equal, operation 0 = plain wait.
+ * Argument order from AnyPS5's HLE of the same export (NID VmW0Tdpy420,
+ * present in the FW 13.60 libSceAgc.sprx). evo_agc_writer_wait_probe() checks
+ * the emitted packet before it is ever submitted. */
+uint32_t *sceAgcDcbWaitRegMem(void *writer, uint8_t size, uint8_t compare_function,
+                              uint8_t operation, uint8_t cache_policy,
+                              const volatile void *address, uint64_t reference,
+                              uint64_t mask, uint32_t poll_cycles);
 uint32_t *sceAgcCbReleaseMem(void *writer, uint8_t engine, int16_t event_type, uint64_t event_data,
                              int8_t data_sel, void *address, uint32_t int_sel, uint64_t value,
                              uint16_t gcr_cntl, uint16_t reserved, int8_t sync_scope, int32_t poll_cycles);

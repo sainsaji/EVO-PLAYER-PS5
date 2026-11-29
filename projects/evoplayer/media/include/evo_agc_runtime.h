@@ -64,7 +64,13 @@ enum {
     /* HDR10 / Dolby Vision base layer on a HDR10 scanout, fitted to the panel
      * peak (evo_agc_runtime_set_hdr_peak). Reads a DoviParams-shaped buffer. */
     EVO_AGC_PIPE_VIDEO_HDR_PQ_DYN = 82,
-    EVO_AGC_PIPE_COUNT = 83,
+    /* #123 AI "Live action": FSRCNNX x2 8-0-4-1 on luma, 13 conv passes and a
+     * final pass that swaps the 2x luma into a bilinear RGB base. */
+    EVO_AGC_PIPE_UP_FX_P0 = 83,      /* ..95 */
+    EVO_AGC_PIPE_UP_FX_FINAL = 96,
+    EVO_AGC_PIPE_COUNT = 97,
+
+    EVO_AGC_UP_FX_PASSES = 13,
 
     EVO_AGC_UP_S_CONVS = 4,
     EVO_AGC_UP_M_CONVS = 7,
@@ -339,6 +345,7 @@ enum {
     EVO_AGC_UPNET_STANDARD = 1,
     EVO_AGC_UPNET_LARGE = 2,
     EVO_AGC_UPNET_MAXIMUM = 3,       /* Anime4K UL - meant for a PS5 Pro */
+    EVO_AGC_UPNET_LIVE = 4,          /* #123 FSRCNNX - live action; falls back to Sharp */
 };
 void        evo_agc_upscale_set_network(int pref);
 /* What the last video frame actually used: "Off", "Sharp", "AI (Standard)",

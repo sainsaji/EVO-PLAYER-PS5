@@ -32,6 +32,14 @@ uint32_t *sceAgcDcbSetIndexSize(void *writer, uint8_t size, uint8_t pad) { (void
 uint32_t *sceAgcDcbSetIndexBuffer(void *writer, const void *gpu_indices) { (void)writer; (void)gpu_indices; return 0; }
 uint32_t *sceAgcDcbSetIndexCount(void *writer, uint32_t count) { (void)writer; (void)count; return 0; }
 uint32_t *sceAgcDcbDrawIndex(void *writer, uint32_t index_count, const void *gpu_indices, uint64_t modifier) { (void)writer; (void)index_count; (void)gpu_indices; (void)modifier; return 0; }
+uint32_t *sceAgcDcbWaitRegMem(void *writer, uint8_t size, uint8_t compare_function,
+                              uint8_t operation, uint8_t cache_policy,
+                              const volatile void *address, uint64_t reference,
+                              uint64_t mask, uint32_t poll_cycles) {
+    (void)writer; (void)size; (void)compare_function; (void)operation; (void)cache_policy;
+    (void)address; (void)reference; (void)mask; (void)poll_cycles;
+    return 0;
+}
 uint32_t *sceAgcCbReleaseMem(void *writer, uint8_t engine, int16_t event_type, uint64_t event_data,
                              int8_t data_sel, void *address, uint32_t int_sel, uint64_t value,
                              uint16_t gcr_cntl, uint16_t reserved, int8_t sync_scope, int32_t poll_cycles) {

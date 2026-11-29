@@ -149,6 +149,17 @@ int evo_agc_writer_flush_color_target(SceAgcCommandBuffer *cb);
 int evo_agc_writer_release_mem(SceAgcCommandBuffer *cb, uint64_t fence_address,
                                uint32_t marker);
 
+/* #123 pass barrier, second half: the command processor waits until the
+ * 32-bit word at `label_address` equals `value` (written there by a preceding
+ * evo_agc_writer_release_mem at end-of-pipe). Only emit it after
+ * evo_agc_writer_wait_probe() has returned 1 for the same address. */
+int evo_agc_writer_wait_label(SceAgcCommandBuffer *cb, uint64_t label_address,
+                              uint32_t value);
+/* Writes one wait into a scratch command buffer that is never submitted and
+ * checks it is the WAIT_REG_MEM expected (opcode 0x3C, memory, equal, this
+ * address and value). 1 = safe to use; 0 = not, with the dwords logged. */
+int evo_agc_writer_wait_probe(uint64_t label_address);
+
 #ifdef __cplusplus
 }
 #endif

@@ -6,8 +6,9 @@ Invoked by `tools/evo-remote.sh upcompare` (needs PS5_HOST / FTP_PORT). With a
 video playing on a --usb-remote build it:
 
   1. sends `upcompare`: EVO pauses, then redraws the SAME held frame with the
-     upscaler Off, Sharp, AI Standard and AI Large (OSD suppressed), saving the
-     scanout after each to /mnt/usb0/evo_up_{off,sharp,ai,ai_large}.bmp, and restores Settings/pause state;
+     upscaler Off, Sharp, AI Standard / Large / Maximum and Live action
+     (FSRCNNX, #123) (OSD suppressed), saving the scanout after each to
+     /mnt/usb0/evo_up_{off,sharp,ai,ai_large,ai_max,ai_live}.bmp, and restores Settings/pause state;
   2. waits for the last capture's line in evo.log;
   3. pulls the three BMPs into output/upcompare/ and, where Pillow is
      available, writes PNGs, a side-by-side 1:1 crop (compare.png) and
@@ -31,7 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output" / "upcompare"
-MODES = ("off", "sharp", "ai", "ai_large", "ai_max")
+MODES = ("off", "sharp", "ai", "ai_large", "ai_max", "ai_live")
 LOG = "/mnt/usb0/evo.log"
 
 
@@ -75,7 +76,7 @@ def capture(timeout_s: float) -> int:
         time.sleep(2)
         log = (fetch(LOG) or b"").decode("utf-8", "replace")
         lines = [l for l in log.splitlines()[seen:] if "upcompare:" in l]
-        if any(" ai_max -> " in l for l in lines):
+        if any(f" {MODES[-1]} -> " in l for l in lines):
             break
     else:
         print("\n".join(lines[-4:]) or "(no upcompare lines in evo.log)")
@@ -133,11 +134,13 @@ def montage(crop: str | None) -> int:
         sheet.paste(imgs[m].crop((x, y, x + cw, y + ch)), (i * (cw + 10), 40))
         draw.text((i * (cw + 10) + 8, 12), m.upper(), fill=(230, 230, 230))
     sheet.save(OUT / "compare.png")
-    print(f"  compare.png: crop {x},{y} {cw}x{ch} of {w}x{h}, Off | Sharp | AI Standard | Large | Maximum")
+    print(f"  compare.png: crop {x},{y} {cw}x{ch} of {w}x{h}, "
+          "Off | Sharp | AI Standard | Large | Maximum | Live action")
 
     # grid.png: one row per AI network, Off | AI | Sharp in each. Off and
     # Sharp do not depend on the network, so they repeat.
-    rows = (("STANDARD", "ai"), ("LARGE", "ai_large"), ("MAXIMUM (PRO)", "ai_max"))
+    rows = (("STANDARD", "ai"), ("LARGE", "ai_large"), ("MAXIMUM (PRO)", "ai_max"),
+            ("LIVE ACTION", "ai_live"))
     cols = lambda ai: (("OFF", "off"), ("AI", ai), ("SHARP", "sharp"))
     gap, head, side = 10, 40, 150
     grid = Image.new("RGB", (side + 3 * cw + 2 * gap, head + len(rows) * (ch + gap)),
@@ -151,7 +154,7 @@ def montage(crop: str | None) -> int:
         for c, (_, m) in enumerate(cols(ai)):
             grid.paste(imgs[m].crop((x, y, x + cw, y + ch)), (side + c * (cw + gap), oy))
     grid.save(OUT / "grid.png")
-    print(f"  grid.png: rows Standard / Large / Maximum, columns Off | AI | Sharp")
+    print(f"  grid.png: rows Standard / Large / Maximum / Live action, columns Off | AI | Sharp")
 
     # Same frame, so any difference is the upscaler. Off vs Off would be 0.
     for m in MODES[1:]:
