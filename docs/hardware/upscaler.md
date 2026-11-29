@@ -27,6 +27,22 @@ YUV→RGB shader. **Settings → Video & Display → UPSCALING** now offers:
 | Standard | Anime4K S: 4 convs x 4 channels | ≤ ~1.1 ms |
 | Large | Anime4K M: 7 convs x 4 channels + 1x1 | ~1.75 ms |
 | Maximum (Pro) | Anime4K UL: 7 layers x 12 channels + an RGB 1x1 over layers 2-6 | not yet measured |
+| Live action | FSRCNNX x2 8-0-4-1 (#123): 13 luma conv passes + a final pass, trained on live action | ~2.3 ms |
+
+Auto never picks Live action; it is a manual choice. It has no smaller
+network to step down to, so when it cannot run (scale under 1.2x, pipelines
+missing) it gives way to Sharp. Each of its passes waits for the previous one
+to finish (`evo_agc_writer_wait_label`: RELEASE_MEM writes a label, WAIT_REG_MEM
+waits on it). The wait packet is checked once per session and the plain
+barrier is used if it does not look right.
+
+Same-frame comparison (2026-11-28, Avatar stills encoded at 720p and 1080p,
+each mode scored against the real 4K frame): from 720p, Live action came
+closest of all modes (+0.3 to 0.8 dB over Maximum, +1.5 to 2 dB over Off);
+from 1080p it about ties Maximum. Sharp scored below Off every time.
+
+Every upscaler mode is SDR-only: a 10-bit or HDR source plays with the
+upscaler off ("Off (HDR source)"), 10-bit SDR included.
 
 The override exists because the Pro probe cannot identify every Pro (it fails
 on the dev console, which *is* a Pro). Every choice works on any PS5; each

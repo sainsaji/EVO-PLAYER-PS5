@@ -306,7 +306,9 @@ void draw_upscaling(DrawList &list, const Context &ctx, const Rect &box, const S
     }
 }
 
-/* ---- 1. AI NETWORK: four rising bars for DETAIL and thinner GPU COST. ---- */
+/* ---- 1. AI NETWORK: one bar per option for DETAIL and thinner GPU COST.
+ * The fifth, Live action (FSRCNNX, #123), is about as sharp as Maximum on
+ * film and costs ~2.3 ms, above Large's ~1.75 ms. ---- */
 void draw_ai_network(DrawList &list, const Context &ctx, const Rect &box, const SettingsPreview &pv)
 {
     Area a = begin_card(list, ctx, box, pv);
@@ -316,15 +318,16 @@ void draw_ai_network(DrawList &list, const Context &ctx, const Rect &box, const 
     ui::text(list, fonts.semibold, "DETAIL", a.x, a.top + 16.0f, 16, p.text_muted, Align::left, 2.0f);
     const float base1 = a.top + 105.0f;
     list.line(a.x, base1 + 1.0f, a.x + a.w, base1 + 1.0f, 1.0f, kWhite.with_alpha(0.08f));
-    const float h1[4] = {25.0f, 45.0f, 65.0f, 85.0f};
+    constexpr int kBars = 5;
+    const float h1[kBars] = {25.0f, 45.0f, 65.0f, 85.0f, 80.0f};
 
     ui::text(list, fonts.semibold, "GPU COST", a.x, a.top + 135.0f, 16, p.text_muted, Align::left, 2.0f);
     const float base2 = a.top + 215.0f;
     list.line(a.x, base2 + 1.0f, a.x + a.w, base2 + 1.0f, 1.0f, kWhite.with_alpha(0.08f));
-    const float h2[4] = {14.0f, 30.0f, 55.0f, 85.0f};
+    const float h2[kBars] = {14.0f, 30.0f, 55.0f, 85.0f, 65.0f};
 
-    const float col_w = a.w / 4.0f;
-    for (int i = 0; i < 4; ++i)
+    const float col_w = a.w / static_cast<float>(kBars);
+    for (int i = 0; i < kBars; ++i)
     {
         const bool sel = (i == pv.index);
         const Color col = sel ? p.accent : kWhite.with_alpha(0.18f);

@@ -136,7 +136,7 @@ const PreviewSpec kPreviews[] = {
     {SettingKey::DeepBlacks, EVO_RMLUI_PREVIEW_DEEP_BLACKS,
      "Dark scenes look deeper instead of washed out. Best on OLED and HDR screens."},
     {SettingKey::AiNetwork, EVO_RMLUI_PREVIEW_AI_NETWORK,
-     "A bigger network gives a sharper picture but is heavier. Maximum is for PS5 Pro."},
+     "A bigger network gives a sharper picture but is heavier. Maximum is for PS5 Pro. Live action is made for films and real footage."},
     {SettingKey::MotionSmoothing, EVO_RMLUI_PREVIEW_MOTION,
      "Pans and sports look fluid. Films can look too smooth, and fast motion can show haloes."},
     {SettingKey::RefreshRate, EVO_RMLUI_PREVIEW_REFRESH,
