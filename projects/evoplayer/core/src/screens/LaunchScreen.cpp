@@ -200,8 +200,9 @@ void LaunchScreen::activateSelection() {
         // Hero row
         if (recent_file_count > 0) {
             if (!ProviderHostScreen::launchRecent(recent_files[0].path, recent_files[0].title, recent_files[0].last_pos)) {
-                if (playback->startPlayback(recent_files[0].path, recent_files[0].last_pos))
-                    screenMgr->navigateTo(ScreenId::Player);   // on failure the toast is up and we stay
+                /* #215: opens on a worker; the Player follows, a failure toasts and we stay. */
+                Application::getInstance().startPlaybackAsync(recent_files[0].path, recent_files[0].last_pos,
+                                                              recent_files[0].title);
             }
         } else {
             screenMgr->navigateTo(ScreenId::UsbBrowser);
@@ -210,8 +211,9 @@ void LaunchScreen::activateSelection() {
         // Recent shelf
         if (m_selectedCol >= 0 && m_selectedCol < recent_file_count) {
             if (!ProviderHostScreen::launchRecent(recent_files[m_selectedCol].path, recent_files[m_selectedCol].title, recent_files[m_selectedCol].last_pos)) {
-                if (playback->startPlayback(recent_files[m_selectedCol].path, recent_files[m_selectedCol].last_pos))
-                    screenMgr->navigateTo(ScreenId::Player);
+                Application::getInstance().startPlaybackAsync(recent_files[m_selectedCol].path,   /* #215 */
+                                                              recent_files[m_selectedCol].last_pos,
+                                                              recent_files[m_selectedCol].title);
             }
         }
     } else if (m_selectedRow == 2) {

@@ -555,6 +555,100 @@ bool Application::initScreens() {
  * instrumentation, so its first failure could only be located by what was
  * missing from the log.
  */
+namespace {
+/* #215: the one file being opened off the UI thread (Application::startPlaybackAsync). */
+struct AsyncStart {
+    pthread_t thread{};
+    bool running = false;            /* UI thread only: a worker exists to join */
+    std::atomic<bool> done{false};
+    std::atomic<bool> ok{false};
+    bool cancelled = false;
+    bool spinner = false;
+    long long startedMs = 0;
+    std::string path;
+    std::string name;
+    double resume = 0.0;
+};
+AsyncStart g_astart;
+constexpr long long kAsyncSpinnerMs = 300;   /* a USB file is usually open before this */
+
+void* async_start_worker(void*) {
+    IPlaybackController* pb = Application::getInstance().getPlaybackController();
+    /* Test switch: touch /mnt/usb0/evo_slow_open and every open waits 3 s
+     * first, so the spinner and Circle-cancel can be checked on a fast drive. */
+    if (FILE* f = std::fopen("/mnt/usb0/evo_slow_open", "r")) {
+        std::fclose(f);
+        EVO_LOGI("playback", "evo_slow_open: waiting 3 s before the open");
+        usleep(3000000);
+    }
+    g_astart.ok = pb && pb->startPlayback(g_astart.path, g_astart.resume);
+    g_astart.done = true;
+    return nullptr;
+}
+} // namespace
+
+bool Application::startPlaybackAsync(const std::string& path, double resumeOffset, const std::string& name) {
+    if (g_astart.running || !m_playbackController) return false;
+    g_astart.path = path;
+    g_astart.name = name;
+    g_astart.resume = resumeOffset;
+    g_astart.done = false;
+    g_astart.ok = false;
+    g_astart.cancelled = false;
+    g_astart.spinner = false;
+    g_astart.startedMs = evo_log_mono_ms();
+
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
+    const int rc = pthread_create(&g_astart.thread, &attr, async_start_worker, nullptr);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        /* No worker: open it here, as before #215, rather than not at all. */
+        EVO_LOGE("playback", "open worker pthread_create rc=%d - opening on the UI thread", rc);
+        if (!m_playbackController->startPlayback(path, resumeOffset)) return false;
+        if (m_screenManager) m_screenManager->navigateTo(ScreenId::Player);
+        return true;
+    }
+    g_astart.running = true;
+    return true;
+}
+
+bool Application::isPlaybackStarting() const { return g_astart.running; }
+
+void Application::pollPlaybackStart() {
+    if (!g_astart.running) return;
+    if (!g_astart.done) {
+        if (!g_astart.spinner && !g_astart.cancelled &&
+            evo_log_mono_ms() - g_astart.startedMs >= kAsyncSpinnerMs) {
+            toast_busy("OPENING", g_astart.name.c_str());
+            g_astart.spinner = true;
+        }
+        return;
+    }
+    pthread_join(g_astart.thread, nullptr);
+    g_astart.running = false;
+    EVO_LOGI("playback", "opened off the UI thread in %lld ms: %s%s",
+             evo_log_mono_ms() - g_astart.startedMs, g_astart.ok ? "ok" : "failed",
+             g_astart.cancelled ? " (cancelled)" : "");
+    /* A failure's toast() already replaced the spinner; only a spinner still up goes. */
+    if (g_astart.spinner && toast_is_sticky()) toast_dismiss();
+    if (!g_astart.ok) return;
+    if (g_astart.cancelled) {
+        if (m_playbackController) m_playbackController->stopPlayback();
+        return;
+    }
+    if (m_screenManager) m_screenManager->navigateTo(ScreenId::Player);
+}
+
+void Application::joinPlaybackStart() {
+    if (!g_astart.running) return;
+    pthread_join(g_astart.thread, nullptr);
+    g_astart.running = false;
+    if (g_astart.spinner && toast_is_sticky()) toast_dismiss();
+}
+
 void Application::shutdown() {
     if (m_shutdownDone)
         return;
@@ -564,6 +658,7 @@ void Application::shutdown() {
 
     evo_boot_log("shutdown: begin");
     evo_boot_log_flush();
+    joinPlaybackStart();   /* #215: a file still opening must not race the stop */
 
     if (m_playbackController) {
         m_playbackController->stopPlayback();
@@ -1178,6 +1273,7 @@ int Application::run() {
         }
         if (m_softClose) {
             if (m_softCloseFrames == 0) {
+                joinPlaybackStart();   /* #215: let a file still opening finish first */
                 if (m_playbackController)  m_playbackController->stopPlayback();
                 if (m_surroundTestService) m_surroundTestService->stop();
                 if (m_soundEffectEngine)   m_soundEffectEngine->shutdown();
@@ -1599,6 +1695,14 @@ int Application::run() {
                 if (pressed) {
                     evo_keyboard_handle_input(pressed);
                 }
+            } else if (g_astart.running) {
+                /* #215: a file is opening. Nothing else may act on the screen
+                 * underneath; Circle cancels. */
+                if ((pressed & PadButtons::Circle) && !g_astart.cancelled) {
+                    g_astart.cancelled = true;
+                    evo_feedback(EVO_FB_CANCEL);
+                    if (g_astart.spinner && toast_is_sticky()) toast_dismiss();
+                }
             } else {
                 if (hasInput) {
                     m_screenManager->handleInput(pressed, held, released);
@@ -1625,6 +1729,11 @@ int Application::run() {
                              static_cast<uint64_t>(tvNow.tv_usec);
             if (s_lastTickUs != 0) {
                 frameDeltaMs = static_cast<double>(nowUs - s_lastTickUs) / 1000.0;
+                /* #215: a frame this long is the UI frozen (no input, no
+                 * render); name the screen so the blocking call can be found. */
+                if (frameDeltaMs > 250.0)
+                    evo_boot_log("ui stall: %d ms (screen %d)", static_cast<int>(frameDeltaMs),
+                                 static_cast<int>(m_screenManager->getCurrentScreenId()));
                 if (frameDeltaMs < 1.0)   frameDeltaMs = 1.0;
                 if (frameDeltaMs > 100.0) frameDeltaMs = 100.0;
             }
@@ -1634,6 +1743,7 @@ int Application::run() {
         evo::animation::AnimationManager::getInstance().update(frameDeltaMs);
         /* #102: a finished subtitle auto-sync is applied on this thread. */
         prospero_subtitle_autosync_pump();
+        pollPlaybackStart();   /* #215 */
         m_screenManager->update(frameDeltaMs);
         if (m_castService) {
             m_castService->update(frameDeltaMs);

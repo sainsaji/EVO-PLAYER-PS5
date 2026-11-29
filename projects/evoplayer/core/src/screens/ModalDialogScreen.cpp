@@ -49,6 +49,12 @@ void ModalDialogScreen::onExit() {
     m_modalFsm.postEvent(ModalDialogEvent::Dismiss);
 }
 
+/* The file name for the "Opening" spinner. */
+static std::string resume_name(const std::string& path) {
+    const size_t slash = path.find_last_of('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
 void ModalDialogScreen::executeAction(int actionIndex) {
     auto playback = Application::getInstance().getPlaybackController();
     auto screenMgr = Application::getInstance().getScreenManager();
@@ -81,21 +87,18 @@ void ModalDialogScreen::executeAction(int actionIndex) {
         if (actionIndex == 0) {
             // "CONTINUE"
             evo_feedback(EVO_FB_CONFIRM);
-            if (playback && !m_resumePath.empty() &&
-                !playback->startPlayback(m_resumePath, m_resumeTimestamp)) {
-                screenMgr->returnFromPlayback();   // open failed: back to the list, toast already shown
-                return;
-            }
-            screenMgr->navigateTo(ScreenId::Player);
+            /* #215: back to the list, then the file opens on a worker and the
+             * Player follows; a failure leaves the list with the toast up. */
+            screenMgr->returnFromPlayback();
+            if (playback && !m_resumePath.empty())
+                Application::getInstance().startPlaybackAsync(m_resumePath, m_resumeTimestamp,
+                                                              resume_name(m_resumePath));
         } else if (actionIndex == 1) {
             // "RESTART"
             evo_feedback(EVO_FB_CONFIRM);
-            if (playback && !m_resumePath.empty() &&
-                !playback->startPlayback(m_resumePath, 0.0)) {
-                screenMgr->returnFromPlayback();
-                return;
-            }
-            screenMgr->navigateTo(ScreenId::Player);
+            screenMgr->returnFromPlayback();   /* #215: as CONTINUE */
+            if (playback && !m_resumePath.empty())
+                Application::getInstance().startPlaybackAsync(m_resumePath, 0.0, resume_name(m_resumePath));
         } else {
             // "CANCEL"
             evo_feedback(EVO_FB_CANCEL);

@@ -16,6 +16,7 @@
 #include "evo/fsm/StateMachine.hpp"
 
 #include <memory>
+#include <string>
 
 namespace evo {
 
@@ -67,6 +68,21 @@ public:
      */
     void requestCloseAndExit();
 
+    /*
+     * #215: open a local or network file without freezing the UI. Opening
+     * one takes 0.1-0.6 s on USB (the probe, the decoder, and ~0.4 s for the
+     * passthrough audio port) and far longer on a slow share, so it runs
+     * startPlayback() on a worker - as the provider and web paths already do -
+     * and the Player screen follows once it has started. While it runs, an
+     * "Opening" spinner shows after 300 ms, input is swallowed and Circle
+     * cancels (the file is stopped as soon as it has opened). A failure keeps
+     * the screen it came from; startPlayback() already toasted why.
+     * false = one is already opening (or the thread could not start and the
+     * synchronous open failed).
+     */
+    bool startPlaybackAsync(const std::string& path, double resumeOffset, const std::string& name);
+    bool isPlaybackStarting() const;
+
     ISettingsService* getSettingsService() const override { return m_settingsService.get(); }
     IMediaMetadataService* getMediaMetadataService() const override { return m_mediaMetadataService.get(); }
     ICoverArtService* getCoverArtService() const override { return m_coverArtService.get(); }
@@ -108,6 +124,8 @@ private:
     bool initHardware();
     bool initServices();
     bool initScreens();
+    void pollPlaybackStart();   /* #215: each frame - spinner, join, Player */
+    void joinPlaybackStart();   /* #215: before stopPlayback on close */
 
     StateMachine<ApplicationState, ApplicationEvent> m_appFsm;
 

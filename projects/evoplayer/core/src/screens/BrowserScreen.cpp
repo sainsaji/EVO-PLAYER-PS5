@@ -1735,8 +1735,8 @@ void BrowserScreen::activateSelection() {
             screenMgr->navigateTo(ScreenId::ResumePrompt);
         } else {
             evo_feedback(EVO_FB_CONFIRM);
-            if (!playback->startPlayback(item.fullPath, 0.0)) return;   // toast already shown
-            screenMgr->navigateTo(ScreenId::Player);
+            /* #215: opens on a worker; the Player screen follows, a failure toasts. */
+            Application::getInstance().startPlaybackAsync(item.fullPath, 0.0, item.name);
         }
     } else if (item.category == FileCategory::Document) {
         evo_feedback(EVO_FB_CONFIRM);
