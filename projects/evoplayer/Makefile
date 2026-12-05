@@ -140,6 +140,11 @@ MEDIA_SRCS := \
     src/generated/evo_ntfs_helper_elf.c \
     src/evo_elfldr.c \
     src/evo_browser_bps5.c \
+    src/evo_elf_loader.c \
+    src/evo_webkit_imports.c \
+    src/evo_webkit_shims.c \
+    src/evo_webkit_memory.c \
+    src/evo_web_host.c \
     src/evo_web_url.c \
     src/evo_error.c \
     src/evo_log_server.c \
