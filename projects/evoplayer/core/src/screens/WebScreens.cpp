@@ -62,6 +62,14 @@ void WebScreen::update(double deltaMs)
 {
     StatefulScreen::update(deltaMs);
     if (!isScreenActive()) return;
+    /* BrowserPS5 quit (its menu's Exit): back to where the Web section was
+     * opened from. */
+    if (evo_browser_bps5_take_ended()) {
+        EVO_LOGI("web", "the browser closed: leaving the Web section");
+        if (auto sm = Application::getInstance().getScreenManager()) sm->navigateBack(ScreenId::MainMenu);
+        return;
+    }
+    if (evo_browser_bps5_owns_pad()) return;   /* it has the controller */
 #if defined(EVO_AGC_DEVICE)
     /* Only a field the user just clicked: pages that focus a search box on
      * their own must not throw the keyboard up. */
@@ -119,6 +127,10 @@ bool WebScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t released)
 
 void WebScreen::render(uint32_t* framebuffer, int width, int height)
 {
+    /* BrowserPS5's picture goes over this, full screen, from Application's
+     * overlay pass (evo_rmlui_render_webframe) once frames come; the page
+     * view must not take frames then too. */
+    if (evo_browser_frame_shown()) return;
     evo_rmlui_render_webpage(framebuffer, width, height);
 }
 

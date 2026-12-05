@@ -114,5 +114,22 @@ int evo_browser_poll_event(evo_browser_event_t *ev);
 #ifdef __cplusplus
 }
 #endif
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- BrowserPS5 (src/evo_browser_bps5.c) ----
+ * It draws its whole browser, chrome included, and EVO shows that picture
+ * full screen. While it runs it owns the controller: Application hands it
+ * every pad poll and no EVO screen sees a press. */
+int evo_browser_bps5_owns_pad(void);
+void evo_browser_bps5_pad(uint32_t buttons, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry, uint8_t l2, uint8_t r2);
+/* 1 once after the browser quit (its menu's Exit), so the Web screen leaves. */
+int evo_browser_bps5_take_ended(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

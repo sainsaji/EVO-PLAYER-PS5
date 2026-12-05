@@ -139,7 +139,7 @@ MEDIA_SRCS := \
     src/evo_ntfs.c \
     src/generated/evo_ntfs_helper_elf.c \
     src/evo_elfldr.c \
-    src/evo_browser_prosperoweb.c \
+    src/evo_browser_bps5.c \
     src/evo_web_url.c \
     src/evo_error.c \
     src/evo_log_server.c \
@@ -204,9 +204,12 @@ C_OBJS := $(C_SRCS:.c=.o)
 # #237: PS5_Vulkan's GPU broker (owner side), vendored in gpu_broker/. EVO, the
 # app, submits GPU work for the browser engine's processes (payloads cannot).
 # compat/ stands in for the few Mesa util headers radv_ps5_platform.c uses.
+# The transport is BrowserPS5's packet_io_tcp.c (TCP + named shared memory, in
+# place of the broker's socketpair + SCM_RIGHTS packet_io.c): its clients are
+# BrowserPS5's WebProcess payloads (src/evo_browser_bps5.c).
 GPUB_OBJS :=
 ifeq ($(AGC_DEVICE),1)
-    GPUB_OBJS := gpu_broker/packet_io.o gpu_broker/radv_ps5_platform.o \
+    GPUB_OBJS := gpu_broker/packet_io_tcp.o gpu_broker/radv_ps5_platform.o \
                  gpu_broker/server.o gpu_broker/evo_gpu_broker.o
 endif
 GPUB_INC := -Igpu_broker -Igpu_broker/compat

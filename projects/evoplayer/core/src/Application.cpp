@@ -1295,8 +1295,10 @@ int Application::run() {
                     m_screenManager->navigateTo(ScreenId::SafeToClose);
             }
             if (++m_softCloseFrames > 150) {     /* ~2.5 s of presented frames */
-                /* No engine process may outlive a park: `close` follows it. */
-                evo_browser_engine_wait_stopped(1500);
+                /* No engine process may outlive a park: `close` follows it.
+                 * BrowserPS5 quits its own way (pages, then its GPU client,
+                 * which EVO's broker drains), which takes a few seconds. */
+                evo_browser_engine_wait_stopped(10000);
                 evo_agc_runtime_wait_idle(500);
                 m_softClosed = true;
                 evo_boot_log("soft close: parked - GPU idle, display latched, "
@@ -1681,7 +1683,14 @@ int Application::run() {
                 pressed = 0;
             }
 
-            if (evo_webui_active()) {
+            if (evo_browser_bps5_owns_pad()) {
+                /* The Web section's BrowserPS5 draws its own chrome and owns
+                 * the whole controller (src/evo_browser_bps5.c); its menu's
+                 * Exit brings EVO back. */
+                evo_browser_bps5_pad(padData.buttons, padData.leftStick.x, padData.leftStick.y,
+                                     padData.rightStick.x, padData.rightStick.y,
+                                     padData.analogButtons.l2, padData.analogButtons.r2);
+            } else if (evo_webui_active()) {
                 /* #101: the system browser is up and owns the controller.
                  * If the user presses Options or Triangle, allow closing the browser
                  * dialog so they can return to EVO Player UI without closing the app. */
