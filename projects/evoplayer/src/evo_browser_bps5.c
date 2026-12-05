@@ -25,6 +25,7 @@
 #include "evo_boot_log.h"
 #include "evo_elfldr.h"
 #include "evo_gpu_broker.h"
+#include "evo_web_host.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -723,6 +724,7 @@ static void *start_worker(void *arg)
     int s = -1;
     link_view_t *v = NULL;
     if (stage_files() != 0) goto out;
+    evo_web_host_probe(); /* step 3a, only with its trigger file */
     if (title_state_open() != 0) {
         set_fail("The browser's state could not be shared (shm_open)");
         goto out;
