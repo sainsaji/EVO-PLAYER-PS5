@@ -399,6 +399,8 @@ projects/evoplayer/assets/nuvio/
 
 # BrowserPS5 RN's engine for the Web section (~250 MB); made by tools/fetch_browserps5.py
 projects/evoplayer/assets/bps5/
+# RADV for the title (tools/build_radv.sh + tools/build_radv_so.sh)
+projects/evoplayer/assets/radv/
 
 # Loose scratch dropped straight into output/ (test configs, notes, patches, helper scripts).
 # Tracked files there (.gitkeep, vo.log) stay tracked.

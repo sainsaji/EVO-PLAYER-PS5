@@ -1,0 +1,14 @@
+# =============================================================================
+# docker-compose.radv.yml - OPT-IN overlay: the ps5-dev image plus what
+# building RADV needs (Dockerfile.radv). Only with an explicit -f chain:
+#   docker compose -f docker-compose.yml -f docker-compose.radv.yml build ps5-dev
+#   docker compose -f docker-compose.yml -f docker-compose.radv.yml run --rm ps5-dev ./tools/build_radv.sh
+# =============================================================================
+services:
+  ps5-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile.radv
+      args:
+        BASE_IMAGE: "evo-player/ps5-dev:llvm18-sdk-v0.42"
+    image: evo-player/ps5-dev:llvm18-sdk-v0.42-radv
