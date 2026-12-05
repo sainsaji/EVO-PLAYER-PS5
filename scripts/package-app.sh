@@ -312,6 +312,8 @@ else
     "${REPO_ROOT}/tools/check_raw_connect.sh" || die "raw connect() found - see above"
     # #217: the NTFS disk helper payload, embedded in EVO (src/generated/).
     bash "${REPO_ROOT}/tools/gen_ntfs_helper.sh" || die "NTFS helper payload did not build"
+    # The Web section's BrowserPS5 stager payload (assets/bps5/stage.elf).
+    bash "${REPO_ROOT}/tools/gen_bps5_stage.sh" || die "BrowserPS5 stager payload did not build"
     # The quotes must survive two hops - this shell, then the make recipe's
     # shell. Written as \\" the backslash escaped the space that followed and
     # glued the NEXT -D flag into this one's value, so --usb-remote silently

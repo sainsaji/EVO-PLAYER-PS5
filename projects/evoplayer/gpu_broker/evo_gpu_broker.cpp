@@ -17,8 +17,16 @@ extern "C" {
 extern "C" {
 #include "evo_boot_log.h"
 }
+#include "packet_io_tcp.h"
+#include "evo_elfldr.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -106,6 +114,36 @@ bool client_absent(int token)
     return false;
 }
 
+// The broker's shared memory as named POSIX objects: packet_io_tcp.c sends the
+// name, the client opens it and removes the name (BrowserPS5 title.cpp).
+int named_alloc(size_t bytes)
+{
+    static unsigned next;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    for (int tries = 0; tries < 8; ++tries) {
+        pthread_mutex_lock(&lock);
+        const unsigned number = next++;
+        pthread_mutex_unlock(&lock);
+        char name[32];
+        snprintf(name, sizeof name, "/evogpu-%d-%u", (int)getpid(), number);
+        const int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0666);
+        if (fd < 0) {
+            if (errno == EEXIST)
+                continue;
+            EVO_LOGW("gpu", "shm_open %s: errno %d", name, errno);
+            return -1;
+        }
+        if (ftruncate(fd, (off_t)bytes) != 0 || ps5_gpu_packet_name(fd, name) != 0) {
+            EVO_LOGW("gpu", "shared memory %s of %zu bytes: errno %d", name, bytes, errno);
+            close(fd);
+            shm_unlink(name);
+            return -1;
+        }
+        return fd;
+    }
+    return -1;
+}
+
 void *start_body(void *)
 {
     const long long t0 = evo_log_mono_ms();
@@ -124,6 +162,8 @@ void *start_body(void *)
             host_limit = (unsigned long long)mb << 20;
         fclose(f);
     }
+    // packet_io_tcp.c passes shared memory by name, not by descriptor.
+    ps5_gpu_broker_set_shared_memory(named_alloc, nullptr);
     const bool limit_ok = ps5_gpu_broker_set_host_limit(host_limit);
     EVO_LOGI("gpu", "broker host limit %llu MB per client (%s)", host_limit >> 20, limit_ok ? "set" : "refused");
     EVO_LOGI("gpu", "broker starting (dir %s)", BROKER_DIR);
@@ -382,4 +422,162 @@ extern "C" uint64_t evo_gpu_broker_last_frame(void *out, size_t cap, unsigned *w
     }
     pthread_mutex_unlock(&g_frame_mu);
     return n;
+}
+
+// ---- BrowserPS5's clients over TCP (packet_io_tcp.c) ----
+//
+// EVO, a media title, may not listen (bind EACCES), so it does what
+// BrowserPS5's title does there (its common/title_link.h): keep one
+// connection to browser.elf's relay on port + 100; when a client connects to
+// port, the relay sends 'T' on it and from then on carries the client's bytes.
+// One client at a time: a new one closes the one before.
+
+static pthread_mutex_t g_tcp_mu = PTHREAD_MUTEX_INITIALIZER;
+static bool g_tcp_run, g_tcp_thread;
+static int g_tcp_port;
+static int g_tcp_cookie;   // the client being served, 0 if none
+
+extern "C" void evo_gpu_broker_tcp_close_client(const char *why)
+{
+    pthread_mutex_lock(&g_tcp_mu);
+    const int cookie = g_tcp_cookie;
+    g_tcp_cookie = 0;
+    pthread_mutex_unlock(&g_tcp_mu);
+    if (!cookie)
+        return;
+    const long long t0 = evo_log_mono_ms();
+    ps5_gpu_broker_close(cookie, 0);   // joins its thread and lets its GPU work finish
+    EVO_LOGI("gpu", "tcp client %d closed (%s) in %lld ms", cookie, why ? why : "-", evo_log_mono_ms() - t0);
+    evo_boot_log_flush();
+}
+
+extern "C" int evo_gpu_broker_tcp_idle(void)
+{
+    pthread_mutex_lock(&g_tcp_mu);
+    const bool idle = g_tcp_cookie == 0;
+    pthread_mutex_unlock(&g_tcp_mu);
+    return idle ? 1 : 0;
+}
+
+static bool tcp_running()
+{
+    pthread_mutex_lock(&g_tcp_mu);
+    const bool r = g_tcp_run;
+    pthread_mutex_unlock(&g_tcp_mu);
+    return r;
+}
+
+// A connection a client has taken, or -1 once asked to stop.
+static int tcp_dial(int port)
+{
+    while (tcp_running()) {
+        const int s = evo_loopback_connect(port + 100, 2000);
+        if (s < 0) {
+            usleep(200 * 1000);
+            continue;
+        }
+        const int yes = 1;
+        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
+        for (;;) {
+            struct pollfd p = {s, POLLIN, 0};
+            const int r = poll(&p, 1, 500);
+            if (r == 0) {
+                if (!tcp_running())
+                    break;
+                continue;
+            }
+            char hello = 0;
+            if (r > 0 && recv(s, &hello, 1, 0) == 1 && hello == 'T') {
+                // The broker's thread reads this socket with blocking calls:
+                // no timeouts left on it (one would read as the client gone).
+                struct timeval none = {0, 0};
+                setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof none);
+                setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &none, sizeof none);
+                return s;
+            }
+            break;   // the relay went away (browser.elf quit): again
+        }
+        close(s);
+        usleep(200 * 1000);
+    }
+    return -1;
+}
+
+static void *tcp_body(void *)
+{
+    // The broker must be up before a client comes.
+    const long long until = evo_log_mono_ms() + 20000;
+    while (evo_gpu_broker_state() == 0 && evo_log_mono_ms() < until && tcp_running())
+        usleep(50 * 1000);
+    if (evo_gpu_broker_state() != 1) {
+        EVO_LOGW("gpu", "tcp: the broker is not running (state %d): no GPU for BrowserPS5", evo_gpu_broker_state());
+        pthread_mutex_lock(&g_tcp_mu);
+        g_tcp_thread = false;
+        pthread_mutex_unlock(&g_tcp_mu);
+        return nullptr;
+    }
+    EVO_LOGI("gpu", "tcp: dialing browser.elf's relay on 127.0.0.1:%d for clients of %d", g_tcp_port + 100,
+             g_tcp_port);
+    for (;;) {
+        const int s = tcp_dial(g_tcp_port);
+        if (s < 0)
+            break;
+        evo_gpu_broker_tcp_close_client("a new client came");
+        ps5_gpu_packet_adopt(s);
+        int cookie = 0;
+        const int ours = ps5_gpu_broker_open(&cookie);
+        if (ours < 0) {
+            EVO_LOGW("gpu", "tcp: ps5_gpu_broker_open failed (errno %d)", errno);
+            close(s);
+            continue;
+        }
+        close(ours);   // a placeholder: the client's end is in the client's process
+        pthread_mutex_lock(&g_tcp_mu);
+        g_tcp_cookie = cookie;
+        pthread_mutex_unlock(&g_tcp_mu);
+        EVO_LOGI("gpu", "tcp client %d connected", cookie);
+        evo_boot_log_flush();
+    }
+    pthread_mutex_lock(&g_tcp_mu);
+    g_tcp_thread = false;
+    pthread_mutex_unlock(&g_tcp_mu);
+    EVO_LOGI("gpu", "tcp: stopped dialing");
+    return nullptr;
+}
+
+extern "C" int evo_gpu_broker_tcp_start(int port)
+{
+    if (evo_gpu_broker_start() != 0)
+        return -1;
+    pthread_mutex_lock(&g_tcp_mu);
+    g_tcp_run = true;
+    g_tcp_port = port;
+    const bool have = g_tcp_thread;
+    g_tcp_thread = true;
+    pthread_mutex_unlock(&g_tcp_mu);
+    if (have)
+        return 0;
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 256u << 10);
+    const int rc = pthread_create(&th, &attr, tcp_body, nullptr);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        pthread_mutex_lock(&g_tcp_mu);
+        g_tcp_thread = false;
+        g_tcp_run = false;
+        pthread_mutex_unlock(&g_tcp_mu);
+        return -1;
+    }
+    return 0;
+}
+
+extern "C" void evo_gpu_broker_tcp_stop(void)
+{
+    pthread_mutex_lock(&g_tcp_mu);
+    g_tcp_run = false;
+    pthread_mutex_unlock(&g_tcp_mu);
+    evo_gpu_broker_tcp_close_client("stopped");
 }

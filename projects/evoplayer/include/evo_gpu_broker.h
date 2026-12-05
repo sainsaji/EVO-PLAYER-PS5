@@ -32,6 +32,10 @@ static inline uint64_t evo_gpu_broker_frames(void) { return 0; }
 static inline uint64_t evo_gpu_broker_last_frame(void *out, size_t cap, unsigned *w, unsigned *h,
                                                  unsigned *pitch, int *bgra)
 { (void)out; (void)cap; (void)w; (void)h; (void)pitch; (void)bgra; return 0; }
+static inline int evo_gpu_broker_tcp_start(int port) { (void)port; return -1; }
+static inline void evo_gpu_broker_tcp_close_client(const char *why) { (void)why; }
+static inline void evo_gpu_broker_tcp_stop(void) {}
+static inline int evo_gpu_broker_tcp_idle(void) { return 1; }
 #else
 /* At boot, before EVO maps anything big: hold the two address ranges broker
  * clients map shared memory at (0x240000000 + 512 MB, 0x3000000000 + 16 GB),
@@ -67,6 +71,19 @@ uint64_t evo_gpu_broker_frames(void);
 /* Copies the newest presented frame (BGRA when *bgra, rows of pitch bytes)
  * into out if it fits; returns its frame number, 0 if none. */
 uint64_t evo_gpu_broker_last_frame(void *out, size_t cap, unsigned *w, unsigned *h, unsigned *pitch, int *bgra);
+
+/* BrowserPS5's clients (gpu_broker/packet_io_tcp.c). A media title may not
+ * listen, so EVO dials 127.0.0.1:port+100, where browser.elf relays the
+ * clients that connect to port (common/title_link.h in BrowserPS5): each one
+ * becomes a broker slot, one at a time. Starts the broker if needed. */
+int evo_gpu_broker_tcp_start(int port);
+/* Closes the client being served (it blocks while its GPU work drains); call
+ * once its WebProcess has ended. */
+void evo_gpu_broker_tcp_close_client(const char *why);
+/* Stops dialing and closes the client being served. */
+void evo_gpu_broker_tcp_stop(void);
+/* 1 while no client slot is open. */
+int evo_gpu_broker_tcp_idle(void);
 #endif
 
 #ifdef __cplusplus
