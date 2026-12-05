@@ -104,6 +104,22 @@ FFmpeg itself is 7.1.1 (`minimal` profile). AV1 is libdav1d only; FFmpeg's own `
 decoder is a hardware-only wrapper and faults without hardware. Threading is 4
 threads, frame threading for HEVC and slice threading for H.264.
 
+## Interlaced sources (#188)
+
+Broadcast 1080i (DVB and IPTV, MPEG-2 or H.264) gives each frame as two
+fields woven together. Both decoders hand such a frame to `evo_deint_plane`
+(`media/src/evo_deint.c`) before it is shown: the native decoder when
+`picture_count == 2` (8-bit NV12), FFmpeg when the frame has
+`AV_FRAME_FLAG_INTERLACED` (8-bit 4:2:0, after `av_frame_make_writable`, since
+the decoder may still hold it as a reference). It keeps the top field and
+rebuilds a bottom-field sample only where it combs: outside the range of the
+lines above and below, while the bottom-field lines two up or down agree with
+it. There it takes an edge-directed mean (ELA, -2..2 samples). Still detail
+keeps full vertical resolution, so 25p film carried as 1080i passes through
+untouched. Output stays at the frame rate (25 fps); a shallow thin moving line
+can keep small steps. About 1.7 ms per 1080 frame on the host. Before #188 the
+native decoder blended every line with the next and FFmpeg did nothing.
+
 ## Colour, HDR and Dolby Vision
 
 - Frames reach the GPU as NV12 or P010 and the AGC video pipelines do YUV→RGB, so
