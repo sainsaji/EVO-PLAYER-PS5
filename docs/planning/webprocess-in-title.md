@@ -1,6 +1,9 @@
 # Plan: BrowserPS5's WebProcess inside EVO's title
 
-Status: 3a and the memory part of 3b passed on the console 2026-12-05; the rest open. Upstream export request: https://github.com/ramalhoboss/BrowserPS5/issues/8. Step 3 of the BrowserPS5-in-EVO work
+Status (2026-12-05): 3a, 3b and the RADV device listing pass on the console. 3c
+starts WebKit's WebProcess inside EVO and pages reach the GPU, but **any GPU work
+the in-title RADV submits hangs the GPU** (see 3c, "Blocker"). Paused there;
+the Web section keeps running the WebProcess as a payload. Upstream export request: https://github.com/ramalhoboss/BrowserPS5/issues/8. Step 3 of the BrowserPS5-in-EVO work
 ([../ui/browser.md](../ui/browser.md)).
 
 ## Why
@@ -133,7 +136,7 @@ every new mapping is cleared.
 
 **3c. The host** (`src/evo_web_host.c`): dial `9160`, serve one request, set
 `HOME` and `FONTCONFIG_FILE` under `/data/evoplayer/bps5/web` (fonts from
-`/data/homebrew/PPSA97024/fonts`, which EVO already places), start
+`/app0/assets/bps5` and `/data/homebrew/PPSA97024/fonts`), start
 `WebProcessMain` on a 16 MiB thread. Mesa in the title cannot use the payload
 `libvulkan.so.1`: it is the broker *client* (RADV plus a winsys that forwards to
 the owner), and its initialiser reserves the broker's host address windows, which
@@ -143,7 +146,7 @@ so EVO links RADV itself (`libvulkan_radeon.ps5.a` from the PS5_Vulkan release,
 direct winsys, as BrowserPS5's title does with `title_vulkan.c`) and answers
 those two names. This is the biggest piece of new work in step 3.
 
-   Built 2026-12-05 (PC only, not run on the console yet): `tools/build_radv.sh`
+   Built 2026-12-05: `tools/build_radv.sh`
    (in the `docker-compose.radv.yml` image: LLVM 18 dev, libclc, SPIR-V
    translator, mako, meson 1.6) builds RADV from PS5_Mesa at the PS5_Vulkan pin
    with EVO's SDK; `tools/build_radv_so.sh` turns it into a 20 MB
@@ -159,7 +162,51 @@ those two names. This is the biggest piece of new work in step 3.
    initialise after it; quit and close are clean. The .so is linked for 16 KiB pages
    (`-z max-page-size=0x4000`): with 4 KiB pages its code and data shared a page, and the
    data's read+write took execute off the end of the code (crash on the first call). The
-   loader now also gives a shared page both segments' rights. Answer `NO` for every later request.
+   loader now also gives a shared page both segments' rights.
+
+   **The host (2026-12-05).** With `init run` in the trigger file, `evo_web_host.c`
+   keeps a call open to browser.elf's relay on 9160 (`title_link.h`). It answers the
+   first `BPS5WEB1` request with `OK <pid>` and every later one with `NO`, and it
+   starts `WebProcessMain` on a 16 MiB thread with `HOME` and a `fonts.conf` under
+   `/data/evoplayer/bps5/web`. On the console the WebProcess runs in EVO, meets the
+   UIProcess, builds its page layers and zink composites them on the in-title RADV.
+   Each of these killed EVO first, and each is now handled:
+
+   - **No raw `syscall` in an app module.** The system ends the title at once
+     (`0xa002030a` SYSTEM_ILLEGAL_FUNCTION_CALL). The payload-built libraries carry
+     the SDK libc's own stubs: libEGL's `mmap` and `shm*`; WebKit's `link`, `dup`,
+     `symlink`, `readlink`, `fchown`, `clock_nanosleep`, `clock_getcpuclockid2`,
+     `fstatfs`, `thr_self`, `ppoll` and `utimensat`; two generic `syscall()`s; and a
+     hidden `mprotect`. `patch_raw_syscalls()` checks each entry byte for byte and
+     overwrites it with a jump to EVO's version, before any initialiser runs.
+     `output/bps5/scan_syscall.sh` finds them. RADV built here has none.
+   - **libkernel checks the caller's module.** `pthread_key_create` looks up the
+     modules of its caller and of the key's destructor, and `pthread_setspecific`,
+     `pthread_getspecific` and `pthread_key_delete` look up the caller's; a library
+     EVO loaded is no module, and libkernel reads NULL + 0x70. The shims call from
+     EVO's own frames (never as a tail jump), and each destructor goes through one of
+     128 EVO trampolines. `atexit` and `__cxa_atexit` keep nothing.
+   - **`fcntl(F_SETFL, O_NONBLOCK)` on a socket is EACCES** in a title. Without it,
+     WebKit's connection quietly never reads. The shim keeps the flag and answers
+     `F_GETFL` with it.
+   - `kernel_mprotect(-1, ...)` means this process. Writes to descriptors 1 and 2
+     go to `web-stderr.txt`, where WebKit's crash notes appear.
+   - The engine's threads are counted (its `pthread_create`), and
+     `evo_web_host_freeze()` parks them before the GPU drain on EVO's close.
+
+   **Blocker.** The in-title RADV's first submission completes, but the next never
+   does ("the GPU has not reached submission 2 (at 1) in 10 s", zink DEVICE LOST).
+   The system then ends EVO with `0xa0d0c005` GPU_FAULT_PAGE_FAULT_ASYNC. A test
+   without WebKit (`src/evo_radv_test.c`, `gputest` in the trigger file: create a
+   device, `vkCmdFillBuffer` 1 MiB) hangs the same way (`0xa0d0c012` suspendPoint
+   timeout). So direct submission from EVO's process fails, while the broker
+   submits the same RADV's work for browser.elf without trouble. Ruled out: RADV's
+   host-memory imports (no grant happens before the hang), the platform file (it is
+   byte-identical to PS5_Mesa's) and the command stream's memory (RADV copies it
+   into a GPU ring). Untested lead: BrowserPS5's title, where in-title RADV works,
+   has `attribute` 0 and `attribute3` 0 in `param.json`; EVO has `0x62000000` and
+   `0x80040`. Six kills, no console panic. The trigger file was deleted after the
+   test.
 
 **3d. Close and crash.** Soft close: tell the browser to quit, wait for the
 WebKit threads to park and the broker client to close (both logged), then drain

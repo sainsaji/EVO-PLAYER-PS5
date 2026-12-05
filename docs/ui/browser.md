@@ -1,11 +1,43 @@
 # Browser section (#237)
 
-EVO's Browser section shows web pages from an engine that runs **outside
-EVO**, as separate payload processes. EVO starts and stops the engine, shows
-its frames on the GPU and passes input in. A browser crash cannot take EVO
-down. The first engine is ProsperoWeb (kvaps, GPL-3; our fork is
-[sainsaji/ProsperoWeb](https://github.com/sainsaji/ProsperoWeb)); the WPE GPU
-engine from Prospero Browser replaces it behind the same seam later.
+## The engine now: BrowserPS5 RN
+
+The Web section runs **BrowserPS5 RN** v1.0.0-rc17
+([ramalhoboss/BrowserPS5](https://github.com/ramalhoboss/BrowserPS5), GPL-3),
+with EVO in the place of BrowserPS5's own title. The backend is
+`src/evo_browser_bps5.c`, behind the same seam as before.
+
+- **Its UIProcess** (`browser.elf`, a payload) runs WebKit and draws the whole
+  browser (pages, tabs, menus, keyboard) into a 1920 x 1080 picture in shared
+  memory. EVO shows that picture full screen and sends the pad as BrowserPS5's
+  input events, over its `link.h` protocol (port 9050, `/bps5title`,
+  `/bps5view`).
+- **Its WebProcess and NetworkProcess** run as payloads. The WebProcess draws on
+  the GPU through EVO's GPU broker (`gpu_broker/packet_io_tcp.c`): a media title
+  may not listen, so EVO dials browser.elf's relay on 9140 (`title_link.h`).
+- **Files.** EVO carries the release in `/app0/assets/bps5`
+  (`tools/fetch_browserps5.py`). browser.elf reads fixed `/user/homebrew` paths,
+  which EVO's title may not write, so the first open stages missing files in
+  `/data/evoplayer/bps5/stage` and a root payload (`helpers/bps5_stage.c`) moves
+  them into place. Later opens skip it ("stage: in place since the last open").
+- **Close.** EVO asks the browser to quit (`LINK_AWAY` leave), waits for the
+  WebProcess to end and its GPU client to close, then drains and parks.
+- **Never without the broker.** BrowserPS5's CPU drawing froze the console's
+  userland twice.
+- **Not handled yet:** sounds, rumble, the system IME, page video, capture.
+
+**The WebProcess inside EVO** (BrowserPS5's own title runs it as a thread, with
+all 13 cores) is step 3, behind the trigger file
+`/data/evoplayer/bps5/web-in-title` (off by default). Its plan, results and the
+current GPU blocker: [webprocess-in-title.md](../planning/webprocess-in-title.md).
+
+## The earlier engine: ProsperoWeb
+
+The sections below describe ProsperoWeb (kvaps, GPL-3; our fork is
+[sainsaji/ProsperoWeb](https://github.com/sainsaji/ProsperoWeb)), the first
+engine behind the seam, from v0.13.6 until BrowserPS5 replaced it. Its backend
+was `src/evo_browser_prosperoweb.c`, which is no longer built. The seam, the
+GPU-broker and Mesa findings still apply.
 
 Status: Landed in v0.13.6 as an opt-in experimental feature behind **Settings → Experimental → WEB BROWSER** (defaults to off). When enabled, the Web section sits right of the navigation rail, rendered at sharp 2x on 4K displays and composited on Mesa through EVO's out-of-process GPU broker. Disabling the setting immediately hides the rail tab and releases engine resources. Remote control is supported via `evo-remote.sh pointer`, `weburl`, and `set web-browser on|off`.
 
