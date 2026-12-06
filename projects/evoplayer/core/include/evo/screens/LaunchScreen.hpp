@@ -55,6 +55,16 @@ private:
     /* Path the hero backdrop should show for the current cursor position. */
     std::string heroPathForSelection() const;
 
+    /* Options on the hero or a Jump Back In tile: confirm removing that one
+     * entry from the recent list. The media file itself is never touched. */
+    void openRemoveConfirm(int recentIndex);
+    std::string recentTitleFor(int recentIndex) const;
+
+    bool m_removeConfirmOpen = false;
+    int  m_removeConfirmButton = 0;   /* 0 = Cancel, 1 = Remove */
+    std::string m_removeConfirmPath;
+    std::string m_removeConfirmName;
+
     StateMachine<LaunchScreenState, LaunchScreenEvent> m_launchFsm;
     int m_selectedRow = 0;
     int m_selectedCol = 0;

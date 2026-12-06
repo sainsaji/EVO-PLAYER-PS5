@@ -126,6 +126,30 @@ std::string LaunchScreen::heroPathForSelection() const {
     return std::string(recent_files[0].path);
 }
 
+std::string LaunchScreen::recentTitleFor(int recentIndex) const {
+    if (recentIndex < 0 || recentIndex >= recent_file_count) return std::string();
+    const auto& r = recent_files[recentIndex];
+    auto metaService = Application::getInstance().getMediaMetadataService();
+    if (std::strncmp(r.path, "evo://", 6) != 0 && metaService) {
+        std::string t, cat;
+        metaService->cleanMediaTitle(r.path, t, cat);
+        if (!t.empty()) return t;
+    }
+    return std::string(r.title);
+}
+
+void LaunchScreen::openRemoveConfirm(int recentIndex) {
+    if (recentIndex < 0 || recentIndex >= recent_file_count) {
+        evo_feedback(EVO_FB_BOUNDARY);
+        return;
+    }
+    m_removeConfirmPath = recent_files[recentIndex].path;
+    m_removeConfirmName = recentTitleFor(recentIndex);
+    m_removeConfirmButton = 0;
+    m_removeConfirmOpen = true;
+    evo_feedback(EVO_FB_CONFIRM);
+}
+
 void LaunchScreen::update(double deltaMs) {
     StatefulScreen::update(deltaMs);
     m_launchFsm.update(deltaMs);
@@ -251,6 +275,48 @@ void LaunchScreen::activateSelection() {
 bool LaunchScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t released) {
     (void)held;
     (void)released;
+
+    /* The remove-entry confirmation owns every button while it is up. */
+    if (m_removeConfirmOpen) {
+        if (pressed & (PadButtons::Left | PadButtons::Right)) {
+            m_removeConfirmButton = (m_removeConfirmButton == 0) ? 1 : 0;
+            evo_feedback(EVO_FB_MOVE);
+            return true;
+        }
+        if (pressed & (PadButtons::Circle | PadButtons::Options)) {
+            m_removeConfirmOpen = false;
+            evo_feedback(EVO_FB_CANCEL);
+            return true;
+        }
+        if (pressed & PadButtons::Cross) {
+            m_removeConfirmOpen = false;
+            if (m_removeConfirmButton == 1) {
+                /* Only the list entry goes; the media file is never touched. */
+                recent_forget(m_removeConfirmPath.c_str());
+                toast("RECENT", "Removed from Recent");
+                if (m_selectedCol >= recent_file_count)
+                    m_selectedCol = (recent_file_count > 0) ? recent_file_count - 1 : 0;
+            }
+            evo_feedback(EVO_FB_CONFIRM);
+            return true;
+        }
+        return true;
+    }
+
+    if (pressed & PadButtons::Options) {
+        /* Options on the hero or a Jump Back In tile removes that one entry -
+         * the home screen had no menu at all, so a stale resume point (a file
+         * deleted outside EVO, or one the prune keeps because its folder went
+         * empty) could not be cleared from where the user actually sees it. */
+        if (m_selectedRow == 0) {
+            openRemoveConfirm(0);
+        } else if (m_selectedRow == 1) {
+            openRemoveConfirm(m_selectedCol);
+        } else {
+            evo_feedback(EVO_FB_BOUNDARY);
+        }
+        return true;
+    }
 
     if (pressed & PadButtons::Up) {
         navigate(0, -1);
@@ -463,6 +529,30 @@ void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
 
     evo_rmlui_update_launch(&params);
     evo_rmlui_render_launch(framebuffer, width, height);
+
+    /* Remove-entry confirmation, drawn over Home like the browser's delete
+     * confirm: same dialog channel, CANCEL default, REMOVE on the right. */
+    if (m_removeConfirmOpen) {
+        evo_rmlui_dialog_params_t dlg;
+        std::memset(&dlg, 0, sizeof(dlg));
+        dlg.eyebrow = "REMOVE FROM RECENT";
+        dlg.title = m_removeConfirmName.c_str();
+        dlg.detail = "Remove this from your recent list? The file itself is not deleted.";
+        dlg.progress_pct = -1.0;
+        dlg.action_count = 2;
+        dlg.focused_action = m_removeConfirmButton;
+
+        dlg.actions[0].label = "CANCEL";
+        dlg.actions[0].icon_path = "../icons/btn_circle.png";
+        dlg.actions[0].is_primary = (m_removeConfirmButton == 0) ? 1 : 0;
+
+        dlg.actions[1].label = "REMOVE";
+        dlg.actions[1].icon_path = "../icons/btn_cross.png";
+        dlg.actions[1].is_primary = (m_removeConfirmButton == 1) ? 1 : 0;
+
+        evo_rmlui_update_dialog(&dlg);
+        evo_rmlui_render_dialog(framebuffer, width, height);
+    }
 }
 
 /* "Did you know" at the foot of Home: what EVO can do that is easy to miss.
