@@ -124,6 +124,12 @@ threads, frame threading for HEVC and slice threading for H.264.
   around 128 / 512, with the chroma gain 255/224 or 1023/896. The BT.2020 paths
   (HDR10, HLG, both scanouts) used to skip the chroma gain, which left every HDR
   picture about 12 % less saturated than it was mastered.
+- **The final colour is dithered** to the scanout's depth (`with_dither` in
+  `tools/gen_video_pipes.py`): +-1 LSB triangular noise before the colour block
+  rounds to 8 bits (SDR scanout, HDR -> SDR tone maps) or 10 bits (HDR10
+  scanout). Without it a 10-bit SDR encode, a tone-mapped sky or the Deep
+  Blacks toe showed steps. Exact black and white are not touched. Not yet
+  checked on a console.
 - **8-bit SDR above 576 lines uses BT.709** (`video_yuv_nv12_709`,
   `video_yuv_planar_709`); BT.601 is kept for SD. An untagged HD stream is read as
   BT.709, the rule every player follows.
