@@ -32,6 +32,9 @@ Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47N
 - ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **AI NETWORK = LIVE ACTION (#123):** FSRCNNX upscaling for films and TV, about 2.3 ms a frame on the PS5. The preview has a fifth bar for it. Shader port by @Andrea17982.
 - ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Upscaling starts on Sharp** on a fresh install; a saved choice, Off included, is kept. Thanks @Andrea17982.
 - ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **A non-zero audio delay shows beside the audio track** on the player bar, for example "Delay +150 ms" (#151). Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **TrueHD passthrough (#247):** each audio unit goes in its proper time slot, and a damaged unit no longer stops the sound. Thanks @Arrdee81.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **DTS-HD MA passthrough (#251)** sends the whole stream to the receiver, and a damaged frame no longer stops the sound. Thanks @Arrdee81.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **No more flicker in dark scenes on VRR TVs (#280)** while the player bar or a menu is up. Thanks @Andrea17982.
 - ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **MPEG-4 AVI files no longer freeze after the first frame (#255).** Thanks @Andrea17982.
 - ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **A rare crash when a file switched while a screen read it (#279).** Thanks @Andrea17982.
 - ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Media Info shows the playing track's channels:** a mono file said 8 channels (7.1).
@@ -41,6 +44,7 @@ Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47N
 
 - ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Opening a file no longer freezes the screen (#215).** Local and network files open in the background with an Opening spinner; Circle cancels.
 - ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Smoother Home:** posters and the backdrop load in the background. Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **Remove an entry from Home (#292):** press Options on the hero or a recent tile. Thanks @jet2230.
 - ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Faster provider browsing:** EVO keeps the connection to a server open between requests. Thanks @Andrea17982.
 - ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **Rename a network server** from its options menu, and **Add Server shows STEP n OF m** with icons for each step. Thanks @Andrea17982.
 - ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **evo.log no longer shows your Stremio account email or debrid keys** in links. Thanks @Andrea17982.

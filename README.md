@@ -21,7 +21,8 @@ Plays video from USB drives (exFAT, FAT32 and read-only NTFS), internal storage,
 - **Auto play next (#267):** the next file in the folder plays when one ends.
 - **AI NETWORK = LIVE ACTION (#123):** FSRCNNX upscaling for films and TV (thanks @Andrea17982).
 - **No more freeze when opening a file (#215):** an Opening spinner, and Circle cancels.
-- **Rename network servers, audio delay on the player bar, AVI and picture-subtitle fixes**, a smoother Home and faster provider browsing (thanks @Andrea17982).
+- **Better passthrough (#247, #251):** TrueHD and DTS-HD MA reach the receiver whole and keep going after a damaged frame (thanks @Arrdee81).
+- **Rename network servers, audio delay on the player bar, no VRR flicker in dark scenes, AVI and picture-subtitle fixes**, a smoother Home and faster provider browsing (thanks @Andrea17982). Options on a Home tile removes it (thanks @jet2230).
 - **Known issue (#295):** media servers get your position when you stop, not while a video plays.
 
 Full notes: [CHANGELOG.md](CHANGELOG.md).
