@@ -4,7 +4,9 @@
 
 **[Download the latest release](https://github.com/sainsaji/EVO-PLAYER-PS5/releases/latest)** · **[Install from ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)** · **[Guides (wiki)](https://github.com/sainsaji/EVO-PLAYER-PS5/wiki)** · **[Discord](https://discord.gg/47Nc8WtXh)**
 
-![Playback on EVO Player: 4K HDR10 over hardware decode, chapter marks, captions and the Skip intro button](docs/images/player.png)
+![EVO Player playing Tears of Steel with English subtitles, AI upscaling and Deep Blacks on, captured on a PS5](docs/images/player.png)
+
+<sub>Captured on a PS5. Film: <i>Tears of Steel</i> © Blender Foundation, <a href="https://mango.blender.org">mango.blender.org</a>, CC BY 3.0.</sub>
 
 ## What's New in v0.14.0
 
@@ -23,7 +25,7 @@ Every release: [CHANGELOG.md](CHANGELOG.md).
 
 <table>
   <tr>
-    <td width="33%" valign="top"><img src="docs/images/player.png" alt="4K HDR10 playback with chapter marks and Skip intro"><br><b>4K HDR & Dolby Vision</b><br><sub>H.264, HEVC and VP9 on the PS5 hardware decoder, HDR10, HLG and Dolby Vision 5, AV1 in software.</sub></td>
+    <td width="33%" valign="top"><img src="docs/images/mediainfo.png" alt="Media Info for a 4K HDR10 HEVC clip on the hardware decoder"><br><b>4K HDR & Dolby Vision</b><br><sub>H.264, HEVC and VP9 on the PS5 hardware decoder, HDR10, HLG and Dolby Vision 5, AV1 in software.</sub></td>
     <td width="33%" valign="top"><img src="docs/images/launch.png" alt="Home: Continue Watching, Jump back in and the library"><br><b>Home that knows you</b><br><sub>Continue Watching, recent files and art from every source, one tile away.</sub></td>
     <td width="33%" valign="top"><img src="docs/images/providers.png" alt="Providers hub"><br><b>Media servers</b><br><sub>Jellyfin, Emby, Plex, Stremio and Nuvio in EVO's own screens. Sign in with a code.</sub></td>
   </tr>
@@ -38,7 +40,7 @@ Every release: [CHANGELOG.md](CHANGELOG.md).
     <td width="33%" valign="top"><img src="docs/images/settings.png" alt="Settings with a preview for each row"><br><b>AI upscaling</b><br><sub>FSR 1 Sharp, Anime4K and FSRCNNX for live action, live on the PS5 GPU.</sub></td>
   </tr>
   <tr>
-    <td width="33%" valign="top"><img src="docs/images/mediainfo.png" alt="Media Info for a 4K HDR10 clip"><br><b>Media Info</b><br><sub>Codec, HDR format, decoder and audio of what is playing.</sub></td>
+    <td width="33%" valign="top"><img src="docs/images/resume.png" alt="The resume prompt on a Jellyfin episode: Continue, Restart or Cancel"><br><b>Resume</b><br><sub>Continue or restart where you stopped, on files and media servers.</sub></td>
     <td width="33%" valign="top"><img src="docs/images/stats.png" alt="Playback diagnostics panel"><br><b>Diagnostics</b><br><sub>Decode rate, dropped frames, A/V sync and memory, live over the video.</sub></td>
     <td width="33%" valign="top"><img src="docs/images/browse.png" alt="Browsing a folder"><br><b>File manager</b><br><sub>Copy, move, rename and delete, folder filters and favourites.</sub></td>
   </tr>
