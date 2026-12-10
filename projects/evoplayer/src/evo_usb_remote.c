@@ -80,21 +80,41 @@ static const struct { const char *name; unsigned int mask; } k_keys[] = {
     { "shot",     0x0002 },   /* l3 - the frame loop's screenshot handler */
 };
 
+/* `hold <button> <ms>`: the button stays down until g_hold_until_ms, for
+ * long-press actions a one-frame `key` tap cannot reach (e.g. R2 ~3 s =
+ * the subtitle picker's DELETE MODE). */
+static volatile unsigned int g_hold_buttons;
+static volatile long long g_hold_until_ms;
+
 unsigned int evo_usb_remote_take_buttons(void)
 {
     unsigned int m = g_inject_buttons;
     g_inject_buttons = 0;
+    if (g_hold_buttons) {
+        if (now_ms_local() < g_hold_until_ms)
+            m |= g_hold_buttons;
+        else
+            g_hold_buttons = 0;
+    }
     return m;
+}
+
+static unsigned int key_mask(const char *name)
+{
+    size_t i;
+    for (i = 0; i < sizeof k_keys / sizeof k_keys[0]; ++i) {
+        if (strcmp(name, k_keys[i].name) == 0)
+            return k_keys[i].mask;
+    }
+    return 0;
 }
 
 static int inject_key(const char *name)
 {
-    size_t i;
-    for (i = 0; i < sizeof k_keys / sizeof k_keys[0]; ++i) {
-        if (strcmp(name, k_keys[i].name) == 0) {
-            g_inject_buttons |= k_keys[i].mask;
-            return 1;
-        }
+    unsigned int m = key_mask(name);
+    if (m) {
+        g_inject_buttons |= m;
+        return 1;
     }
     return 0;
 }
@@ -142,6 +162,20 @@ static void run_command(const char *line)
     if (strncmp(buf, "key ", 4) == 0) {
         if (!inject_key(buf + 4))
             pp_stage_bc("REMOTE_KEY?", buf + 4);
+        return;
+    }
+    if (strncmp(buf, "hold ", 5) == 0) {
+        char name[32] = {0};
+        int ms = 0;
+        unsigned int m = 0;
+        if (sscanf(buf + 5, "%31s %d", name, &ms) == 2 && ms > 0 && ms <= 10000)
+            m = key_mask(name);
+        if (m) {
+            g_hold_until_ms = now_ms_local() + ms;
+            g_hold_buttons = m;
+        } else {
+            pp_stage_bc("REMOTE_HOLD?", buf + 5);
+        }
         return;
     }
     /*

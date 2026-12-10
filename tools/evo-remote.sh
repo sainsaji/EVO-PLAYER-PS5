@@ -95,7 +95,10 @@
 #                                           [focus] #id "text" (item i/n) on
 #                                           Screen. `key --no-wait <b>` = one
 #                                           press, no readback
-#   type [--submit] <text>                  fill the virtual keyboard in one
+#   hold <button> <ms>                      keep a button down <ms> (<= 10000),
+#                                           for long presses (hold r2 3500 =
+#                                           subtitle picker DELETE MODE)
+#   type [--submit] <text>                 fill the virtual keyboard in one
 #                                           shot (--submit also presses DONE),
 #                                           instead of ~5 D-pad presses per
 #                                           character. Requires Settings ->
@@ -636,6 +639,8 @@ stop)   put_cmd "stop" ;;
 key)    [[ -n "${1:-}" ]] || die "usage: evo-remote.sh key <button>...  (e.g. cross, up, l1, l3)"
         if [[ "${1}" == --no-wait ]]; then shift; put_cmd "key $1"
         else evo_ui key "$@"; fi ;;
+hold)   [[ -n "${2:-}" ]] || die "usage: evo-remote.sh hold <button> <ms>  (long press, up to 10000 ms; e.g. hold r2 3500)"
+        put_cmd "hold $1 $2" ;;
 ui)     evo_ui show "$@" ;;
 set)    [[ -n "${1:-}" ]] || die "usage: evo-remote.sh set <setting> <value> | set --list   (a name with no value prints the current one)"
         ask_set "set $*" ;;

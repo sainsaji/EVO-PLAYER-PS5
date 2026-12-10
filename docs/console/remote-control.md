@@ -26,6 +26,7 @@ commands (`launch`, `quit`, `close`, `cycle`, `verify`, `kill`) are described in
 | `seek <s>` / `seek +<s>` / `seek -<s>` | absolute or relative seek |
 | `stop` | end playback, back to the browser (also flushes the sweep line) |
 | `key <button>...` | synthetic pad presses in order, then read back where focus landed (below) |
+| `hold <button> <ms>` | keep a button down `<ms>` (up to 10000) for long presses, e.g. `hold r2 3500` = subtitle picker delete mode; no readback |
 | `type [--submit] <text>` | fill the virtual keyboard in one shot; `--submit` presses DONE |
 | `kbdone`, `kbclose` | press DONE on the virtual keyboard; cancel any open keyboard, the native IME included |
 | `ui [--line]` | the UI state as text (below) |
@@ -57,6 +58,10 @@ touchpad touchpad_left touchpad_right`. `l3` (or `shot`) takes a screenshot.
 `EVO_KEY_WAIT` seconds, default 2.5) and prints where focus came to rest.
 `(unchanged)` means the press moved nothing: the end of a list, or a key the screen
 ignores. `key --no-wait <b>` sends one press and does not read back.
+
+EVO always writes `/data/evoplayer/evo_ui.json` and writes the USB copy only
+while no video plays, so over a playing video (the subtitle picker, the OSD)
+the USB copy is stale. The reader takes whichever copy has the newer `t_ms`.
 
 `ui` prints the whole JSON plus that line; `ui --line` just the line:
 

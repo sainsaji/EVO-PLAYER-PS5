@@ -37,6 +37,11 @@ def connect():
 
 
 def read_state(f):
+    # EVO writes the /data copy always and the USB copy only while no video
+    # plays, so the USB one goes stale during playback (a picker over a video).
+    # The newer t_ms (console uptime, survives an EVO restart; seq does not)
+    # is the live state.
+    best = None
     for p in UI_PATHS:
         buf = []
         try:
@@ -44,10 +49,12 @@ def read_state(f):
         except error_perm:
             continue
         try:
-            return json.loads(b"".join(buf).decode("utf-8", "replace"))
+            st = json.loads(b"".join(buf).decode("utf-8", "replace"))
         except ValueError:
-            return None   # caught between write and rename - next read is whole
-    return None
+            continue   # caught between write and rename - next read is whole
+        if best is None or st.get("t_ms", 0) > best.get("t_ms", 0):
+            best = st
+    return best
 
 
 def summary(st):
