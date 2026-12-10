@@ -31,6 +31,7 @@
 #include <sys/stat.h>
 #include "evo_data_path.h"
 #include "pp_playback.h"
+#include "evo_hevc_au.h"
 #include "evo_audio_gain.h"
 #include "evo_langpref.h"
 #include "evo_stremio_account.h"
@@ -915,6 +916,43 @@ static void test_iptv_huge_vod_search(void)
     TEST_PASS();
 }
 
+static void test_hevc_base_layer(void)
+{
+    TEST_START("HEVC cleaner preserves original RPU and keeps current PPS");
+    const uint8_t au[] = {
+        0, 0, 0, 1, 0x44, 1, 0xe0, 0x55, /* older PPS 0 */
+        0, 0, 1, 0x7c, 1, 0x82,         /* RPU NAL */
+        0, 0, 1, 0x44, 1, 0xc0, 0x99,   /* current PPS 0 */
+        0, 0, 1, 0x7e, 1, 0x91,         /* enhancement NAL */
+        0, 0, 0, 1, 0x26, 1, 0x80        /* base-layer picture */
+    };
+    const uint8_t expected[] = {
+        0, 0, 1, 0x44, 1, 0xc0, 0x99,
+        0, 0, 0, 1, 0x26, 1, 0x80
+    };
+    uint8_t original[sizeof au], cleaned[sizeof au];
+    memcpy(original, au, sizeof au);
+    int stripped, dups;
+    const int n = evo_hevc_copy_base_layer(cleaned, original, sizeof original, &stripped, &dups);
+    TEST_ASSERT(n == (int)sizeof expected && memcmp(cleaned, expected, sizeof expected) == 0, "base-layer bytes");
+    TEST_ASSERT(stripped == 2 && dups == 1, "strip counts");
+    TEST_ASSERT(memcmp(original, au, sizeof au) == 0, "Dolby Vision input must stay byte-for-byte intact");
+
+    const uint8_t incomplete[] = {
+        0, 0, 1, 0x44, 1, 0x02, 0x04, /* valid ID field: PPS 63 */
+        0, 0, 1, 0x44, 1, 0x02        /* truncated code that would read as 63 with zero fill */
+    };
+    TEST_ASSERT(evo_hevc_copy_base_layer(cleaned, incomplete, sizeof incomplete, &stripped, &dups) == (int)sizeof incomplete &&
+                dups == 0 && memcmp(cleaned, incomplete, sizeof incomplete) == 0,
+                "incomplete PPS ID cannot replace the earlier PPS");
+
+    const uint8_t other[] = {0x26, 1, 0x80};
+    TEST_ASSERT(evo_hevc_copy_base_layer(cleaned, other, sizeof other, &stripped, &dups) == (int)sizeof other &&
+                !stripped && !dups && memcmp(cleaned, other, sizeof other) == 0,
+                "unrecognized framing passes through");
+    TEST_PASS();
+}
+
 /* ==========================================================================
  * IPTV #180: a broken entry is skipped, the rest of the playlist loads
  * ========================================================================== */
@@ -1470,6 +1508,7 @@ int main(void)
     test_iptv_provider_catalog_and_epg();
     test_iptv_huge_vod_search();
     test_iptv_broken_playlist();
+    test_hevc_base_layer();
     test_xtream_scan_list();
     test_xtream_scan_huge_vod();
     test_frame_interpolation();
