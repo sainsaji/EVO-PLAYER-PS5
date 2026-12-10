@@ -35,6 +35,15 @@ extern "C" {
 
 namespace evo {
 
+static bool isInternalFolder(const std::string& path) {
+    return path == "/data" || path.rfind("/data/", 0) == 0;
+}
+
+static bool canFavoriteFolder(const IFileSystemBrowser* browser, int source, const std::string& path) {
+    return (source == 0 || source == 1 || source == 3) && !path.empty() && path.front() == '/' &&
+           (isInternalFolder(path) || (browser && browser->isUsbPath(path)));
+}
+
 static bool s_addServerChooserOpen = false;
 static int s_addServerChooserFocused = 0;
 
@@ -1149,6 +1158,13 @@ void BrowserScreen::rebuildItems() {
 
             FileCategory cat = browser ? browser->classifyFile(fav.path, 0) : FileCategory::Video;
 
+            /* A saved folder: classifyFile only sees the extension, so check
+             * what the path points at. */
+            struct stat fav_st;
+            const bool exists = stat(fav.path, &fav_st) == 0;
+            const bool favIsDir = exists && S_ISDIR(fav_st.st_mode) && canFavoriteFolder(browser, 3, fav.path);
+            if (favIsDir) cat = FileCategory::Folder;
+
             std::string displayName = fav.title[0] ? fav.title : "";
             if (displayName.empty()) {
                 std::string p(fav.path);
@@ -1178,14 +1194,16 @@ void BrowserScreen::rebuildItems() {
                 if (item.progress > 100) item.progress = 100;
             }
 
-            if (cat == FileCategory::Video) item.iconPath = "../icons/icon_resume.png";
+            if (cat == FileCategory::Folder) item.iconPath = "../icons/icon_folder.png";
+            else if (cat == FileCategory::Video) item.iconPath = "../icons/icon_resume.png";
             else if (cat == FileCategory::Audio) item.iconPath = "../icons/icon_subtitles.png";
             else if (cat == FileCategory::Image) item.iconPath = "../icons/icon_palette.png";
             else item.iconPath = "../icons/icon_favorites.png";
 
-            struct stat st;
-            if (stat(fav.path, &st) == 0) {
-                double sz = static_cast<double>(st.st_size);
+            if (favIsDir) {
+                item.detail = "Folder";
+            } else if (exists) {
+                double sz = static_cast<double>(fav_st.st_size);
                 const char* unit = "B";
                 if (sz >= 1024.0) { sz /= 1024.0; unit = "KB"; }
                 if (sz >= 1024.0) { sz /= 1024.0; unit = "MB"; }
@@ -1699,7 +1717,22 @@ void BrowserScreen::activateSelection() {
                 return;
             }
         }
-        if (browser) {
+        if (m_activeSource == 3) {
+            /* A saved folder: jump the file browser into it. Favorites holds
+             * local paths, so pick the source by prefix. */
+            if (browser) {
+                const int src = isInternalFolder(item.fullPath) ? 1 : 0;
+                evo_feedback(EVO_FB_OPEN);
+                browser->clearSearch();
+                browser->setCurrentPath(item.fullPath);
+                m_activeSource = src;
+                m_sidebarIndex = src;
+                m_isSearching  = false;
+                m_searchQuery.clear();
+                m_filterIndex = 0;
+                resetSelection();
+            }
+        } else if (browser) {
             evo_feedback(EVO_FB_OPEN);
             browser->navigateInto(item.name);
             resetSelection();
@@ -2272,7 +2305,12 @@ bool BrowserScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t releas
                     return true;
                 }
             }
-            if (item.category != FileCategory::Folder) {
+            /* Folders can be saved too, but only on the local sources: the
+             * Favorites view browses local paths, so a network folder saved
+             * from a share could never be reopened from there. */
+            if (item.category != FileCategory::Folder ||
+                canFavoriteFolder(Application::getInstance().getFileSystemBrowser(),
+                                  m_activeSource, item.fullPath)) {
                 if (favorites_is_favorite(item.fullPath.c_str())) {
                     favorites_remove(item.fullPath.c_str());
                     favorites_save();
@@ -2572,7 +2610,7 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         params.empty_hint = m_networkEmptyHint.empty() ? "Press Cross on [+ Add Server] to configure" : m_networkEmptyHint.c_str();
     } else if (m_activeSource == 3) {
         params.empty_title = "NO FAVORITES YET";
-        params.empty_hint = "Press [Triangle] on any file to add to Favorites";
+        params.empty_hint = "Press [Triangle] on a file or folder to add it";
     } else if (m_activeSource == 4) {
         params.empty_title = "NO RECENT MEDIA";
         params.empty_hint = "Media you play will appear here";
@@ -2827,6 +2865,18 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
                 curItem.fullPath != "netshare://add_server") {
                 params.footer_triangle_label = "REMOVE";
                 params.footer_options_label = "OPTIONS";
+            }
+        }
+    } else if (m_focusPane == BrowserFocusPane::Grid &&
+               m_selectedIndex >= 0 && m_selectedIndex < totalCount) {
+        /* Triangle's legend follows the focused item: it says which way the
+         * toggle will go. Share rows are handled above and cannot be saved. */
+        const auto& curItem = m_items[m_selectedIndex];
+        if (curItem.fullPath.rfind("netshare://", 0) != 0) {
+            const bool toggleable = curItem.category != FileCategory::Folder ||
+                canFavoriteFolder(browser, m_activeSource, curItem.fullPath);
+            if (toggleable) {
+                params.footer_triangle_label = curItem.isFavorite ? "REMOVE FAVORITE" : "ADD FAVORITE";
             }
         }
     }

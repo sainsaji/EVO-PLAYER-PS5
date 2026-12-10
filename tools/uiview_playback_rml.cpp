@@ -878,6 +878,22 @@ static void render_browser_screen(std::vector<uint32_t>& fb, int width, int heig
         p.ins_name = "Blade Runner 2049.mkv";
     }
 
+    /* Triangle legend follows the favorite state: ADD vs REMOVE, both longer
+     * than the default FAVORITE - the footer must still fit on one row. */
+    {
+        p.footer_triangle_label = "REMOVE FAVORITE";
+        std::fill(fb.begin(), fb.end(), 0xFF0E0906);
+        evo_rmlui_update_browser(&p);
+        evo_rmlui_render_browser(fb.data(), width, height);
+        save_bmp_24("output/uiview/rml_browser_footer_remove.bmp", fb.data(), width, height);
+        p.footer_triangle_label = "ADD FAVORITE";
+        std::fill(fb.begin(), fb.end(), 0xFF0E0906);
+        evo_rmlui_update_browser(&p);
+        evo_rmlui_render_browser(fb.data(), width, height);
+        save_bmp_24("output/uiview/rml_browser_footer_add.bmp", fb.data(), width, height);
+        p.footer_triangle_label = nullptr;
+    }
+
     /* Empty folder, at the root — no BACK hint, no inspector content. */
     std::fill(fb.begin(), fb.end(), 0xFF0E0906);
     evo_rmlui_browser_params_t e;
