@@ -282,6 +282,7 @@ namespace PadButtons {
     constexpr uint32_t R3            = 0x0004;
     constexpr uint32_t TouchPad      = 0x00100000; // Physical touchpad click
     constexpr uint32_t TouchPadLeft  = 0x00200000; // Touchpad click/swipe on left half
+    constexpr uint32_t MediaPlayPause = 0x01000000; // App-only Media Remote press
     constexpr uint32_t TouchPadRight = 0x00400000; // Touchpad click/swipe on right half
 }
 

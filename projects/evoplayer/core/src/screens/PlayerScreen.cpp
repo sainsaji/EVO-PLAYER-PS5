@@ -528,12 +528,18 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
     // Scrub hold update
     playback->updateScrubHold(held);
 
-    if (pressed & PadButtons::Cross) {
+    if (pressed & (PadButtons::Cross | PadButtons::MediaPlayPause)) {
+        const bool transport = (pressed & PadButtons::MediaPlayPause) != 0;
+        if (transport && playback->isScrubbing()) return true;
         uint64_t now = NowMs();
         if (now - m_lastPlayPauseToggleMs >= 150) {
             m_lastPlayPauseToggleMs = now;
-            // Toggle play / pause
-            playback->togglePause();
+            if (transport && evo_pb_is_eof()) {
+                playback->seekTo(0.0);
+                playback->setPaused(false);
+            } else {
+                playback->togglePause();
+            }
             toast("PLAYBACK", playback->isPaused() ? "PAUSED" : "RESUMED");
         }
         return true;
