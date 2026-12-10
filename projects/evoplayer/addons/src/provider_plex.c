@@ -1489,7 +1489,8 @@ static void plex_report_progress(const char *item_id,
         dur_sec = 0;
 
     const char *plex_state =
-        state == EVO_PROVIDER_PLAY_STOP ? "stopped" : "playing";
+        state == EVO_PROVIDER_PLAY_STOP ? "stopped"
+        : evo_provider_is_paused() ? "paused" : "playing";
 
     char url[1600];
 

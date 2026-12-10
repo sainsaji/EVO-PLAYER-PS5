@@ -731,6 +731,7 @@ PlaybackSource g_web_src;
 pthread_t g_web_thread;
 std::atomic<bool> g_web_done{false};
 std::atomic<bool> g_web_ok{false};
+bool g_web_starting = false;  /* UI thread only */
 
 void* web_start_worker(void*) {
     IPlaybackController* pb = Application::getInstance().getPlaybackController();
@@ -862,10 +863,12 @@ void webui_playback_pump() {
             return;
         }
         phase = 1;
+        g_web_starting = true;
     } else if (phase == 1) {
         if (!g_web_done)
             return;
         pthread_join(g_web_thread, nullptr);
+        g_web_starting = false;
         EVO_LOGI("web", "startPlaybackSource -> %s", g_web_ok ? "ok" : "failed");
         evo_boot_log_flush();
         if (!g_web_ok) {
@@ -1745,6 +1748,12 @@ int Application::run() {
         prospero_subtitle_autosync_pump();
         pollPlaybackStart();   /* #215 */
         m_screenManager->update(frameDeltaMs);
+        // Provider updates also continue under playback dialogs. Wait for any
+        // open worker that can run while those dialogs are visible.
+        if (!g_astart.running && !g_web_starting && m_playbackController &&
+            m_screenManager->isPlaybackScreen(m_screenManager->getCurrentScreenId()) &&
+            m_playbackController->isActive())
+            m_playbackController->reportProviderProgress();
         if (m_castService) {
             m_castService->update(frameDeltaMs);
         }
