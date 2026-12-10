@@ -2,7 +2,7 @@
 
 **A native media player for jailbroken PS5.** Video from USB, network shares, Live TV and media servers, decoded on the console's own hardware at up to 4K HDR, with an interface drawn straight on the GPU and built for the DualSense.
 
-**[Download the latest release](https://github.com/sainsaji/EVO-PLAYER-PS5/releases/latest)** · **[Install from ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)** · **[Guides (wiki)](https://github.com/sainsaji/EVO-PLAYER-PS5/wiki)** · **[Discord](https://discord.gg/47Nc8WtXh)**
+**[Download the latest release](https://github.com/sainsaji/EVO-PLAYER-PS5/releases/latest)** · **[Install from ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)** · **[Guides (wiki)](https://github.com/sainsaji/EVO-PLAYER-PS5/wiki)** · **[Discord](https://discord.gg/RRnsMu8db)**
 
 ![EVO Player playing Tears of Steel with English subtitles, AI upscaling and Deep Blacks on, captured on a PS5](docs/images/player.png)
 

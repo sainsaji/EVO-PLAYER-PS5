@@ -13,7 +13,7 @@ into the GitHub release notes, so keep the headings in the form `## 0.1.0`.
 
 Download **`PPSA99039.ffpfsc`** and deploy it with ShadowMountPlus, or the folder-title **`.zip`**, then launch EVO from the Games row. Or install it straight from the console with **[ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)**. Runs on any jailbroken PS5 on firmware 13.60 and below. PS5 Pro owners can use the `-pro` package for the larger memory mode.
 
-Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47Nc8WtXh)**.
+Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/RRnsMu8db)**.
 
 ### ![](https://img.shields.io/badge/PLEX-e5a00d?style=flat-square) Plex
 
@@ -66,7 +66,7 @@ Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47N
 
 Download **`PPSA99039.ffpfsc`** and deploy it with ShadowMountPlus, or the folder-title **`.zip`**, then launch EVO from the Games row. Or install it straight from the console with **[ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)**. Runs on any jailbroken PS5 on firmware 13.60 and below. PS5 Pro owners can use the `-pro` package for the larger memory mode.
 
-Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47Nc8WtXh)**.
+Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/RRnsMu8db)**.
 
 ### ![](https://img.shields.io/badge/YOUTUBE-ff0000?style=flat-square) YouTube in EVO's player
 
@@ -128,7 +128,7 @@ Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47N
 
 Download **`PPSA99039.ffpfsc`** and deploy it with ShadowMountPlus, or the folder-title **`.zip`**, then launch EVO from the Games row. Or install it straight from the console with **[ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)**. Runs on any jailbroken PS5 on firmware 13.60 and below. PS5 Pro owners can use the `-pro` package for the larger memory mode.
 
-Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47Nc8WtXh)**.
+Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/RRnsMu8db)**.
 
 ### ![](https://img.shields.io/badge/STORAGE-4caf50?style=flat-square) Storage & Network
 
@@ -198,7 +198,7 @@ Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47N
 
 Download **`PPSA99039.ffpfsc`** and deploy it with ShadowMountPlus, or the folder-title **`.zip`**, then launch EVO from the Games row. Or install it straight from the console with **[ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)**, the native PS5 app store for [homebrew.page](https://homebrew.page). Runs on any jailbroken PS5 below firmware 13.60. PS5 Pro owners can use the `-pro` package for the larger memory mode.
 
-Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47Nc8WtXh)**.
+Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/RRnsMu8db)**.
 
 ### ![](https://img.shields.io/badge/UPDATES-9c27b0?style=flat-square) Updater
 
@@ -246,7 +246,7 @@ Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47N
 
 Download **`PPSA99039.ffpfsc`** and deploy it with ShadowMountPlus, or the folder-title **`.zip`**, then launch EVO from the Games row. Or install it straight from the console with **[ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)**, the native PS5 app store for [homebrew.page](https://homebrew.page). Runs on any jailbroken PS5 below firmware 13.60.
 
-Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47Nc8WtXh)**.
+Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/RRnsMu8db)**.
 
 ### ![](https://img.shields.io/badge/PROVIDERS-e91e63?style=flat-square) Media Servers & Addons
 
@@ -275,7 +275,7 @@ Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47N
 
 Download **`PPSA99039.ffpfsc`** and deploy it with ShadowMountPlus, or the folder-title **`.zip`**, then launch EVO from the Games row. Or install it straight from the console with **[ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)**, the native PS5 app store for [homebrew.page](https://homebrew.page). Runs on any jailbroken PS5 below firmware 13.60.
 
-Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47Nc8WtXh)**.
+Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/RRnsMu8db)**.
 
 ### ![](https://img.shields.io/badge/AUDIO-9c27b0?style=flat-square) Sound
 
@@ -303,7 +303,7 @@ Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47N
 
 Download **`PPSA99039.ffpfsc`** and deploy it with ShadowMountPlus, or the folder-title **`.zip`**, then launch EVO from the Games row. Or install it straight from the console with **[ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)**, the native PS5 app store for [homebrew.page](https://homebrew.page). Runs on any jailbroken PS5 below firmware 13.60.
 
-Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47Nc8WtXh)**.
+Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/RRnsMu8db)**.
 
 ### ![](https://img.shields.io/badge/PROVIDERS-e91e63?style=flat-square) Live TV & Media Servers
 
