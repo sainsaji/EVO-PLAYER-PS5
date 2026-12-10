@@ -33,6 +33,7 @@
 #include "pp_playback.h"
 #include "evo_audio_gain.h"
 #include "evo_langpref.h"
+#include "pp_pal_vrr.h"
 #include "evo_stremio_account.h"
 #include "provider_stremio.h"
 #include "evo_online_subs.h"
@@ -1276,6 +1277,23 @@ static void test_audio_volume_boost(void)
 /* ==========================================================================
  * Preferred language: tag normalisation and track ranking
  * ========================================================================== */
+static void test_pal_vrr_pacing(void)
+{
+    TEST_START("PAL VRR: source rate and deadline pacing");
+    const int64_t period = pp_pal_vrr_period_us(25.0);
+    TEST_ASSERT(period == 20000 && pp_pal_vrr_period_us(50.0) == period,
+                "25 and 50 fps share a 50 Hz cadence");
+    TEST_ASSERT(pp_pal_vrr_period_us(24.0) == 0 && pp_pal_vrr_period_us(60.0) == 0,
+                "non-PAL video keeps its normal cadence");
+    TEST_ASSERT(pp_pal_vrr_period_us(49.95) == 20020, "fractional source rate is preserved");
+    int64_t next = 0;
+    TEST_ASSERT(pp_pal_vrr_wait_us(&next, 100000, period) == 0 && next == 120000, "first present");
+    TEST_ASSERT(pp_pal_vrr_wait_us(&next, 108000, period) == 12000 && next == 140000, "use the deadline");
+    TEST_ASSERT(pp_pal_vrr_wait_us(&next, 205000, period) == 0 && next == 225000, "re-anchor after a stall");
+    TEST_ASSERT(pp_pal_vrr_wait_us(&next, 210000, 0) == 0 && next == 0, "inactive resets the schedule");
+    TEST_PASS();
+}
+
 static void test_language_preference(void)
 {
     TEST_START("Language preference: normalise + rank");
@@ -1485,6 +1503,7 @@ int main(void)
     test_smb_url_parsing();
     test_smb_recent_and_favorites();
     test_smb_attach_credentials();
+    test_pal_vrr_pacing();
     test_language_preference();
     test_online_subtitles_registry();
     test_stremio_account_helpers();
