@@ -3926,6 +3926,10 @@ static int agc_upscale_run(const agc_up_plan_t *pl)
             rc = agc_upscale_run_fx(pl, &l0_tex, &scan);
             goto done;
         }
+        /* Both small Anime4K networks sample render targets written by
+         * preceding passes. Wait for those writes, as FSRCNNX does. */
+        g_agc_dev.up.strong_bar = 1;
+        agc_up_barrier();
         if (!pl->net) {
             for (int i = 0; i < EVO_AGC_UP_S_CONVS && rc == 0; ++i) {
                 rc |= agc_up_pass(EVO_AGC_PIPE_UP_S_CONV0 + i, &f[i & 1], 0, 0,
@@ -3953,6 +3957,7 @@ static int agc_upscale_run(const agc_up_plan_t *pl)
     }
 
 done:
+    g_agc_dev.up.strong_bar = 0;
     agc_up_restore_scanout();
     if (rc == 0) {
         g_agc_dev.up.this_frame = 1;
