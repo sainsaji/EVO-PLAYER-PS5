@@ -1079,10 +1079,12 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
             AVCodecParameters* cp = play_fmt->streams[video_stream_index]->codecpar;
             if (cp) {
                 int vh = cp->height, vw = cp->width;
-                if (vh >= 2000)      std::snprintf(resBuf, sizeof(resBuf), "4K UHD");
-                else if (vh >= 1400) std::snprintf(resBuf, sizeof(resBuf), "1440p QHD");
-                else if (vh >= 1000) std::snprintf(resBuf, sizeof(resBuf), "1080p FHD");
-                else if (vh >= 700)  std::snprintf(resBuf, sizeof(resBuf), "720p HD");
+                /* Width counts too: a scope film is 1920x800 or 3840x1600,
+                 * which is 1080p / 4K, not 720p / 1440p. */
+                if (vh >= 2000 || vw >= 3600)      std::snprintf(resBuf, sizeof(resBuf), "4K UHD");
+                else if (vh >= 1400)               std::snprintf(resBuf, sizeof(resBuf), "1440p QHD");
+                else if (vh >= 1000 || vw >= 1800) std::snprintf(resBuf, sizeof(resBuf), "1080p FHD");
+                else if (vh >= 700 || vw >= 1200)  std::snprintf(resBuf, sizeof(resBuf), "720p HD");
                 else if (vh > 0)     std::snprintf(resBuf, sizeof(resBuf), "%dx%d", vw, vh);
 
                 const char* cn = avcodec_get_name(cp->codec_id);
