@@ -136,11 +136,9 @@ int pb_prebuffer_max_ms = 4000;
  * with nothing on screen to say why - "held 2:61" in the pace line, every
  * frame shown twice, for as long as the link stayed short.
  *
- * Re-arming the hold parks both decode threads; audio output then falls into
- * its soft-underrun branch, which emits silence WITHOUT advancing the media
- * clock, so the picture freezes on its last frame and both restart together
- * once there is a cushion again. That reads as a slow connection, which is
- * what it is. Slow motion reads as a broken player.
+ * Re-arming the hold parks both decode threads and audio output, preserving
+ * queued PCM and passthrough data and freezing the media clock. Picture and
+ * audio resume together when the demuxer releases the hold.
  *
  * Armed for network sources only: a local file that runs dry has a real
  * problem, and pausing would hide it. The low-water mark is deliberately close
