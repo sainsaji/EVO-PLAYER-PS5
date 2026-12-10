@@ -5,6 +5,55 @@ into the GitHub release notes, so keep the headings in the form `## 0.1.0`.
 
 ---
 
+## 0.14.0
+
+![](https://img.shields.io/badge/Release-v0.14.0-blueviolet?style=flat-square) ![](https://img.shields.io/badge/PS5%20Hardware-Verified-0070d1?style=flat-square&logo=playstation&logoColor=white) ![](https://img.shields.io/badge/Firmware-13.60%20and%20below-blue?style=flat-square)
+
+**Plex is back, subtitles from the web, Auto play next and a Live action upscaler.** Plex works again after sign-in and finds your server on your home network. Download subtitles for your own files from SubDL or OpenSubtitles in the subtitle picker. The next file in a folder can play by itself, a new AI upscaler is tuned for films and TV, and opening a file no longer freezes the screen.
+
+Download **`PPSA99039.ffpfsc`** and deploy it with ShadowMountPlus, or the folder-title **`.zip`**, then launch EVO from the Games row. Or install it straight from the console with **[ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)**. Runs on any jailbroken PS5 on firmware 13.60 and below. PS5 Pro owners can use the `-pro` package for the larger memory mode.
+
+Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/47Nc8WtXh)**.
+
+### ![](https://img.shields.io/badge/PLEX-e5a00d?style=flat-square) Plex
+
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Plex works after sign-in again (#222).** EVO tries every address Plex gives for your server (home network first, then plain `http://` on the home network, then remote, then relay) and keeps the first that answers. Home servers with Remote Access off, or a router that blocks `plex.direct`, now work. Posters, Direct Play and the stop position sent back to Plex all work over the home address.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Quotes in Plex titles** show as quotes, not `&#34;`.
+- ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Plex is back in Providers.** Sign in with a code at plex.tv/link. Guide: [Set up a local Plex server](https://github.com/sainsaji/EVO-PLAYER-PS5/wiki/Local-Plex-Server).
+
+### ![](https://img.shields.io/badge/SUBTITLES-00897b?style=flat-square) Subtitles
+
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **Download subtitles from the web (#290)** for your own files, from the subtitle picker: SubDL, and OpenSubtitles with your own key. They are saved next to the movie, load by themselves next time, and each language gets its own row. Holding R2 deletes only subtitles EVO downloaded.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Down on a file with picture subtitles no longer freezes or closes EVO (#266).** Thanks @Andrea17982.
+
+### ![](https://img.shields.io/badge/PLAYBACK-e91e63?style=flat-square) Playback & upscaling
+
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **Auto play next (#267).** When a file ends, the next one in the folder plays: USB, internal and network folders. Media servers wait for the real end of the episode.
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **AI NETWORK = LIVE ACTION (#123):** FSRCNNX upscaling for films and TV, about 2.3 ms a frame on the PS5. The preview has a fifth bar for it. Shader port by @Andrea17982.
+- ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Upscaling starts on Sharp** on a fresh install; a saved choice, Off included, is kept. Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **A non-zero audio delay shows beside the audio track** on the player bar, for example "Delay +150 ms" (#151). Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **MPEG-4 AVI files no longer freeze after the first frame (#255).** Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **A rare crash when a file switched while a screen read it (#279).** Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Media Info shows the playing track's channels:** a mono file said 8 channels (7.1).
+- ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Less memory per video:** packet buffers are sized to the file, and a file with no audio gets the smallest one. Thanks @Andrea17982.
+
+### ![](https://img.shields.io/badge/INTERFACE-7c4dff?style=flat-square) Interface & network
+
+- ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Opening a file no longer freezes the screen (#215).** Local and network files open in the background with an Opening spinner; Circle cancels.
+- ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Smoother Home:** posters and the backdrop load in the background. Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Faster provider browsing:** EVO keeps the connection to a server open between requests. Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **Rename a network server** from its options menu, and **Add Server shows STEP n OF m** with icons for each step. Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **evo.log no longer shows your Stremio account email or debrid keys** in links. Thanks @Andrea17982.
+
+### ![](https://img.shields.io/badge/EXPERIMENTAL-ff9800?style=flat-square) Built-in web browser
+
+- ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **The browser runs inside EVO** and the start page opens in about 40 s instead of 146 s. Still off by default: Settings → Experimental → **Web browser**.
+
+### ![](https://img.shields.io/badge/KNOWN-9e9e9e?style=flat-square) Known issue
+
+- Media servers learn your position when you stop a video, not while it plays (#295). If EVO is closed mid-video, the server keeps the older position.
+
+---
 ## 0.13.7
 
 ![](https://img.shields.io/badge/Release-v0.13.7-blueviolet?style=flat-square) ![](https://img.shields.io/badge/PS5%20Hardware-Verified-0070d1?style=flat-square&logo=playstation&logoColor=white) ![](https://img.shields.io/badge/Firmware-13.60%20and%20below-blue?style=flat-square)

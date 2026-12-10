@@ -14,17 +14,15 @@ Plays video from USB drives (exFAT, FAT32 and read-only NTFS), internal storage,
 
 ---
 
-## What's New in v0.13.7
+## What's New in v0.14.0
 
-- **Cast from the YouTube app:** EVO shows up as a cast target on Android and iOS, no sign-in. The whole video plays in EVO's own player, up to 1080p60, with a loading toast while it starts. Settings → Network → **Cast to EVO Player**.
-- **Play a YouTube link, whole video:** paste a link in Settings → Interface & Storage → **Play a YouTube link**, or on the phone page.
-- **Your phone as a remote (#238):** open `<console>:9780/remote` for play/pause, seeking, chapters, subtitles, audio tracks and a D-pad for EVO's menus.
-- **Smoother playback and browsing:** no more regular stutter in local and USB playback, and opening a file list no longer freezes for a few seconds when a USB drive is plugged in.
-- **Album art (#232):** FLAC and MP3 files show their cover on the player card, and FLAC files with art no longer freeze at 0:00.
-- **Clearer Settings:** rows are never cut off, every setting has a picture preview and its own icon.
-- **"Did you know" on Home**, **Upmix stereo to 4.0**, **controller phone audio**, **subtitle style** and **library filters** (thanks @Andrea17982).
-- **Experimental web browser:** Settings → Experimental → **Web browser** (off by default).
-- **Plex is hidden for now (#222)** until it works after sign-in.
+- **Plex works again (#222):** sign in at plex.tv/link and EVO finds your server on your home network, even with Remote Access off. Guide: [Set up a local Plex server](https://github.com/sainsaji/EVO-PLAYER-PS5/wiki/Local-Plex-Server).
+- **Download subtitles from the web (#290):** SubDL, and OpenSubtitles with your own key, from the subtitle picker; saved next to the movie.
+- **Auto play next (#267):** the next file in the folder plays when one ends.
+- **AI NETWORK = LIVE ACTION (#123):** FSRCNNX upscaling for films and TV (thanks @Andrea17982).
+- **No more freeze when opening a file (#215):** an Opening spinner, and Circle cancels.
+- **Rename network servers, audio delay on the player bar, AVI and picture-subtitle fixes**, a smoother Home and faster provider browsing (thanks @Andrea17982).
+- **Known issue (#295):** media servers get your position when you stop, not while a video plays.
 
 Full notes: [CHANGELOG.md](CHANGELOG.md).
 

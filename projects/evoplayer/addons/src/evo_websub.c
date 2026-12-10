@@ -759,7 +759,7 @@ static int search_opensubtitles(const char *api_key)
 
     const char *hdrs[2] = {
         "Api-Key:",
-        "User-Agent: EVOPlayer v0.13.7",
+        "User-Agent: EVOPlayer v0.14.0",
     };
     char keyhdr[256];
     snprintf(keyhdr, sizeof keyhdr, "Api-Key: %s", api_key);
@@ -1113,7 +1113,7 @@ static int fetch_os(const char *file_id, char **body, size_t *len)
 
     char keyhdr[256];
     snprintf(keyhdr, sizeof keyhdr, "Api-Key: %s", key);
-    const char *UA = "User-Agent: EVOPlayer v0.13.7";
+    const char *UA = "User-Agent: EVOPlayer v0.14.0";
 
     /* /api/v1/download needs the account's user token; log in on first use
      * and again when the ~24 h token has expired. */
