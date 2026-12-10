@@ -826,6 +826,7 @@ void EvoRmlApp::UpdateLaunchState(const EvoLaunchState& state) {
     /* ---- hero ---- */
     Rml::Element* el_hero = m_launch_doc->GetElementById("hero");
     if (el_hero) {
+        el_hero->SetProperty("display", state.hero_hidden ? "none" : "block");
         el_hero->SetProperty("background-color", surface);
         /* No RCSS rule: the class is how the #115 dev-remote snapshot sees
          * the highlight, which is otherwise only inline properties. */
@@ -934,6 +935,12 @@ void EvoRmlApp::UpdateLaunchState(const EvoLaunchState& state) {
 
     /* ---- shelves ---- */
     const bool has_recent = !state.recent.empty();
+    if (auto* shelves = m_launch_doc->GetElementById("shelves")) {
+        if (state.hero_hidden)
+            shelves->SetProperty("top", "260dp");
+        else
+            shelves->RemoveProperty("top");
+    }
 
     Rml::Element* el_shelf_r = m_launch_doc->GetElementById("shelf-recent");
     if (el_shelf_r) el_shelf_r->SetProperty("display", has_recent ? "block" : "none");

@@ -1,4 +1,6 @@
 #include "evo/screens/ProviderHostScreen.hpp"
+#include "evo/HomePrefs.hpp"
+#include "evo_provider.h"
 #include "evo/screens/LaunchScreen.hpp"
 #include "evo_features.h"
 #include "evo/screens/BrowserScreen.hpp"
@@ -31,36 +33,49 @@ namespace evo {
 
 namespace {
 
-enum LibAction { LIB_BROWSE, LIB_RECENT, LIB_FAVORITES, LIB_EMBY, LIB_SETTINGS, LIB_ABOUT };
+enum LibAction { LIB_BROWSE, LIB_RECENT, LIB_FAVORITES, LIB_EMBY, LIB_SETTINGS, LIB_ABOUT, LIB_PROVIDER };
 
 struct LibTile {
     const char* title;
     const char* detail;
     const char* icon;
     LibAction   action;
+    const char* provider = nullptr;
 };
 
-/*
- * The library shelf, with disabled features filtered out once. Emby is off by
- * default (EVO_ENABLE_EMBY in evo_features.h) while it is being reworked; the
- * screens behind it still build and still work, they are just not reachable.
- */
-const LibTile* libraryTiles() {
-    static const LibTile tiles[] = {
-        {"BROWSE",    "USB drives",           "../icons/icon_browse_usb.png",    LIB_BROWSE},
-        {"RECENT",    "Resume watching",      "../icons/icon_recent_files.png",  LIB_RECENT},
-        {"FAVORITES", "Saved for later",      "../icons/icon_favorites.png",     LIB_FAVORITES},
-#if EVO_ENABLE_EMBY
-        {"PROVIDERS", "Online sources",       "../icons/icon_emby.png",       LIB_EMBY},
-#endif
-        {"SETTINGS",  "Video & audio",        "../icons/icon_settings.png",      LIB_SETTINGS},
-        {"ABOUT",     "Credits & info",       "../icons/icon_about_support.png", LIB_ABOUT},
-    };
-    return tiles;
+static_assert(EVO_RMLUI_TILES >= 6);
+LibTile g_library[EVO_RMLUI_TILES];
+int g_libraryCount = 0;
+
+void rebuildLibrary() {
+    static const LibTile providers = {"PROVIDERS", "Online sources", "../icons/icon_emby.png", LIB_EMBY};
+    static const LibTile about = {"ABOUT", "Credits & info", "../icons/icon_about_support.png", LIB_ABOUT};
+    const auto* settings = Application::getInstance().getSettingsService();
+    const auto add = [](LibTile tile) { g_library[g_libraryCount++] = tile; };
+    g_libraryCount = 0;
+    add({"BROWSE", "USB drives", "../icons/icon_browse_usb.png", LIB_BROWSE});
+    add({"RECENT", "Resume watching", "../icons/icon_recent_files.png", LIB_RECENT});
+    add({"FAVORITES", "Saved for later", "../icons/icon_favorites.png", LIB_FAVORITES});
+    for (int slot = 0; slot < 2; ++slot) {
+        const int shortcut = settings ? settings->getHomeShortcut(slot)
+                                      : (slot == 0 ? kShortcutProviders : kShortcutAbout);
+        if (slot == 1) add({"SETTINGS", "Video & audio", "../icons/icon_settings.png", LIB_SETTINGS});
+        if (shortcut == kShortcutProviders && EVO_ENABLE_EMBY) {
+            add(providers);
+        } else if (shortcut == kShortcutAbout) {
+            add(about);
+        } else if (const auto* target = homeShortcutProvider(shortcut)) {
+            if (evo_provider_find(target->provider) && evo_provider_is_enabled(target->provider))
+                add({target->label, target->detail, target->icon, LIB_PROVIDER, target->provider});
+        }
+    }
 }
 
-int libraryTileCount() {
-    return EVO_ENABLE_EMBY ? 6 : 5;
+bool rowShown(int row) {
+    const auto* settings = Application::getInstance().getSettingsService();
+    if (row == 0) return !settings || settings->isHomeHeroEnabled();
+    if (row == 1) return recent_file_count > 0 && (!settings || settings->isHomeRecentEnabled());
+    return true;
 }
 
 } // namespace
@@ -99,7 +114,8 @@ void LaunchScreen::onEnter() {
         EVO_LOGW("app", "the last run crashed; its log is in %s", evo_prev_run_path());
         toast("EVO CLOSED UNEXPECTEDLY", "Settings > System > Report the last run");
     }
-    m_selectedRow = (recent_file_count > 0) ? 0 : 2;
+    rebuildLibrary();
+    m_selectedRow = (recent_file_count > 0 && rowShown(0)) ? 0 : rowShown(1) ? 1 : 2;
     m_selectedCol = 0;
     m_heroSettlePath.clear();
     m_heroSettleMs = 0.0;
@@ -166,22 +182,12 @@ void LaunchScreen::update(double deltaMs) {
 
 void LaunchScreen::navigate(int dx, int dy) {
     evo::animation::AnimationManager::getInstance().triggerTransition(350.0);
-    if (dy < 0) {
-        if (m_selectedRow == 2) {
-            m_selectedRow = (recent_file_count > 0) ? 1 : 0;
-            evo_feedback(EVO_FB_MOVE);
-        } else if (m_selectedRow == 1) {
-            m_selectedRow = 0;
-            evo_feedback(EVO_FB_MOVE);
-        } else {
-            evo_feedback(EVO_FB_BOUNDARY);
-        }
-    } else if (dy > 0) {
-        if (m_selectedRow == 0) {
-            m_selectedRow = (recent_file_count > 0) ? 1 : 2;
-            evo_feedback(EVO_FB_MOVE);
-        } else if (m_selectedRow == 1) {
-            m_selectedRow = 2;
+    if (dy != 0) {
+        const int step = dy < 0 ? -1 : 1;
+        int row = m_selectedRow + step;
+        while (row >= 0 && row <= 2 && !rowShown(row)) row += step;
+        if (row >= 0 && row <= 2) {
+            m_selectedRow = row;
             evo_feedback(EVO_FB_MOVE);
         } else {
             evo_feedback(EVO_FB_BOUNDARY);
@@ -194,7 +200,7 @@ void LaunchScreen::navigate(int dx, int dy) {
     } else if (m_selectedRow == 1) {
         maxCol = (recent_file_count > 0) ? std::min(recent_file_count - 1, EVO_RMLUI_TILES - 1) : 0;
     } else if (m_selectedRow == 2) {
-        maxCol = 5;
+        maxCol = g_libraryCount - 1;
     }
 
     if (dx != 0) {
@@ -244,14 +250,14 @@ void LaunchScreen::activateSelection() {
         // Library shelf navigation. Dispatch on the tile's action rather than
         // its column, so hiding a tile cannot silently shift what the ones
         // after it do.
-        if (m_selectedCol < 0 || m_selectedCol >= libraryTileCount())
+        if (m_selectedCol < 0 || m_selectedCol >= g_libraryCount)
             return;
-        switch (libraryTiles()[m_selectedCol].action) {
+        switch (g_library[m_selectedCol].action) {
             case LIB_BROWSE:
             case LIB_RECENT:
             case LIB_FAVORITES: {
-                const int src = (libraryTiles()[m_selectedCol].action == LIB_BROWSE) ? 0
-                              : (libraryTiles()[m_selectedCol].action == LIB_RECENT) ? 4
+                const int src = (g_library[m_selectedCol].action == LIB_BROWSE) ? 0
+                              : (g_library[m_selectedCol].action == LIB_RECENT) ? 4
                               : 3;
                 if (auto bs = dynamic_cast<BrowserScreen*>(screenMgr->getScreen(ScreenId::UsbBrowser))) {
                     bs->setSource(src);
@@ -267,6 +273,10 @@ void LaunchScreen::activateSelection() {
             case LIB_EMBY:     screenMgr->navigateTo(ScreenId::EmbyBrowse); break;
             case LIB_SETTINGS: screenMgr->navigateTo(ScreenId::Settings); break;
             case LIB_ABOUT:    screenMgr->navigateTo(ScreenId::AboutSupport); break;
+            case LIB_PROVIDER:
+                ProviderHostScreen::setPendingProvider(g_library[m_selectedCol].provider);
+                screenMgr->navigateTo(ScreenId::EmbyBrowse);
+                break;
             default: break;
         }
     }
@@ -384,6 +394,15 @@ void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
     if (auto sm = Application::getInstance().getScreenManager()) {
         railFocused = sm->isRailFocused();
     }
+    rebuildLibrary();
+    if (!rowShown(m_selectedRow)) {
+        m_selectedRow = rowShown(0) ? 0 : 2;
+        m_selectedCol = 0;
+    } else if (m_selectedRow == 2) {
+        m_selectedCol = std::clamp(m_selectedCol, 0, g_libraryCount - 1);
+    }
+    params.hero_hidden = !rowShown(0);
+    params.recent_hidden = !rowShown(1) && recent_file_count > 0;
     params.hero_focused = (!railFocused && m_selectedRow == 0);
 
     char safeHeroTitle[128];
@@ -404,7 +423,7 @@ void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
     };
 
     // Hero - always the most recent file; it does not track the cursor.
-    if (recent_file_count > 0) {
+    if (!params.hero_hidden && recent_file_count > 0) {
         const auto& r = recent_files[0];
         const std::string heroName = displayTitle(r);
         evo_url_sanitize(r.path, safeHeroDetail, sizeof(safeHeroDetail));
@@ -455,9 +474,9 @@ void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
     }
 
     // Recent shelf
-    params.recent_total = recent_file_count;
+    params.recent_total = rowShown(1) ? recent_file_count : 0;
     params.recent_cursor = (!railFocused && m_selectedRow == 1) ? m_selectedCol : -1;
-    params.recent_visible = (recent_file_count > EVO_RMLUI_TILES) ? EVO_RMLUI_TILES : recent_file_count;
+    params.recent_visible = std::min(params.recent_total, EVO_RMLUI_TILES);
 
     for (int i = 0; i < params.recent_visible; ++i) {
         const auto& r = recent_files[i];
@@ -510,11 +529,8 @@ void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
         params.recent[i].is_focused = (!railFocused && m_selectedRow == 1 && m_selectedCol == i);
     }
 
-    // Library shelf (System sections). One table rather than parallel arrays,
-    // so a disabled feature drops out of the shelf and out of its activation
-    // switch together - see libraryTiles() and EVO_ENABLE_EMBY.
-    const LibTile* lib = libraryTiles();
-    params.library_visible = libraryTileCount();
+    const LibTile* lib = g_library;
+    params.library_visible = g_libraryCount;
 
     for (int i = 0; i < params.library_visible; ++i) {
         params.library[i].title = lib[i].title;
