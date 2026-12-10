@@ -10,11 +10,20 @@
 #include "evo_webkit_imports.h"
 #include "evo_webkit_memory.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 int32_t sceKernelAvailableFlexibleMemorySize(size_t *available);
@@ -96,6 +105,104 @@ int evo_web_host_endpoint_from_line(const char *line)
         return -1;
     }
     return g_connect_now((uint16_t)port, (uint64_t)secret);
+}
+
+/* ---- the engine's own syscall instructions (rc17 builds only) ----
+ *
+ * An app module that runs the syscall instruction outside libkernel is ended
+ * by the system (0xa002030a SYSTEM_ILLEGAL_FUNCTION_CALL: EVO, 2026-12-05,
+ * when zink mapped its first buffer through libEGL's own mmap). These are
+ * every place in the two payload-built libraries that does (llvm-objdump
+ * scan, output/bps5/scan_syscall.sh; RADV, built here, has none). Each entry
+ * is checked byte for byte, then overwritten with a jump to EVO's version
+ * (evo_webkit_shims.c), before any initialiser runs. */
+
+int32_t sceKernelMprotect(const void *address, size_t length, int protection);
+int evo_wk_sys_enosys(void);
+int evo_wk_sys_eperm(void);
+void *evo_wk_sys_shmat(void);
+int evo_wk_sys_dup(int fd);
+int evo_wk_sys_fchown(void);
+int evo_wk_sys_mprotect(void *addr, size_t len, int prot);
+int evo_wk_sys_thr_self(long *id);
+int evo_wk_sys_clock_nanosleep(void);
+int evo_wk_sys_ppoll(void);
+int evo_wk_sys_pipe2(void);
+long evo_wk_sys_syscall(void);
+void *evo_wk_mmap(void);
+int evo_wk_readlink(void);
+
+#define EGL_RC17_SIZE 22278392LL
+
+typedef struct {
+    uint32_t off;
+    unsigned char sig[7];
+    void *to;
+    const char *what;
+} raw_sys_patch_t;
+
+static int apply_raw_patches(evo_elf_lib_t *lib, const raw_sys_patch_t *p, int n, int prot_after, const char *name)
+{
+    uint8_t *base = evo_elf_base(lib);
+    for (int i = 0; i < n; i++)
+        if (memcmp(base + p[i].off, p[i].sig, sizeof p[i].sig)) {
+            EVO_LOGE("webhost", "%s: %s at +0x%x is not the expected code: no WebProcess in the title", name, p[i].what,
+                     p[i].off);
+            return -1;
+        }
+    for (int i = 0; i < n; i++) {
+        uint8_t *at = base + p[i].off;
+        uint8_t *page = (uint8_t *)((uintptr_t)at & ~(uintptr_t)0x3fff);
+        const size_t span = (size_t)((at + 16 - page + 0x3fff) & ~(size_t)0x3fff);
+        if (sceKernelMprotect(page, span, 7) != 0) {
+            EVO_LOGE("webhost", "%s: no write access to patch %s", name, p[i].what);
+            return -1;
+        }
+        const uint64_t to = (uint64_t)(uintptr_t)p[i].to;
+        at[0] = 0xff; /* jmp *0(%rip) */
+        at[1] = 0x25;
+        memset(at + 2, 0, 4);
+        memcpy(at + 6, &to, 8);
+        sceKernelMprotect(page, span, prot_after);
+    }
+    EVO_LOGI("webhost", "%s: %d syscall instruction place(s) now go through EVO", name, n);
+    return 0;
+}
+
+#define MOVRAX(n) {0x48, 0xc7, 0xc0, (unsigned char)((n) & 0xff), (unsigned char)((n) >> 8), 0, 0}
+#define GENERIC_SIG {0x48, 0x89, 0xf8, 0x48, 0x89, 0xf7, 0x48}
+
+static int patch_raw_syscalls(evo_elf_lib_t *egl, const char *egl_path, evo_elf_lib_t *webkit)
+{
+    if (file_size(egl_path) != EGL_RC17_SIZE) {
+        EVO_LOGE("webhost", "libEGL.so.1 is not the pinned rc17 build: no WebProcess in the title");
+        return -1;
+    }
+    const raw_sys_patch_t egl_p[] = {
+        {0x7cf240, MOVRAX(228), (void *)evo_wk_sys_shmat, "shmat"},
+        {0x7cf250, MOVRAX(230), (void *)evo_wk_sys_enosys, "shmdt"},
+        {0x7cf260, MOVRAX(231), (void *)evo_wk_sys_enosys, "shmget"},
+        {0x7cf270, MOVRAX(512), (void *)evo_wk_sys_enosys, "shmctl"},
+        {0x7cf280, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41}, (void *)evo_wk_mmap, "mmap"},
+    };
+    const raw_sys_patch_t wk_p[] = {
+        {0x1520510, GENERIC_SIG, (void *)evo_wk_sys_syscall, "syscall"},
+        {0x1520530, GENERIC_SIG, (void *)evo_wk_sys_syscall, "__syscall"},
+        {0x1520550, MOVRAX(9), (void *)evo_wk_sys_eperm, "link"},
+        {0x1520560, MOVRAX(41), (void *)evo_wk_sys_dup, "dup"},
+        {0x1520570, MOVRAX(57), (void *)evo_wk_sys_eperm, "symlink"},
+        {0x1520580, MOVRAX(58), (void *)evo_wk_readlink, "readlink"},
+        {0x1520590, MOVRAX(123), (void *)evo_wk_sys_fchown, "fchown"},
+        {0x15205a0, MOVRAX(244), (void *)evo_wk_sys_clock_nanosleep, "clock_nanosleep"},
+        {0x15205b0, MOVRAX(247), (void *)evo_wk_sys_enosys, "clock_getcpuclockid2"},
+        {0x15205c0, MOVRAX(397), (void *)evo_wk_sys_enosys, "fstatfs"},
+        {0x15205d0, MOVRAX(432), (void *)evo_wk_sys_thr_self, "thr_self"},
+        {0x15205e0, MOVRAX(545), (void *)evo_wk_sys_ppoll, "ppoll"},
+        {0x15205f0, MOVRAX(547), (void *)evo_wk_sys_enosys, "utimensat"},
+        {0x2d9550, {0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x89}, (void *)evo_wk_sys_mprotect, "mprotect"},
+    };
+    if (apply_raw_patches(egl, egl_p, (int)(sizeof egl_p / sizeof egl_p[0]), 7, "libEGL.so.1")) return -1;
+    return apply_raw_patches(webkit, wk_p, (int)(sizeof wk_p / sizeof wk_p[0]), 7, "libWebKitFull");
 }
 
 static long flexible_mb(void)
@@ -181,6 +288,200 @@ static void radv_smoke_test(void)
     if (destroy) destroy(instance, NULL);
 }
 
+/* ---- 3c: the WebProcess in the title ----
+ *
+ * BrowserPS5's poc/browser/title/web_host.cpp, written again for EVO. The
+ * UIProcess's process launcher asks 127.0.0.1:9060 first (web_host_proto.h):
+ * "BPS5WEB1 <id> BPS5RV1 <port> <secret>\n", answered "OK <pid>\n" (it runs
+ * here) or "NO <why>\n" (the launcher starts it as a payload, as before). A
+ * media title may not listen, so EVO keeps a call open to browser.elf's relay
+ * on 9160 (poc/common/title_link.h): one byte 'T' on it means a launcher came,
+ * and from then on the relay passes the bytes between the two. The first
+ * request gets the WebProcess in EVO, every later one NO. */
+
+#define WEB_HOST_PORT 9060
+#define TITLE_LINK_OFFSET 100
+#define TITLE_LINK_HELLO 'T'
+#define WEB_MAGIC "BPS5WEB1 "
+#define WEB_LINE_MAX 160
+#define WEB_STACK_BYTES (16u << 20)
+#define WEB_HOME "/data/evoplayer/bps5/web"
+#define WEB_FONTS_CONF WEB_HOME "/fonts.conf"
+
+typedef int (*web_main_fn)(int, char **);
+typedef void (*set_conn_fn)(int);
+static web_main_fn g_web_main;
+static set_conn_fn g_set_conn;
+static int g_web_started;
+static char g_identifier[32];
+static char g_connection[16];
+
+/* The title cannot read /user: the fonts EVO carries in /app0, the console's
+ * own for Chinese, Japanese and Korean, a cache in /data. */
+static void write_fonts_conf(void)
+{
+    mkdir("/data/evoplayer/bps5", 0755);
+    mkdir(WEB_HOME, 0700);
+    mkdir(WEB_HOME "/fontcache", 0700);
+    FILE *f = fopen(WEB_FONTS_CONF, "w");
+    if (!f) {
+        EVO_LOGE("webhost", "3c: %s: errno %d", WEB_FONTS_CONF, errno);
+        return;
+    }
+    fputs("<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n<fontconfig>\n"
+          "  <dir>/app0/assets/bps5/root/user/homebrew/share/fonts</dir>\n"
+          "  <dir>/data/homebrew/PPSA97024/fonts</dir>\n"
+          "  <dir>/preinst/common/font</dir>\n"
+          "  <cachedir>" WEB_HOME "/fontcache</cachedir>\n"
+          "  <alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias>\n"
+          "  <alias><family>serif</family><prefer><family>DejaVu Serif</family></prefer></alias>\n"
+          "  <alias><family>monospace</family><prefer><family>DejaVu Sans Mono</family></prefer></alias>\n"
+          "</fontconfig>\n",
+          f);
+    fclose(f);
+}
+
+static void *web_process(void *arg)
+{
+    (void)arg;
+    evo_webkit_shims_note_thread();
+    char program[] = "WebProcess";
+    char *argv[] = {program, g_identifier, g_connection, NULL};
+    EVO_LOGI("webhost", "3c: WebProcess %s starts in the title (connection %s), flexible %ld MB free", g_identifier,
+             g_connection, flexible_mb());
+    const int code = g_web_main(3, argv);
+    /* Never let this thread end: ending it runs WebKit's main-thread teardown
+     * with its other threads still there (BrowserPS5 2026-11-06: an assert,
+     * then a kill of the title with the GPU open). */
+    EVO_LOGW("webhost", "3c: WebProcessMain returned %d: its thread parks", code);
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, NULL);
+    for (;;) sleep(3600);
+    return NULL;
+}
+
+static void answer(int s, const char *line)
+{
+    (void)!write(s, line, strlen(line));
+}
+
+/* One request on a connection the relay passed on. */
+static void serve(int s)
+{
+    char line[WEB_LINE_MAX];
+    size_t got = 0;
+    while (got + 1 < sizeof line) {
+        struct pollfd p = {s, POLLIN, 0};
+        if (poll(&p, 1, 5000) != 1 || read(s, line + got, 1) != 1) break;
+        if (line[got++] == '\n') break;
+    }
+    line[got] = 0;
+    const size_t magic = strlen(WEB_MAGIC);
+    char id[32];
+    int offset = 0;
+    if (got < magic || strncmp(line, WEB_MAGIC, magic) || sscanf(line + magic, "%31s %n", id, &offset) != 1 ||
+        !offset) {
+        EVO_LOGW("webhost", "3c: a request that is not ours (%zu bytes)", got);
+        answer(s, "NO not a request\n");
+        return;
+    }
+    if (g_web_started) {
+        EVO_LOGI("webhost", "3c: WebProcess %s: one runs in EVO already, the launcher starts it", id);
+        answer(s, "NO one runs in the title already\n");
+        return;
+    }
+    errno = 0;
+    const int fd = evo_web_host_endpoint_from_line(line + magic + offset);
+    if (fd < 0) {
+        char no[96];
+        snprintf(no, sizeof no, "NO meeting the UIProcess: errno %d\n", errno);
+        EVO_LOGE("webhost", "3c: WebProcess %s: %s", id, no + 3);
+        answer(s, no);
+        return;
+    }
+    snprintf(g_identifier, sizeof g_identifier, "%s", id);
+    snprintf(g_connection, sizeof g_connection, "%d", fd);
+    g_set_conn(fd);
+    setenv("HOME", WEB_HOME, 1);
+    setenv("FONTCONFIG_FILE", WEB_FONTS_CONF, 1);
+    setenv("GST_DEBUG", "0", 0);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, WEB_STACK_BYTES);
+    pthread_t thread;
+    const int err = pthread_create(&thread, &attr, web_process, NULL);
+    pthread_attr_destroy(&attr);
+    if (err) {
+        EVO_LOGE("webhost", "3c: WebProcess %s: no thread (%d)", id, err);
+        close(fd);
+        answer(s, "NO no thread for it\n");
+        return;
+    }
+    pthread_detach(thread);
+    g_web_started = 1;
+    char ok[32];
+    snprintf(ok, sizeof ok, "OK %d\n", (int)getpid());
+    answer(s, ok);
+    EVO_LOGI("webhost", "3c: WebProcess %s runs in EVO (IPC end %d)", id, fd);
+}
+
+/* A call to the relay, held until a launcher comes (title_link_dial()). */
+static int link_dial(void)
+{
+    for (;;) {
+        const int s = socket(AF_INET, SOCK_STREAM, 0);
+        if (s < 0) {
+            usleep(200000);
+            continue;
+        }
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_port = htons(WEB_HOST_PORT + TITLE_LINK_OFFSET);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (connect(s, (struct sockaddr *)&a, sizeof a)) { /* connect-ok: loopback, browser.elf's relay */
+            close(s);
+            usleep(200000);
+            continue;
+        }
+        const int yes = 1;
+        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
+        char hello = 0;
+        if (read(s, &hello, 1) == 1 && hello == TITLE_LINK_HELLO) return s;
+        close(s);
+        usleep(200000);
+    }
+}
+
+static void *host(void *arg)
+{
+    (void)arg;
+    EVO_LOGI("webhost", "3c: EVO hosts the WebProcess: calling browser.elf's relay on %d",
+             WEB_HOST_PORT + TITLE_LINK_OFFSET);
+    for (;;) {
+        const int s = link_dial();
+        serve(s);
+        close(s);
+    }
+    return NULL;
+}
+
+static void web_host_start(void)
+{
+    write_fonts_conf();
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, host, NULL) == 0) pthread_detach(thread);
+}
+
+int evo_web_host_freeze(void)
+{
+    if (!g_web_started) return 0;
+    const int stopped = evo_webkit_shims_freeze();
+    EVO_LOGI("webhost", "3d: %d thread(s) of the engine stopped for EVO's close", stopped);
+    return stopped;
+}
+
 void evo_web_host_probe(void)
 {
     if (g_probed) return;
@@ -213,6 +514,11 @@ void evo_web_host_probe(void)
         evo_webkit_shims_set_vulkan(evo_elf_sym(radv, "vk_icdGetInstanceProcAddr"),
                                     evo_elf_sym(radv, "vk_common_GetDeviceProcAddr"));
         radv_smoke_test();
+        if (strstr(mode, "gputest")) { /* EXPERIMENT: RADV GPU work without WebKit */
+            void evo_radv_fill_test(void);
+            evo_radv_fill_test();
+            return;
+        }
     }
     static const char *const libs[][2] = {
         {LIB_DIR "libEGL.so.1", "libEGL.so.1"},
@@ -233,9 +539,20 @@ void evo_web_host_probe(void)
     EVO_LOGI("webhost", "3a: WebProcessMain at %p, setConnectionIdentifier at %p, flexible %ld MB free", main_fn,
              set_conn, flexible_mb());
     if (!run_init) return;
+    if (patch_raw_syscalls(loaded[0], libs[0][0], loaded[1]) != 0) return;
     for (int i = 0; i < 2; i++) evo_elf_run_init(loaded[i]);
     EVO_LOGI("webhost", "3a: initialisers done, flexible %ld MB free", flexible_mb());
     if (ipc_title_mode(loaded[1], libs[1][0]) != 0) return;
+    if (strstr(mode, "run")) { /* 3c */
+        g_web_main = (web_main_fn)main_fn;
+        g_set_conn = (set_conn_fn)set_conn;
+        if (!g_web_main || !g_set_conn) {
+            EVO_LOGE("webhost", "3c: WebProcessMain or setConnectionIdentifier missing");
+            return;
+        }
+        web_host_start();
+        return;
+    }
     /* A meeting nobody answers: connect_now must come back with -1, not crash. */
     errno = 0;
     const int end = evo_web_host_endpoint_from_line("BPS5RV1 1 1234abcd\n");

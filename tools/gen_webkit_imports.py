@@ -32,7 +32,7 @@ OUT = os.path.join(ROOT, "projects", "evoplayer", "src", "evo_webkit_imports.c")
 SHIMS = """__dladdr __dlclose __dlerror __dlopen __dlsym __inet_ntop __lsan_ignore_object
 __wrap_mmap _ioctl _Unwind_Backtrace basename clock_gettime_np freeifaddrs getenv_np
 getifaddrs kernel_mprotect memrchr sceKernelReserveVirtualRange vkGetInstanceProcAddr vkGetDeviceProcAddr pthread_mutex_timedlock pthread_setname_np sceNetErrnoLoc
-statvfs unsetenv mmap munmap exit _exit sigaction signal
+statvfs unsetenv mmap munmap exit _exit sigaction signal fcntl select pthread_create __cxa_atexit atexit pthread_key_create pthread_setspecific pthread_getspecific pthread_key_delete write writev
 __assert __xuname dirfd fstatat getpwuid_r localtime_r mkstemps open_memstream openlog popen pclose
 posix_fallocate qsort_r readlink regcomp regexec regfree rewinddir
 sceVideoOutConfigureOutput sceVideoOutGetFlipStatus sceVideoOutIsOutputSupported sceVideoOutOpen

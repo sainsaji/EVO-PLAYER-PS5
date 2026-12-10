@@ -145,6 +145,7 @@ MEDIA_SRCS := \
     src/evo_webkit_shims.c \
     src/evo_webkit_memory.c \
     src/evo_web_host.c \
+    src/evo_radv_test.c \
     src/evo_web_url.c \
     src/evo_error.c \
     src/evo_log_server.c \

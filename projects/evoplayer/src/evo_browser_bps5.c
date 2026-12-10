@@ -660,6 +660,7 @@ static void *reader_thread(void *arg)
             EVO_LOGI("bps5", "WebProcess %d ended (for_away %d)", msg.u.ended.pid, msg.u.ended.for_away);
             /* Its GPU client goes once the process is gone (BrowserPS5's title
              * waits 250 ms for the launcher's kill to land first). */
+            if (msg.u.ended.pid == (int32_t)getpid()) break; /* EVO's own (step 3): no GPU client */
             usleep(250000);
             evo_gpu_broker_tcp_close_client("its WebProcess ended");
             break;
@@ -705,6 +706,9 @@ static void *reader_thread(void *arg)
     if (g_sock == s) g_sock = -1;
     pthread_mutex_unlock(&g_send_mu);
     close(s);
+    /* A WebProcess inside EVO stops where it is first: none of its threads
+     * submits GPU work after this. */
+    evo_web_host_freeze();
     /* No more GPU clients, and the last one closed (its work drained) before
      * EVO counts the browser as stopped. */
     evo_gpu_broker_tcp_stop();
@@ -1074,6 +1078,7 @@ int evo_browser_engine_wait_stopped(int timeout_ms)
         if (done && evo_gpu_broker_tcp_idle()) return 1;
         if (mono_ms() >= until) {
             EVO_LOGW("bps5", "soft close: the browser did not stop in %d ms: closing its GPU client", timeout_ms);
+            evo_web_host_freeze();
             evo_gpu_broker_tcp_stop();
             return 0;
         }

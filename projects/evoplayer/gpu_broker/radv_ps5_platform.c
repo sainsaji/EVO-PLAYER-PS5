@@ -6,6 +6,10 @@
 
 #include "radv_ps5_platform.h"
 
+/* EVO: a note of each host-memory GPU grant (evo_webkit_shims.c), to find a
+ * GPU page fault of the in-title WebProcess (step 3c). */
+void evo_radv_note_grant(void *address, uint64_t bytes, int32_t result);
+
 #include <assert.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -757,9 +761,11 @@ radv_ps5_memory_grant_gpu(void *address, uint64_t bytes)
 {
    /* A title's anonymous memory takes GPU access this way, and a shader then
     * writes it through the CPU's address (HARDWARE_FINDINGS.md, 2026-09-27). */
-   return sceKernelMprotect(address, bytes,
-                            PS5_KERNEL_PROT_CPU_READ | PS5_KERNEL_PROT_CPU_WRITE | PS5_KERNEL_PROT_GPU_READ |
-                               PS5_KERNEL_PROT_GPU_WRITE) == 0;
+   const int32_t rc = sceKernelMprotect(address, bytes,
+                                        PS5_KERNEL_PROT_CPU_READ | PS5_KERNEL_PROT_CPU_WRITE |
+                                           PS5_KERNEL_PROT_GPU_READ | PS5_KERNEL_PROT_GPU_WRITE);
+   evo_radv_note_grant(address, bytes, rc);
+   return rc == 0;
 }
 
 void

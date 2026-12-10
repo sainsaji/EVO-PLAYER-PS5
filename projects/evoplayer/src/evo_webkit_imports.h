@@ -26,6 +26,14 @@ void evo_webkit_shims_set_output(struct __sFILE *out);
 /* RADV's vk_icdGetInstanceProcAddr and vk_common_GetDeviceProcAddr, for zink. */
 void evo_webkit_shims_set_vulkan(void *icd_get_instance_proc_addr, void *get_device_proc_addr);
 
+/* Counts the calling thread as the engine's (its threads made through
+ * pthread_create are counted already). */
+void evo_webkit_shims_note_thread(void);
+
+/* Parks every thread of the engine where it is (EVO's close, before the GPU
+ * drain). Returns how many were stopped. */
+int evo_webkit_shims_freeze(void);
+
 #ifdef __cplusplus
 }
 #endif
