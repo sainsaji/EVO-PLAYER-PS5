@@ -309,47 +309,10 @@ static void test_clean_streams_match_ffmpeg(void)
     TEST_PASS();
 }
 
-// TrueHD access units of 1000 bytes, all alike: the packer reads only each unit's length
-// word, so any 24 of them make the same MAT burst. One unit per packet, as Matroska and
-// M2TS carry them.
-static const size_t kTruehdUnitBytes = 1000;
-static const size_t kTruehdUnits = 600;
-static const size_t kMatUnits = 24;
-static const size_t kMatBurstBytes = 61440;
-
-static std::vector<Bytes> truehd_units(void)
-{
-    Bytes unit(kTruehdUnitBytes, 0x5A);
-    unit[0] = static_cast<std::uint8_t>(0xF0 | ((kTruehdUnitBytes / 2) >> 8));
-    unit[1] = static_cast<std::uint8_t>((kTruehdUnitBytes / 2) & 0xFF);
-    return std::vector<Bytes>(kTruehdUnits, unit);
-}
-
-// The packer waits for the rest of a unit whose length word says 0, and no data ever
-// completes it. Passthrough must drop what it holds then, rather than hold it until the
-// next seek. The next packet starts a unit, so the stream goes on from there.
-static void test_truehd_zero_length_unit(void)
-{
-    TEST_START("Damage: TrueHD unit of length 0");
-    std::string log;
-    std::vector<Bytes> units = truehd_units();
-    const Bytes clean = pack_packets(pt::Codec::truehd, units, &log);
-    TEST_ASSERT(clean.size() == kTruehdUnits / kMatUnits * kMatBurstBytes && log.empty(), "clean stream");
-
-    units[100][0] &= 0xF0;
-    units[100][1] = 0;
-    const Bytes got = pack_packets(pt::Codec::truehd, units, &log);
-    // What may be lost: the units held when the damage came, and the 128 KiB held after it.
-    const size_t most_lost = (kMatUnits + 128 * 1024 / kTruehdUnitBytes + 1) / kMatUnits + 1;
-    TEST_ASSERT(got.size() % kMatBurstBytes == 0, "not whole MAT bursts");
-    TEST_ASSERT(got.size() / kMatBurstBytes + most_lost >= clean.size() / kMatBurstBytes,
-                "the units after the damage were not sent");
-    for (size_t at = 0; at < got.size(); at += kMatBurstBytes)
-        TEST_ASSERT(std::equal(got.begin() + at, got.begin() + at + kMatBurstBytes, clean.begin()),
-                    "a burst differs from the clean ones");
-    TEST_ASSERT(count_lines(log) == 1, "not one log line");
-    TEST_PASS();
-}
+// TrueHD damage (a unit of length 0 among others) is tested with real access units in
+// test_iec61937.cpp (truehd48-zerolen, -cut, -overlong, -badsync): the packer drops units
+// before the first major sync, as FFmpeg's spdif muxer does, so made-up units without one
+// would send nothing.
 
 // DTS from FFmpeg's encoder at 1536k: each 2048-byte frame fills its 2048-byte burst
 // exactly, and FFmpeg's spdif muxer sends it without the burst preamble. (Disc cores at
@@ -453,7 +416,6 @@ extern "C" void run_pt_damage_tests(void)
     expect_frame_dropped("Damage: DTS frame of 160 samples among frames that fill their burst",
                          pt::Codec::dts, "dts-full", kDtsBurstBytes, dts_160_samples);
     test_each_reason_logs_once();
-    test_truehd_zero_length_unit();
     test_backstop_drops_bytes_with_no_frame();
     expect_frame_dropped("Damage: AC-3 reserved sample rate code", pt::Codec::ac3, "ac3",
                          kAc3BurstBytes, ac3_reserved_rate);
