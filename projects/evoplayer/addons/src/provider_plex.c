@@ -140,11 +140,22 @@ static int plex_auth(evo_provider_auth_cb cb, void *ud) {
 
 
 #define PLEX_SERVER_MAX 32
+#define PLEX_URI_MAX 8
 
+/*
+ * A server advertises several connections (LAN plex.direct, remote, relay).
+ * Any of them can be dead from where the PS5 sits: remote access off, no NAT
+ * loopback, or a router that blocks *.plex.direct DNS. Keep every candidate in
+ * preference order; the library request walks them until one answers and
+ * `uri` then stays on the one that worked (#222).
+ */
 typedef struct {
     char id[160];
     char uri[512];
     char access_token[1024];
+    char uris[PLEX_URI_MAX][256];
+    int uri_count;
+    int uri_next;
 } plex_server_t;
 
 static plex_server_t plex_servers[PLEX_SERVER_MAX];
@@ -158,6 +169,13 @@ typedef struct {
     int page;
 } plex_catalog_ctx_t;
 
+
+/* Server origins come only from the discovered candidate list: HTTPS, or
+ * the plain-HTTP twin of a LAN connection (#222). */
+static int plex_uri_is_server(const char *uri)
+{
+    return strncmp(uri, "https://", 8) == 0 || strncmp(uri, "http://", 7) == 0;
+}
 
 static const char *plex_json_string(cJSON *obj, const char *key)
 {
@@ -284,6 +302,44 @@ static int plex_xml_attribute(const char *start, const char *end,
                             value = semi + 1;
                             continue;
                         }
+
+                        /* Numeric: &#34; &#x27; -> UTF-8. Plex escapes
+                         * quotes in titles this way (#222). */
+                        if (entity_len >= 4 && value[1] == '#') {
+                            int hex = value[2] == 'x' || value[2] == 'X';
+                            const char *digits = value + (hex ? 3 : 2);
+                            char *num_end = NULL;
+                            unsigned long cp =
+                                strtoul(digits, &num_end, hex ? 16 : 10);
+                            unsigned char u[4];
+                            size_t ulen = 0;
+
+                            if (num_end == semi && num_end > digits &&
+                                cp > 0 && cp <= 0x10FFFF) {
+                                if (cp < 0x80) {
+                                    u[ulen++] = (unsigned char)cp;
+                                } else if (cp < 0x800) {
+                                    u[ulen++] = (unsigned char)(0xC0 | (cp >> 6));
+                                    u[ulen++] = (unsigned char)(0x80 | (cp & 0x3F));
+                                } else if (cp < 0x10000) {
+                                    u[ulen++] = (unsigned char)(0xE0 | (cp >> 12));
+                                    u[ulen++] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+                                    u[ulen++] = (unsigned char)(0x80 | (cp & 0x3F));
+                                } else {
+                                    u[ulen++] = (unsigned char)(0xF0 | (cp >> 18));
+                                    u[ulen++] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
+                                    u[ulen++] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+                                    u[ulen++] = (unsigned char)(0x80 | (cp & 0x3F));
+                                }
+                            }
+
+                            if (ulen && n + ulen < cap) {
+                                memcpy(out + n, u, ulen);
+                                n += ulen;
+                                value = semi + 1;
+                                continue;
+                            }
+                        }
                     }
                 }
 
@@ -372,11 +428,46 @@ static int plex_parse_xml_libraries(const char *body, size_t len,
     return count;
 }
 
+static int plex_request_libraries(int server_index,
+                                  evo_provider_items_cb cb, void *ud);
+
+/* Move the server to its next candidate connection; 0 when none is left. */
+static int plex_server_next_uri(int server_index)
+{
+    if (server_index < 0 || server_index >= plex_server_count)
+        return 0;
+
+    plex_server_t *server = &plex_servers[server_index];
+
+    if (server->uri_next >= server->uri_count)
+        return 0;
+
+    snprintf(server->uri, sizeof server->uri, "%s",
+             server->uris[server->uri_next]);
+    EVO_LOGI("plex", "discovery: server=%d trying connection %d/%d %.48s",
+             server_index, server->uri_next + 1, server->uri_count,
+             server->uri);
+    ++server->uri_next;
+    return 1;
+}
+
 static void plex_on_libraries(int ok, int status,
                               const char *body, size_t len, void *ud)
 {
     plex_catalog_ctx_t *ctx = (plex_catalog_ctx_t *)ud;
     cJSON *root = NULL;
+
+    /* Unreachable connection: try the next one this server advertised. A
+     * 401/403 is the token, not the route, so it ends the walk. */
+    if ((!ok || status == 0 || status >= 500) &&
+        plex_server_next_uri(ctx->server_index)) {
+        EVO_LOGW("plex", "libraries: connection failed HTTP=%d ok=%d, falling back",
+                 status, ok);
+        if (plex_request_libraries(ctx->server_index, ctx->cb, ctx->ud) == 0) {
+            free(ctx);
+            return;
+        }
+    }
 
     if (ok && status == 200 && body && len)
         root = cJSON_ParseWithLength(body, len);
@@ -528,7 +619,7 @@ static void plex_set_media_artwork(evo_provider_item_t *it,
 
     const char *base = plex_servers[server_index].uri;
 
-    if (!base[0] || strncmp(base, "https://", 8) != 0)
+    if (!base[0] || !plex_uri_is_server(base))
         return;
 
     if (thumb && thumb[0] == '/') {
@@ -896,31 +987,6 @@ static int plex_request_libraries(int server_index,
 }
 
 
-static int plex_connection_score(const char *uri)
-{
-    if (!uri || strncmp(uri, "https://", 8) != 0)
-        return -1;
-
-    const char *host = uri + 8;
-
-    /* plex.direct encodes the server IP in its hostname. */
-    if (strncmp(host, "192-168-", 8) == 0)
-        return 100;
-
-    if (strncmp(host, "10-", 3) == 0)
-        return 90;
-
-    /* Docker's common bridge subnet: usually unreachable from PS5. */
-    if (strncmp(host, "172-17-", 7) == 0)
-        return 0;
-
-    if (strncmp(host, "172-", 4) == 0)
-        return 70;
-
-    /* Other HTTPS connections remain possible fallbacks. */
-    return 30;
-}
-
 static void plex_on_resources(int ok, int status,
                               const char *body, size_t len, void *ud)
 {
@@ -976,62 +1042,87 @@ static void plex_on_resources(int ok, int status,
         cJSON *connections =
             cJSON_GetObjectItemCaseSensitive(resource, "connections");
 
-        const char *chosen_uri = NULL;
-        int best_score = -1;
+        /* publicAddressMatches: the PS5 and the server share a public IP,
+         * i.e. the same home network, so LAN routes come first. Missing =
+         * assume same network (a dead LAN route only costs a 3 s connect). */
+        cJSON *same_net_flag =
+            cJSON_GetObjectItemCaseSensitive(resource, "publicAddressMatches");
+        int same_net = !cJSON_IsFalse(same_net_flag);
 
-        if (cJSON_IsArray(connections)) {
-            int n = cJSON_GetArraySize(connections);
-            EVO_LOGI("plex", "discovery: advertised connections=%d", n);
+        struct { int score; char uri[256]; } cand[PLEX_URI_MAX];
+        int ncand = 0;
 
-            for (int j = 0; j < n; ++j) {
-                cJSON *conn = cJSON_GetArrayItem(connections, j);
-                const char *uri = plex_json_string(conn, "uri");
-                cJSON *local = cJSON_GetObjectItemCaseSensitive(conn, "local");
-                cJSON *relay = cJSON_GetObjectItemCaseSensitive(conn, "relay");
+        int nconn = cJSON_IsArray(connections) ?
+            cJSON_GetArraySize(connections) : 0;
+        EVO_LOGI("plex", "discovery: advertised connections=%d same_net=%d",
+                 nconn, same_net);
 
-                int is_local = cJSON_IsTrue(local);
-                int is_relay = cJSON_IsTrue(relay);
-                int is_https = strncmp(uri, "https://", 8) == 0;
-                int is_docker = strstr(uri, "172-17-") != NULL ||
-                                strstr(uri, "172-22-") != NULL;
+        for (int j = 0; j < nconn; ++j) {
+            cJSON *conn = cJSON_GetArrayItem(connections, j);
+            const char *uri = plex_json_string(conn, "uri");
+            const char *address = plex_json_string(conn, "address");
+            cJSON *port_item = cJSON_GetObjectItemCaseSensitive(conn, "port");
+            int is_local = cJSON_IsTrue(
+                cJSON_GetObjectItemCaseSensitive(conn, "local"));
+            int is_relay = cJSON_IsTrue(
+                cJSON_GetObjectItemCaseSensitive(conn, "relay"));
+            int is_v6 = cJSON_IsTrue(
+                cJSON_GetObjectItemCaseSensitive(conn, "IPv6"));
+            int is_https = strncmp(uri, "https://", 8) == 0;
+            int is_docker = strstr(uri, "172-17-") != NULL;
 
-                EVO_LOGI("plex", "connection[%d]: https=%d local=%d relay=%d docker=%d",
-                       j, is_https, is_local, is_relay, is_docker);
+            EVO_LOGI("plex", "connection[%d]: https=%d local=%d relay=%d v6=%d docker=%d",
+                     j, is_https, is_local, is_relay, is_v6, is_docker);
+
+            if (!uri[0] || is_v6 || is_docker)
+                continue;
+
+            int score;
+            if (is_relay)
+                score = 10;
+            else if (is_local)
+                score = same_net ? 300 : 40;
+            else
+                score = 200;
+
+            if (ncand < PLEX_URI_MAX) {
+                cand[ncand].score = score;
+                snprintf(cand[ncand].uri, sizeof cand[ncand].uri, "%s", uri);
+                ++ncand;
+            }
+
+            /* Plain-HTTP twin of a LAN connection: works when the router
+             * refuses to resolve *.plex.direct to a private address. */
+            if (is_https && is_local && !is_relay && address[0] &&
+                cJSON_IsNumber(port_item) && ncand < PLEX_URI_MAX) {
+                cand[ncand].score = score - 5;
+                snprintf(cand[ncand].uri, sizeof cand[ncand].uri,
+                         "http://%s:%d", address, port_item->valueint);
+                ++ncand;
             }
         }
 
-        if (cJSON_IsArray(connections)) {
-            int nconn = cJSON_GetArraySize(connections);
-
-            for (int j = 0; j < nconn; ++j) {
-                cJSON *conn = cJSON_GetArrayItem(connections, j);
-                const char *uri = plex_json_string(conn, "uri");
-                int score = plex_connection_score(uri);
-
-                cJSON *local_flag =
-                    cJSON_GetObjectItemCaseSensitive(conn, "local");
-                cJSON *relay_flag =
-                    cJSON_GetObjectItemCaseSensitive(conn, "relay");
-
-                /* Prefer remote HTTPS connections for remote Plex servers. */
-                if (score >= 0 && cJSON_IsFalse(local_flag)) {
-                    score = cJSON_IsTrue(relay_flag) ? 150 : 200;
-                }
-
-                if (score > best_score) {
-                    best_score = score;
-                    chosen_uri = uri;
-                }
+        /* Stable sort, best first (insertion sort; at most 8 entries). */
+        for (int a = 1; a < ncand; ++a) {
+            for (int b = a; b > 0 && cand[b].score > cand[b - 1].score; --b) {
+                int s = cand[b].score;
+                char tmp[256];
+                memcpy(tmp, cand[b].uri, sizeof tmp);
+                cand[b].score = cand[b - 1].score;
+                memcpy(cand[b].uri, cand[b - 1].uri, sizeof tmp);
+                cand[b - 1].score = s;
+                memcpy(cand[b - 1].uri, tmp, sizeof tmp);
             }
         }
 
-        EVO_LOGI("plex", "discovery: selected HTTPS connection score=%d",
-               best_score);
-
-        if (!chosen_uri) {
-            EVO_LOGW("plex", "discovery: server has no HTTPS connection");
+        if (ncand == 0) {
+            EVO_LOGW("plex", "discovery: server has no usable connection");
             continue;
         }
+
+        EVO_LOGI("plex", "discovery: %d candidate connection(s), first score=%d",
+                 ncand, cand[0].score);
+        const char *chosen_uri = cand[0].uri;
 
         const char *access_token =
             plex_json_string(resource, "accessToken");
@@ -1043,6 +1134,10 @@ static void plex_on_resources(int ok, int status,
 
         snprintf(server->id, sizeof server->id, "%s", client_id);
         snprintf(server->uri, sizeof server->uri, "%s", chosen_uri);
+        for (int c = 0; c < ncand; ++c)
+            memcpy(server->uris[c], cand[c].uri, sizeof server->uris[c]);
+        server->uri_count = ncand;
+        server->uri_next = 1;
         snprintf(server->access_token,
                  sizeof server->access_token, "%s", access_token);
 
@@ -1175,7 +1270,7 @@ int evo_plex_art_auth_header(const char *url, char *out, size_t cap)
         const plex_server_t *server = &plex_servers[i];
         const char *base = server->uri;
 
-        if (strncmp(base, "https://", 8) != 0)
+        if (!plex_uri_is_server(base))
             continue;
 
         size_t n = strlen(base);
@@ -1295,7 +1390,7 @@ static int plex_resolve_xml(const char *body, size_t len,
 
     plex_server_t *server = &plex_servers[server_index];
 
-    if (strncmp(server->uri, "https://", 8) != 0 ||
+    if (!plex_uri_is_server(server->uri) ||
         !server->access_token[0])
         return 0;
 

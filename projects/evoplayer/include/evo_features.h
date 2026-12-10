@@ -56,13 +56,13 @@
 #endif
 
 /*
- * Plex: OFF until it works after login (#222). provider_plex.c still compiles
- * (and the host tests still link it); 0 only leaves it out of the provider
- * table, so it is not offered in Providers, Settings or the phone remote.
- * Saved Plex sign-ins stay on disk and come back when this is 1 again.
+ * Plex: ON. After login a server is reached over the first connection that
+ * answers (LAN, plain-HTTP LAN, remote, relay), not one fixed pick (#222).
+ * 0 leaves it out of Providers, Settings and the phone remote; saved Plex
+ * sign-ins stay on disk either way.
  */
 #ifndef EVO_ENABLE_PLEX
-#define EVO_ENABLE_PLEX 0
+#define EVO_ENABLE_PLEX 1
 #endif
 
 #endif /* EVO_FEATURES_H */
