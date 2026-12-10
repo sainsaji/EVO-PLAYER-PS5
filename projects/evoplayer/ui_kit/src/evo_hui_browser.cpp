@@ -194,9 +194,13 @@ Rect BrowserScreen::chip_rect(int i, const Context *) const
 
 Rect BrowserScreen::action_rect(int i) const
 {
-    const float h = 170.0f + 7.0f * (kActionH + 4.0f) + 24.0f;
+    const bool setup = raw_.server_setup_busy || raw_.server_setup_back;
+    const float header = raw_.server_setup_error ? 206.0f : 170.0f;
+    const int count = setup ? std::clamp(raw_.action_menu_count, 1, 7) : 7;
+    const float footer = raw_.server_setup_back ? 56.0f : 24.0f;
+    const float h = header + count * (kActionH + 4.0f) + footer;
     const float top = 540.0f - h * 0.5f;
-    return {960.0f - kMenuW * 0.5f + 24.0f, top + 170.0f + static_cast<float>(i) * (kActionH + 4.0f),
+    return {960.0f - kMenuW * 0.5f + 24.0f, top + header + static_cast<float>(i) * (kActionH + 4.0f),
             kMenuW - 48.0f, kActionH};
 }
 
@@ -539,17 +543,39 @@ void BrowserScreen::draw(DrawList &list, const Context &ctx) const
         list.push_opacity(m);
         const int nActions = (raw_.action_menu_count > 0) ? raw_.action_menu_count : 7;
         const Rect first = action_rect(0);
-        const float h = 170.0f + nActions * (kActionH + 4.0f) + 24.0f;
-        const Rect card{960.0f - kMenuW * 0.5f, first.y - 170.0f, kMenuW, h};
+        const float header = raw_.server_setup_error ? 206.0f : 170.0f;
+        const float footer = raw_.server_setup_back ? 56.0f : 24.0f;
+        const float h = header + nActions * (kActionH + 4.0f) + footer;
+        const Rect card{960.0f - kMenuW * 0.5f, first.y - header, kMenuW, h};
         list.shadow({card.x, card.y + 24, card.w, card.h}, page::kRadiusCard, 48, Color::rgb(0x000000, 0.6f));
         list.rounded_rect(card, page::kRadiusCard, p.bg_top.with_alpha(0.97f));
         list.bordered_rect(card, page::kRadiusCard, kClear, 1.5f, kWhite.with_alpha(0.14f));
         ui::text(list, fonts.semibold, (raw_.action_menu_count > 0 && raw_.action_menu_eyebrow) ? raw_.action_menu_eyebrow : "FILE OPERATIONS", card.x + 32, card.y + 54, 15, p.accent, Align::left, 3.0f);
         ui::text(list, fonts.display, fit(fonts.display, act_target_, 30, card.w - 64), card.x + 32, card.y + 94,
                  30, kWhite);
-        ui::text(list, fonts.regular, fit(fonts.regular, act_sub_, 18, card.w - 64), card.x + 32, card.y + 124,
-                 18, p.text_muted);
-        if (!act_clip_.empty())
+        if (raw_.server_setup_error) {
+            const Rect banner{card.x + 24, card.y + 108, card.w - 48, 84};
+            list.rounded_rect(banner, 12, kDanger.with_alpha(0.13f));
+            const auto lines = fonts.regular.font->wrap(act_sub_, 18, banner.w - 28);
+            for (std::size_t i = 0; i < std::min<std::size_t>(3, lines.size()); ++i)
+                ui::text(list, fonts.regular, lines[i], banner.x + 14,
+                         banner.y + 24 + 22 * static_cast<float>(i), 18, kWhite);
+        } else {
+            const float x = card.x + (raw_.server_setup_busy ? 66.0f : 32.0f);
+            if (raw_.server_setup_busy) {
+                list.arc(card.x + 43, card.y + 119, 10, 3, 0, 6.2831853f, kWhite.with_alpha(0.2f));
+                list.arc(card.x + 43, card.y + 119, 10, 3,
+                         std::fmod(age_ * 5.5f, 6.2831853f), 1.6f, p.accent);
+            }
+            ui::text(list, fonts.regular, fit(fonts.regular, act_sub_, 18, card.x + card.w - 32 - x),
+                     x, card.y + 124, 18, p.text_muted);
+        }
+        if (raw_.server_setup_back) {
+            ui::draw_button(list, fonts, ui::GlyphStyle::dark(), ui::Button::circle,
+                            card.x + 42, card.y + card.h - 31, 16);
+            ui::text(list, fonts.regular, "Back", card.x + 64, card.y + card.h - 25, 16, p.text_muted);
+        }
+        if (!raw_.server_setup_busy && !raw_.server_setup_back && !act_clip_.empty())
             ui::text(list, fonts.regular, fit(fonts.regular, act_clip_, 16, card.w - 64), card.x + 32,
                      card.y + 150, 16, p.text_faint);
         list.rounded_rect(action_ring_.value(), page::kRadiusTile, kWhite);
@@ -557,6 +583,13 @@ void BrowserScreen::draw(DrawList &list, const Context &ctx) const
         {
             const Rect r = action_rect(i);
             const bool focused = i == raw_.action_menu_focused;
+            if (raw_.server_setup_shares && i == nActions - 1) {
+                const Rect button{r.cx() - 112, r.cy() - 20, 224, 40};
+                list.rounded_rect(button, 20, focused ? kInk : p.accent);
+                ui::text(list, fonts.semibold, "Done", button.cx(), button.cy() + 6,
+                         18, focused ? kWhite : kInk, Align::center);
+                continue;
+            }
             const bool disabled = (raw_.action_menu_count == 0 && i == 2 && !raw_.action_paste_enabled);
             const bool danger = (raw_.action_menu_count > 0) ? (raw_.action_menu_items[i].danger != 0) : (i == 4);
             const Color ink = focused ? kInk : (danger ? kDanger : kWhite);

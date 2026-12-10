@@ -49,6 +49,7 @@ static int s_addSignInFocused = 0;
 static int s_addPendingKb = ADDKB_NONE;
 static std::string s_addError;      // why the last test failed, shown on the next prompt
 static bool s_addTesting = false;
+static bool s_addAddressError = false;
 
 /* Share picker (#226 step 3): after a good SMB test, tick the shares to show.
  * Rows are the shares plus a Done row; the menu has 7 slots, so at most 6 shares
@@ -1490,6 +1491,8 @@ void BrowserScreen::onExit() {
     s_addTesting = false;
     s_testJob.reset();
     s_addPendingKb = ADDKB_NONE;
+    s_addAddressError = false;
+    s_addError.clear();
     m_removeShareConfirmOpen = false;
     m_showTransferDialog = false;
     auto browser = Application::getInstance().getFileSystemBrowser();
@@ -1803,9 +1806,21 @@ bool BrowserScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t releas
         return true;
     }
 
-    // 0a0b. Add-server test running: Circle cancels
+    if (s_addAddressError) {
+        if (pressed & (PadButtons::Cross | PadButtons::Circle | PadButtons::Options)) {
+            s_addAddressError = false;
+            s_addError.clear();
+            if (pressed & PadButtons::Cross)
+                s_addPendingKb = ADDKB_ADDRESS;
+            else
+                evo_feedback(EVO_FB_CANCEL);
+        }
+        return true;
+    }
+
+    // Add-server connection test
     if (s_addTesting) {
-        if (pressed & (PadButtons::Circle | PadButtons::Options)) {
+        if (pressed & (PadButtons::Cross | PadButtons::Circle | PadButtons::Options)) {
             s_addTesting = false;
             s_testJob.reset();   // the worker finishes on its own; its result is dropped
             evo_feedback(EVO_FB_CANCEL);
@@ -2355,14 +2370,13 @@ void BrowserScreen::update(double deltaMs) {
                 const char* title = res.stage == NetworkTestStage::Login ? "LOGIN REFUSED"
                                   : res.stage == NetworkTestStage::Address ? "CAN'T REACH SERVER"
                                   : res.stage == NetworkTestStage::Share ? "SHARE NOT FOUND" : "FOLDER NOT FOUND";
-                toast(title, res.message.c_str());
-                s_addError = res.message;   // the toast hides behind the next prompt
+                s_addError = std::string(title) + ": " + res.message;
                 evo_feedback(EVO_FB_ERROR);
                 if (res.stage == NetworkTestStage::Login) {
                     s_addSignInOpen = true;
                     s_addSignInFocused = 1;
                 } else {
-                    s_addPendingKb = ADDKB_ADDRESS;
+                    s_addAddressError = true;
                 }
             }
         }
@@ -2832,16 +2846,28 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
     }
 
     auto transferService = Application::getInstance().getFileTransferService();
-    if (s_addTesting) {
+    if (s_addAddressError) {
         params.action_menu_open = 1;
+        params.server_setup_error = 1;
+        params.server_setup_back = 1;
+        params.action_menu_target = s_addDraft.host.c_str();
+        params.action_target_sub = s_addError.c_str();
+        params.action_menu_eyebrow = "SERVER ADDRESS";
+        params.action_menu_count = 1;
+        params.action_menu_items[0].label = "Edit address";
+        params.action_menu_items[0].desc = "Check the server address and try again";
+        params.action_menu_items[0].icon_path = "../icons/icon_keyboard.png";
+    } else if (s_addTesting) {
+        params.action_menu_open = 1;
+        params.server_setup_busy = 1;
         params.action_menu_focused = 0;
         params.action_menu_target = s_addDraft.host.c_str();
-        params.action_target_sub = s_addDraft.protocol == NetworkProtocol::SMB ? "SMB" : "FTP";
+        params.action_target_sub = "Checking the address and login...";
         params.action_menu_eyebrow = !s_addEditId.empty() ? "TESTING"
             : s_addDraft.protocol == NetworkProtocol::SMB ? "TESTING  •  STEP 3 OF 4" : "TESTING  •  STEP 3 OF 3";
         params.action_menu_count = 1;
         params.action_menu_items[0].label = "Cancel";
-        params.action_menu_items[0].desc = "Checking the address and login...";
+        params.action_menu_items[0].desc = "Stop checking this server";
         params.action_menu_items[0].icon_path = "../icons/btn_circle.png";
         params.action_menu_items[0].danger = 0;
         params.action_paste_enabled = 0;
@@ -2853,8 +2879,13 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         int ticked = 0;
         for (int i = 0; i < n; ++i) ticked += s_pickTicked[i] ? 1 : 0;
         static std::string sub, labels[kPickWindow];
-        sub = std::to_string(ticked) + " of " + std::to_string(n) + " shares shown";
+        sub = std::to_string(ticked) + " of " + std::to_string(n) + " selected";
+        if (n > rows)
+            sub += "   |   Showing " + std::to_string(top + 1) + "-" +
+                   std::to_string(top + rows) + " of " + std::to_string(n);
         params.action_menu_open = 1;
+        params.server_setup_shares = 1;
+        params.server_setup_back = 1;
         params.action_menu_focused = s_pickFocus < n ? s_pickFocus - top : rows;
         params.action_menu_target = s_addDraft.host.c_str();
         params.action_target_sub = sub.c_str();
@@ -2878,6 +2909,8 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         params.action_clipboard_info = nullptr;
     } else if (s_addSignInOpen) {
         params.action_menu_open = 1;
+        params.server_setup_back = 1;
+        params.server_setup_error = !s_addError.empty();
         params.action_menu_focused = s_addSignInFocused;
         params.action_menu_target = s_addDraft.host.c_str();
         params.action_target_sub = !s_addError.empty() ? s_addError.c_str()
@@ -2897,6 +2930,7 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         params.action_clipboard_info = nullptr;
     } else if (s_addServerChooserOpen) {
         params.action_menu_open = 1;
+        params.server_setup_back = 1;
         params.action_menu_focused = s_addServerChooserFocused;
         params.action_menu_target = "+ Add Server";
         params.action_target_sub = "SMB or FTP";
