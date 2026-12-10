@@ -1,4 +1,7 @@
 {
+  "env": {
+    "BASH_MAX_OUTPUT_LENGTH": "10000"
+  },
   "hooks": {
     "PreToolUse": [
       {
@@ -20,6 +23,12 @@
             "command": "python3 -X utf8 \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-heredoc-escapes.py\"",
             "timeout": 10,
             "statusMessage": "Checking heredoc..."
+          },
+          {
+            "type": "command",
+            "command": "python3 -X utf8 \"$CLAUDE_PROJECT_DIR/.claude/hooks/trim-output.py\"",
+            "timeout": 10,
+            "statusMessage": "Checking output size..."
           },
           {
             "type": "command",

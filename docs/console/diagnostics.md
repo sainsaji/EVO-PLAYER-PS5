@@ -14,7 +14,8 @@ buffered and flushed right after the self-unjail. Credentials are redacted befor
 line enters the log.
 
 ```bash
-./tools/evo-remote.sh log                 # pull it to output/logs/evo.log
+./tools/evo-remote.sh log                 # pull it to output/logs/evo.log, print the last 120 lines
+./tools/evo-remote.sh log 'map_fail|ERROR' # only matching lines (works after EVO exits; logq needs it running)
 ./tools/evo-remote.sh watch 60            # stream status + new lines
 curl -N http://<ps5>:9780/raw             # live, no FTP (default port 9780)
 curl "http://<ps5>:9780/raw?grep=hui&level=warn"

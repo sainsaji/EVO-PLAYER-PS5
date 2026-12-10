@@ -132,7 +132,7 @@
 #                                           with the upscaler Off/Sharp/AI (no
 #                                           OSD) -> output/upcompare/
 #   status                                  print /mnt/usb0/evo_status once
-#   log                                     pull /mnt/usb0/evo.log (-> output/logs/)
+#   log [<regex>|--all]                     pull /mnt/usb0/evo.log (-> output/logs/), print the tail or matches
 #   watch [seconds]                         stream evo_status + new evo.log lines
 #   clear                                   delete evo.log + evo_status
 #   sweep [--dir p] [--secs n] [--max n]    #8 codec sweep: play every clip in a
@@ -742,9 +742,26 @@ report)
 clear)  del_files "${USB_STATUS}" "${USB_LOG}" "${USB_UI}" ;;
 status) get_file "${USB_STATUS}" || echo "(no evo_status — launched? built --usb-remote?)" ;;
 boot|log)
+    # evo-remote.sh log                 save the whole log, print its last LOG_LINES (120) lines
+    # evo-remote.sh log <regex>         print only matching lines (case-insensitive, last LOG_LINES)
+    # evo-remote.sh log --all           print the whole log
+    # The full log is always saved to output/logs/evo.log.
     mkdir -p "${LOG_OUT}"
-    get_file "${USB_LOG}" 2>/dev/null | tee "${LOG_OUT}/evo.log" \
-        || echo "(no evo.log — launched? sandbox open?)"
+    if ! get_file "${USB_LOG}" 2>/dev/null > "${LOG_OUT}/evo.log" || [[ ! -s "${LOG_OUT}/evo.log" ]]; then
+        echo "(no evo.log — launched? sandbox open?)"
+    elif [[ "${1:-}" == "--all" ]]; then
+        cat "${LOG_OUT}/evo.log"
+    else
+        N="${LOG_LINES:-120}"
+        TOTAL=$(wc -l < "${LOG_OUT}/evo.log")
+        if [[ -n "${1:-}" ]]; then
+            grep -iE -- "$1" "${LOG_OUT}/evo.log" | tail -n "${N}"
+            echo "(matches for '$1', last ${N} shown; ${TOTAL} lines in ${LOG_OUT}/evo.log)"
+        else
+            tail -n "${N}" "${LOG_OUT}/evo.log"
+            echo "(last ${N} of ${TOTAL} lines; full log in ${LOG_OUT}/evo.log, or: log <regex> / log --all)"
+        fi
+    fi
     ;;
 logs|tail)
     # Live log from EVO's own server (port 9780, or PS5_LOG_PORT), no FTP. Ctrl-C to stop.

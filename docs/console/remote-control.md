@@ -38,7 +38,7 @@ commands (`launch`, `quit`, `close`, `cycle`, `verify`, `kill`) are described in
 | `dbcompare`, `upcompare [--crop x,y,w,h]` | capture one held frame under each Deep Blacks / upscaler mode |
 | `sweep [--dir p] [--secs n] [--max n] [--skip s]...`, `report` | the codec sweep ([../build/validation.md](../build/validation.md#the-codec-sweep)) |
 | `status` | print `evo_status` once |
-| `log` | pull `/mnt/usb0/evo.log` to `output/logs/` |
+| `log [<regex>\|--all]` | pull `/mnt/usb0/evo.log` to `output/logs/`; prints the last 120 lines, the lines matching `<regex>`, or (`--all`) everything |
 | `logs [now] [problems|<text>]` | stream live logs from EVO's HTTP log server (honours `PS5_LOG_PORT`, default 9780) |
 | `watch [s]` | stream `evo_status` and new `evo.log` lines |
 | `clear` | delete `evo.log` and `evo_status` |
