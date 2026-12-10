@@ -51,7 +51,7 @@ and runs only the final pass, in every AI mode including Live action:
 with subtitles on (`reused=` in the `agc upscale us=` line). See
 `agc_upscale_run`.
 
-**AI RESTORE** (same screen, off by default, settings line 48) runs Anime4K
+**AI RESTORE** (same screen, off by default, settings line 49) runs Anime4K
 `Restore_CNN_M` on the source before the AI network, as mpv's Anime4K
 "Mode A" does: it removes blur, ringing and compression noise from anime. It
 is Upscale M's shape at 1x (7 convs + a 1x1 conv split into accumulate
