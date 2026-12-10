@@ -39,6 +39,9 @@ its real effect (#158). A row can be disabled by another setting, and then says 
 | | Subtitle background | Box, Shadow, Outline, None |
 | | Secondary subtitle position | Stacked above, Top of screen |
 | | Secondary subtitle colour | Yellow, Cyan, White |
+| | OpenSubtitles API key | text: enables OpenSubtitles in the picker's SEARCH ONLINE ([../providers/media-servers.md](../providers/media-servers.md#subtitles-from-web-sites-local-files)) |
+| | OpenSubtitles account user / password | text: the account OpenSubtitles downloads log in with |
+| | SubDL API key | text: enables SubDL in SEARCH ONLINE |
 | **Interface & Storage** | Theme | MIDNIGHT, CARBON, EMBER, AURORA, and any `.theme` file ([theming.md](theming.md)) |
 | | Controller lightbar | on, off (DualSense light follows the accent) |
 | | Folders first | on, off |

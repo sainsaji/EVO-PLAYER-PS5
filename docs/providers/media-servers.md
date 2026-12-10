@@ -144,6 +144,44 @@ and loads it as the external track. The subtitle picker lists the rest as
 external track, so the active one is copied aside (`online_sub_active.srt`) and
 reloaded.
 
+### Subtitles from web sites (local files)
+
+For a local file the subtitle picker has a `SEARCH ONLINE...` row
+(`addons/src/evo_websub.c`). With no local path (a provider stream) the row
+opens the keyboard to type a name instead. A worker thread asks, one after
+another:
+
+- **Podnapisi**: needs no key. Its domain stopped resolving in Dec 2026, so it
+  fails at the name lookup.
+- **OpenSubtitles.com**: only with an API key; hash search (moviehash) plus the
+  name. Downloads log the account in (`/api/v1/login`); the token stays in memory.
+- **SubDL**: only with an API key; name search.
+
+The name is the file name with dots and underscores turned into spaces, and
+release tags (resolution, codec, source) cut at the first whole tag word after
+the first word. Season/episode (`SxxEyy`) and the year are passed on. The search
+stops after 45 s. Up to 20 rows, English first, then by how much of the title
+the release name echoes. The final row says `N FOUND`, `NOTHING FOR THIS NAME`,
+`ADD A SUBDL OR OPENSUBTITLES KEY IN SETTINGS` (no key and Podnapisi failed) or
+`SITES DID NOT ANSWER` (every site asked failed).
+
+Picking a row downloads off the UI thread and saves `<movie>.<lang>.srt` next to
+the movie (`.en.2.srt` when taken; EVO's data folder when the movie's folder is
+read-only); the player loads it. `websub_downloads.json` in the data folder maps
+`<site>|<url without query>` to the saved path (the query is dropped because
+SubDL carries the API key there). A row picked again is served from that file.
+
+Sidecars: AUTO SUBTITLES loads `<movie>.srt` or `<movie>.<lang>.srt`, the
+SUBTITLE LANGUAGE one first. The picker lists each sidecar as its own
+`EXTERNAL · .<lang>` row. Holding R2 about 3 s enters delete mode, which lists
+only the files in the download database; X deletes, O cancels. A file EVO did
+not download is never listed. Directory scans use `evo_opendir`/`evo_readdir`:
+plain `opendir()` always fails in the app module.
+
+Keys and the account are set in Settings > Subtitles and stored in plain text in
+`subdl.json` and `opensubtitles.json` in the data folder, like the saved
+network-share passwords.
+
 ## IPTV and Xtream
 
 - **IPTV.** `#EXTINF` carries `tvg-id`, `tvg-logo` and `group-title` as unordered quoted
