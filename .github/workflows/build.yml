@@ -314,7 +314,8 @@ jobs:
 
       - name: Run Test Suite & Generate Coverage
         run: |
-          docker run --rm -v "$PWD:/workspace" -w /workspace \
+          # Mount at the runner's own path so gcov's Source: paths match what Sonar scans.
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" \
             evo-player/ps5-dev:ci bash -lc 'bash ./tests/run_tests.sh'
 
       - name: Archive Test Coverage
@@ -335,7 +336,7 @@ jobs:
           restore-keys: ${{ runner.os }}-sonar
 
       - name: SonarCloud Scan
-        uses: SonarSource/sonarcloud-github-action@v5
+        uses: SonarSource/sonarqube-scan-action@v8
         if: env.SONAR_TOKEN != ''
         continue-on-error: true
         env:

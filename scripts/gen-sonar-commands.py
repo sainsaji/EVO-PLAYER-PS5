@@ -19,6 +19,10 @@ def main():
     
     includes = [
         "-Iprojects/evoplayer",
+        "-Iprojects/evoplayer/include",
+        "-Iprojects/evoplayer/core/include",
+        "-Iprojects/evoplayer/ui_kit/include",
+        "-Iprojects/evoplayer/ui_rml/include",
         "-Iprojects/evoplayer/pp/include",
         "-Iprojects/evoplayer/ui/include",
         "-Iprojects/evoplayer/media/include",
@@ -40,7 +44,8 @@ def main():
         rel_path = os.path.relpath(file_path, repo_root).replace("\\", "/")
         args = [
             "clang",
-            "-std=c11",
+            "-std=gnu11",
+            "-D_GNU_SOURCE",
             "-DNO_OPENSSL=1",
             f"-DEVO_PLAYER_VERSION=\"{evo_version}\""
         ] + includes + ["-c", rel_path]
