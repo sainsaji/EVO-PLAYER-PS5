@@ -9,6 +9,7 @@
  * does the two-step when picked).
  */
 #include "evo_websub.h"
+#include "evo_subtitle_sidecar.h"
 #include "evo_net.h"
 #include "evo_data_path.h"
 #include "evo_provider_log.h"
@@ -1428,7 +1429,6 @@ int evo_websub_sidecars(char paths[][768], char names[][64], int max)
     snprintf(stem, sizeof stem, "%s", slash + 1);
     char *dot = strrchr(stem, '.');
     if (dot && dot != stem) *dot = 0;
-    size_t stem_len = strlen(stem);
 
     char dir[600];
     snprintf(dir, sizeof dir, "%.*s", (int)(slash - current_media_path + 1),
@@ -1440,19 +1440,15 @@ int evo_websub_sidecars(char paths[][768], char names[][64], int max)
     struct dirent *e;
     while ((e = evo_readdir(d)) != NULL && n < max) {
         const char *name = e->d_name;
-        size_t nl = strlen(name);
-        if (strncmp(name, stem, stem_len) != 0) continue;
-        if (nl <= stem_len + 4) continue;
-        const char *rest = name + stem_len;      /* ".srt" or ".en.srt" */
-        size_t rl = strlen(rest);
-        if (strcmp(rest, ".srt") != 0 && !(rl > 4 && strcmp(rest + rl - 4, ".srt") == 0))
-            continue;
+        const char *rest = evo_srt_sidecar_suffix(name, stem);
+        if (!rest) continue;
+        const size_t rl = strlen(rest);
         snprintf(paths[n], 768, "%s%s", dir, name);
         /* display name: the part after the movie stem, minus .srt */
-        char disp[64];
-        snprintf(disp, sizeof disp, "%.*s", (int)(rl - 4), rest);
-        if (!disp[0]) snprintf(disp, sizeof disp, "default");
-        snprintf(names[n], 64, "%s", disp);
+        if (rl == 4)
+            snprintf(names[n], 64, "default");
+        else
+            snprintf(names[n], 64, "%.*s", (int)(rl - 5), rest + 1);
         ++n;
     }
     evo_closedir(d);
