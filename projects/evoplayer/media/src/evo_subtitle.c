@@ -10,7 +10,6 @@
 #include "evo_ntfs.h"
 #include "evo_subtitle.h"
 #include "evo_langpref.h"
-#include "evo_data_path.h"
 #include <stdbool.h>
 #include <ctype.h>
 
@@ -1654,45 +1653,10 @@ void prospero_subtitle_clear(void) {
 }
 
 
-int prospero_subtitle_external_delete(void) {
-    if (!prospero_subtitle_path[0] && prospero_subtitle_count <= 0)
-        return 0;
-
-    char path[512];
-    snprintf(path, sizeof path, "%s", prospero_subtitle_path);
-
+void prospero_subtitle_unload_external(void) {
     prospero_subtitle_clear();
     prospero_subtitle_use_external = 0;
     prospero_subtitle_enabled = 0;
-
-    /* Delete the file only when EVO wrote it itself: a downloaded pick under
-     * the data dir, or a sidecar next to the movie named off the movie's own
-     * name (<movie>.srt / <movie>.<lang>.srt). A sidecar the user loaded
-     * from anywhere else is unloaded but never deleted. */
-    int ours = 0;
-    const char *root = evo_data_path("");
-    size_t root_len = strlen(root);
-    if (root_len > 0 && strncmp(path, root, root_len) == 0) {
-        ours = 1;
-    } else if (current_media_path[0]) {
-        char stem[512];
-        snprintf(stem, sizeof stem, "%s", current_media_path);
-        char *dot = strrchr(stem, '.');
-        if (dot && dot != stem && !strchr(dot, '/')) *dot = 0;   /* drop extension */
-        size_t slen = strlen(stem);
-        if (strncmp(path, stem, slen) == 0) {
-            const char *rest = path + slen;                      /* ".srt" or ".en.srt" */
-            size_t rl = strlen(rest);
-            ours = (strcmp(rest, ".srt") == 0) ||
-                   (rl > 5 && rest[0] == '.' &&
-                    strcmp(rest + rl - 4, ".srt") == 0);
-        }
-    }
-    if (ours) {
-        if (remove(path) == 0)
-            evo_boot_log("websub: deleted downloaded subtitle %s", path);
-    }
-    return 1;
 }
 
 

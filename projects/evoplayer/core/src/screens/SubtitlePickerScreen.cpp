@@ -611,16 +611,10 @@ void SubtitlePickerScreen::rebuildDeleteList() {
     }
     /* a data-dir pick (movie folder was read-only) is not a sidecar */
     const char *loaded = prospero_subtitle_external_path();
-    if (loaded[0]) {
-        const char *root = "/data/evoplayer/";
-        if (strncmp(loaded, root, strlen(root)) == 0 &&
-            std::none_of(m_delList.begin(), m_delList.end(),
-                         [&](const DeleteRow &r) { return r.path == loaded; })) {
-            DeleteRow r;
-            r.path = loaded;
-            r.name = "downloaded";
-            m_delList.push_back(std::move(r));
-        }
+    if (evo_websub_is_our_file(loaded) &&
+        std::none_of(m_delList.begin(), m_delList.end(),
+                     [&](const DeleteRow &r) { return r.path == loaded; })) {
+        m_delList.push_back({loaded, "downloaded"});
     }
 }
 
@@ -632,24 +626,19 @@ void SubtitlePickerScreen::deleteFocusedSubtitle() {
     }
     const std::string path = m_delList[m_selectedIndex].path;
     const bool loaded = path == prospero_subtitle_external_path();
-    if (loaded) {
-        if (!prospero_subtitle_external_delete()) {
-            evo_feedback(EVO_FB_ERROR);
-            toast("SUBTITLES", "NOTHING LOADED TO DELETE");
-            return;
-        }
-    } else if (remove(path.c_str()) != 0) {
+    const int deleted = evo_websub_delete_download(path.c_str());
+    if (deleted != 1) {
         evo_feedback(EVO_FB_ERROR);
-        toast("SUBTITLES", "COULD NOT DELETE THE FILE");
+        toast("SUBTITLES", deleted == 0 ? "NOT AN EVO DOWNLOAD" : "COULD NOT DELETE THE FILE");
         return;
     }
+    if (loaded)
+        prospero_subtitle_unload_external();
     evo_feedback(EVO_FB_CONFIRM);
     toast("SUBTITLES", "SUBTITLES DELETED");
     rebuildDeleteList();
-    if (m_delList.empty()) {
+    if (m_delList.empty())
         m_deleteMode = false;
-        toast("SUBTITLES", "DELETE MODE OFF - NOTHING MORE TO DELETE");
-    }
     if (m_selectedIndex >= static_cast<int>(m_delList.size()))
         m_selectedIndex = static_cast<int>(m_delList.size()) - 1;
     if (m_selectedIndex < 0) m_selectedIndex = 0;

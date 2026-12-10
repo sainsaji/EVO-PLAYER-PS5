@@ -9,6 +9,7 @@
  * does the two-step when picked).
  */
 #include "evo_websub.h"
+#include "evo_websub_store.h"
 #include "evo_net.h"
 #include "evo_data_path.h"
 #include "evo_provider_log.h"
@@ -94,68 +95,6 @@ static void websub_db_key(char *out, size_t cap, const char *site, const char *u
     snprintf(out, cap, "%s|%.*s", site, ulen, url);
 }
 
-static cJSON *websub_db_read(void)
-{
-    FILE *f = fopen(evo_data_path("websub_downloads.json"), "rb");
-    if (!f) return NULL;
-    char buf[16384];
-    size_t n = fread(buf, 1, sizeof buf - 1, f);
-    fclose(f);
-    buf[n] = 0;
-    return cJSON_Parse(buf);
-}
-
-static void websub_db_write(cJSON *root)
-{
-    char *s = cJSON_PrintUnformatted(root);
-    if (!s) return;
-    char tmp[512];
-    snprintf(tmp, sizeof tmp, "%s.tmp", evo_data_path("websub_downloads.json"));
-    FILE *f = fopen(tmp, "wb");
-    if (f) {
-        fputs(s, f);
-        fclose(f);
-        rename(tmp, evo_data_path("websub_downloads.json"));
-    }
-    free(s);
-}
-
-/* key = "<site>|<url>" -> saved path */
-static int websub_db_get(const char *key, char *out, int cap)
-{
-    out[0] = 0;
-    cJSON *root = websub_db_read();
-    if (!root) return 0;
-    const cJSON *dl = cJSON_GetObjectItemCaseSensitive(root, "downloads");
-    const cJSON *e = dl ? cJSON_GetObjectItemCaseSensitive(dl, key) : NULL;
-    int ok = cJSON_IsString(e) && e->valuestring && e->valuestring[0];
-    if (ok) snprintf(out, (size_t)cap, "%s", e->valuestring);
-    cJSON_Delete(root);
-    return ok;
-}
-
-static void websub_db_put(const char *key, const char *path)
-{
-    cJSON *root = websub_db_read();
-    if (!root) root = cJSON_CreateObject();
-    if (!root) return;
-    cJSON *dl = cJSON_GetObjectItemCaseSensitive(root, "downloads");
-    if (!cJSON_IsObject(dl)) {
-        dl = cJSON_CreateObject();
-        cJSON_AddItemToObject(root, "downloads", dl);
-    }
-    cJSON_DeleteItemFromObject(dl, key);
-    cJSON_AddStringToObject(dl, key, path);
-    /* the db is a convenience cache, not an archive: cap at 200 entries */
-    while (cJSON_GetArraySize(dl) > 200) {
-        cJSON *first = cJSON_GetArrayItem(dl, 0);
-        if (!first) break;
-        cJSON_DeleteItemFromObject(dl, first->string ? first->string : "");
-    }
-    websub_db_write(root);
-    cJSON_Delete(root);
-}
-
 static int websub_file_exists(const char *path)
 {
     FILE *f = fopen(path, "rb");
@@ -164,22 +103,12 @@ static int websub_file_exists(const char *path)
     return 1;
 }
 
-int evo_websub_is_our_file(const char *path)
+int evo_websub_delete_download(const char *path)
 {
-    if (!path || !path[0]) return 0;
-    cJSON *root = websub_db_read();
-    if (!root) return 0;
-    const cJSON *dl = cJSON_GetObjectItemCaseSensitive(root, "downloads");
-    int found = 0;
-    const cJSON *e = NULL;
-    cJSON_ArrayForEach(e, dl) {
-        if (cJSON_IsString(e) && e->valuestring && strcmp(e->valuestring, path) == 0) {
-            found = 1;
-            break;
-        }
-    }
-    cJSON_Delete(root);
-    return found;
+    pthread_mutex_lock(&g_mu);
+    int deleted = g_fetch_busy ? -1 : evo_websub_db_delete(path);
+    pthread_mutex_unlock(&g_mu);
+    return deleted;
 }
 
 /* query context captured when a search starts */
@@ -1237,7 +1166,7 @@ static void *fetch_worker(void *arg)
     pthread_mutex_lock(&g_mu);
     g_fetch_cached = 0;
     pthread_mutex_unlock(&g_mu);
-    if (websub_db_get(dbkey, cached, (int)sizeof cached) && websub_file_exists(cached)) {
+    if (evo_websub_db_get(dbkey, cached, (int)sizeof cached) && websub_file_exists(cached)) {
         pthread_mutex_lock(&g_mu);
         snprintf(g_fetch_path, sizeof g_fetch_path, "%s", cached);
         snprintf(g_fetch_label, sizeof g_fetch_label, "%s", label);
@@ -1327,7 +1256,7 @@ static void *fetch_worker(void *arg)
     }
     free(srt);
     if (ok)
-        websub_db_put(dbkey, path);
+        evo_websub_db_put(dbkey, path);
 
     pthread_mutex_lock(&g_mu);
     if (ok) {
@@ -1413,7 +1342,7 @@ int evo_websub_is_downloaded(int i)
     if (!url[0]) return 0;
     char key[700];
     websub_db_key(key, sizeof key, site, url);
-    return websub_db_get(key, cached, (int)sizeof cached) && websub_file_exists(cached);
+    return evo_websub_db_get(key, cached, (int)sizeof cached) && websub_file_exists(cached);
 }
 
 int evo_websub_sidecars(char paths[][768], char names[][64], int max)

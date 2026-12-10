@@ -55,6 +55,7 @@ SRCS=(
     "${ADDONS}/src/addon_emby.c"
     "${ADDONS}/src/evo_net.c"
     "${ADDONS}/src/cJSON.c"
+    "${ADDONS}/src/evo_websub_store.c"
     "${PP}/src/pp_clock.c"
     "${PP}/src/pp_playback.c"
     # #90: the provider seam. Here so that -DNO_OPENSSL=1 stays a build that
