@@ -31,14 +31,17 @@ layout(set = 0, binding = 0, std140) uniform VideoConstants {
     float uBlack;   /* Deep Blacks (#119): floor, toe knee, toe slope. All 0 = off. */
     float uKnee;
     float uSlope;
+    vec2 uChroma;   /* chroma siting: UV shift for the chroma planes (std140 offset 32) */
 } video;
 
 layout(location = 0) out vec2 vUV;
 layout(location = 1) flat out vec3 vDeep;
+layout(location = 2) out vec2 vCUV;
 
 void main() {
     vec2 p = vec2(float(gl_VertexIndex & 1), float((gl_VertexIndex >> 1) & 1));
     vUV = vec2(p.x, 1.0 - p.y) * video.uCrop;
+    vCUV = vUV + video.uChroma;
     vDeep = vec3(video.uBlack, video.uKnee, video.uSlope);
     gl_Position = vec4((p * 2.0 - 1.0) * video.uScale, 0.0, 1.0);
 }
@@ -646,6 +649,31 @@ def resource_mapping(sampler_count: int, dovi: bool = False) -> str:
     return "\n".join(lines)
 
 
+# Chroma siting. A 4:2:0 chroma sample does not sit where a texture lookup at
+# the luma coordinate assumes (the centre of its 2x2 luma block): MPEG-2, H.264,
+# HEVC, VP9 and AV1 put it on the left luma column ("left"), and UHD BT.2020
+# masters often on the top-left luma pixel ("top-left"). Reading the chroma
+# planes at vUV shifted the colour half a luma pixel against the picture. The
+# vertex stage now hands the fragment stage a separate chroma coordinate, vCUV,
+# which is vUV plus the shift the runtime computes from the stream's
+# chroma_location (evo_chroma_siting.h). A zero shift is the old lookup exactly.
+CHROMA_DECL = "layout(location = 2) in vec2 vCUV;\n"
+
+
+def with_chroma_siting(fs: str) -> str:
+    """Read every chroma plane at vCUV instead of vUV."""
+    decl = "layout(location = 0) in vec2 vUV;\n"
+    assert fs.count(decl) == 1, "unexpected fragment inputs"
+    fs = fs.replace(decl, decl + CHROMA_DECL)
+    n = 0
+    for plane in ("uUV", "uU", "uV"):
+        old = f"texture({plane}, vUV)"
+        n += fs.count(old)
+        fs = fs.replace(old, f"texture({plane}, vCUV)")
+    assert n > 0, "no chroma lookup to move"
+    return fs
+
+
 def with_deep_black(fs: str) -> str:
     """Rename the stage's main() to shade() and wrap it with the toe curve."""
     decl = "layout(location = 0) out vec4 out_color;\n"
@@ -661,7 +689,7 @@ void main() {
 
 
 def build(name: str, fs: str, samplers: int, comment: str, dovi: bool = False) -> None:
-    fs = resolve_yuv(fs)
+    fs = with_chroma_siting(resolve_yuv(fs))
     if "pq_out" not in name and "pq_dyn" not in name:
         fs = with_deep_black(fs)
     text = f"""; {name} - {comment}
