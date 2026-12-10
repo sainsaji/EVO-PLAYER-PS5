@@ -293,11 +293,12 @@ static void fill_settings_pv_fixture(evo_rmlui_settings_params_t &p, const std::
             {EVO_RMLUI_ROW_TOGGLE, "MATCH VIDEO FRAME RATE", "24P / 50 HZ OUTPUT DURING PLAYBACK - FALLS BACK TO 120 HZ OR 60 HZ", "../icons/icon_gauge.png", "", 0, 0, "", {}, 0, -1, false}
         });
     }
-    else if (kind == "upscaling")
+    else if (kind == "upscaling" || kind == "upscaling_auto")
     {
+        const int selected = kind == "upscaling_auto" ? 3 : 2;
         build_preview_section(p, 0, "Video & Display", "DECODER, UPSCALING, 120 HZ & HDR", {
             {EVO_RMLUI_ROW_VALUE, "VIDEO DECODER", "WHICH BACKEND DECODES VIDEO", "../icons/icon_cpu.png", "AUTO", 0, 0, "", {"AUTO", "HARDWARE", "SOFTWARE"}, 0, -1, false},
-            {EVO_RMLUI_ROW_VALUE, "UPSCALING", "SHARPEN VIDEO SMALLER THAN THE SCREEN", "../icons/icon_sparkles.png", "", 0, EVO_RMLUI_PREVIEW_UPSCALING, "Soft video below your screen's resolution looks crisper. Higher modes cost more GPU.", {"OFF", "SHARP", "AI"}, 2, 2, false},
+            {EVO_RMLUI_ROW_VALUE, "UPSCALING", "SHARPEN VIDEO SMALLER THAN THE SCREEN", "../icons/icon_sparkles.png", "", 0, EVO_RMLUI_PREVIEW_UPSCALING, "Auto picks AI for recognized anime and Sharp for other videos.", {"OFF", "SHARP", "AI", "AUTO"}, selected, selected, false},
             {EVO_RMLUI_ROW_VALUE, "AI NETWORK", "BIGGER IS SHARPER BUT HEAVIER - MAXIMUM IS FOR PS5 PRO", "../icons/icon_brain.png", "LARGE", 0, 0, "", {"AUTO", "STANDARD", "LARGE", "MAXIMUM (PRO)"}, 2, -1, false}
         });
     }
