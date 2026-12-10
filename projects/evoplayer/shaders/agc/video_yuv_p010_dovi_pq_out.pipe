@@ -146,9 +146,25 @@ vec3 hdr_peak_map(vec3 nits, float src, float dst) {
 /* -> HDR10 output: BT.2020 PQ. With the HDR peak setting on, the shot is fitted
  * to the panel from its own L1 metadata (lohi[0].w source, lohi[1].w target);
  * otherwise the TV tone-maps. */
-void main() {
+void undithered() {
     vec3 n = hdr_peak_map(dovi_nits(), dv.lohi[0].w, dv.lohi[1].w);
     out_color = vec4(pq_oetf(n.r), pq_oetf(n.g), pq_oetf(n.b), 1.0);
+}
+
+vec3 evo_dither(vec3 c, float levels) {
+    uvec2 q = uvec2(gl_FragCoord.xy);
+    uint h = (q.x * 0x8da6b343u) ^ (q.y * 0xd8163841u);
+    h ^= h >> 15; h *= 0x2c1b3c6du;
+    h ^= h >> 12; h *= 0x297a2d39u;
+    h ^= h >> 15;
+    float n = (float(h & 0xffffu) + float(h >> 16)) * (1.0 / 65536.0) - 1.0;
+    vec3 keep = step(vec3(1e-6), c) * step(c, vec3(1.0 - 1e-6));
+    return c + keep * (n / levels);
+}
+
+void main() {
+    undithered();
+    out_color = vec4(evo_dither(out_color.rgb, 1023.0), out_color.a);
 }
 
 [FsInfo]
