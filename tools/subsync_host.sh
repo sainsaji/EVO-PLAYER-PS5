@@ -58,6 +58,7 @@ fi
 echo "--- building subsync_host"
 gcc -O2 -Wall -o "${OUT}/subsync_host" \
     tools/subsync_host.c projects/evoplayer/media/src/evo_subsync.c \
+    projects/evoplayer/src/evo_error.c \
     -Iprojects/evoplayer/media/include -Iprojects/evoplayer/include \
     -I"${FF_OUT}/include" \
     "${FF_OUT}/lib/libavformat.a" "${FF_OUT}/lib/libavcodec.a" \

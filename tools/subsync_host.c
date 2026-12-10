@@ -20,6 +20,9 @@
  *       Real clip, embedded text track n. Prints the offset it would apply.
  */
 #include <math.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -263,6 +266,41 @@ static int run_case(const char *name, const char *media, int sub_stream,
     return pass;
 }
 
+static int run_cache_case(const char *media, const cues_t *c)
+{
+    evo_subsync_result_t r;
+    int pass = evo_subsync_start(media, -1, -1, c->s, c->e, c->n);
+    for (int i = 0; i < 1000 && evo_subsync_running(); i++) usleep(10000);
+    pass = pass && !evo_subsync_running() && evo_subsync_take_result(&r) &&
+           r.status == EVO_SUBSYNC_OK && r.elapsed_s > 0.0;
+    pass = pass && evo_subsync_start(media, -1, -1, c->s, c->e, c->n) &&
+           !evo_subsync_running() && evo_subsync_take_result(&r) &&
+           r.status == EVO_SUBSYNC_OK && r.elapsed_s == 0.0;
+
+    cues_t shifted = cues_transform(c, 1.0, 3.7);
+    pass = pass && evo_subsync_start(media, -1, -1, shifted.s, shifted.e, shifted.n);
+    for (int i = 0; i < 1000 && evo_subsync_running(); i++) usleep(10000);
+    pass = pass && !evo_subsync_running() && evo_subsync_take_result(&r) &&
+           r.status == EVO_SUBSYNC_OK && r.elapsed_s > 0.0 && fabs(r.delay_s + 3.7) <= 0.100;
+    /* A metadata change of the file also invalidates the cached result. */
+    struct stat before;
+    if (pass && stat(media, &before) == 0) {
+        struct timespec times[2] = { before.st_atim, before.st_mtim };
+        times[1].tv_sec++;
+        pass = utimensat(AT_FDCWD, media, times, 0) == 0 &&
+               evo_subsync_start(media, -1, -1, shifted.s, shifted.e, shifted.n);
+        for (int i = 0; i < 1000 && evo_subsync_running(); i++) usleep(10000);
+        pass = pass && !evo_subsync_running() && evo_subsync_take_result(&r) &&
+               r.status == EVO_SUBSYNC_OK && r.elapsed_s > 0.0 && fabs(r.delay_s + 3.7) <= 0.100;
+    } else {
+        pass = 0;
+    }
+    evo_subsync_cancel();
+    cues_free(&shifted);
+    printf("Session cache and invalidation -> %s\n", pass ? "PASS" : "FAIL");
+    return pass;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 3 && !strcmp(argv[1], "synth")) {
@@ -297,6 +335,8 @@ int main(int argc, char **argv)
         }
         cues_t other = cues_random(4242, film);
         pass += run_case("other film's SRT", wav, -1, &other, 0, 0, 0);
+        total++;
+        pass += run_cache_case(wav, &truth);
         total++;
 
         /* Embedded track: offset only. Cues muxed at t + b are fixed by
