@@ -515,6 +515,18 @@ int main(int argc, char **argv)
         {"home_shelf", 0, [&] { clear_focus(); launch.recent_cursor = 4; launch.recent[4].is_focused = 1; }},
         {"home_library", 0, [&] { clear_focus(); launch.library[1].is_focused = 1; }},
         {"home_rail", 0, [&] { clear_focus(); nav.rail_focused = 1; nav.cursor_index = 1; }},
+        {"home_without_hero", 0, [&] {
+             clear_focus(); launch.hero_hidden = 1;
+             launch.recent_cursor = 0; launch.recent[0].is_focused = 1;
+         }},
+        {"home_library_only", 0, [&] {
+             clear_focus(); launch.hero_hidden = launch.recent_hidden = 1;
+             launch.recent_visible = launch.recent_total = 0;
+             launch.library[3].title = "STREMIO";
+             launch.library[3].detail = "Your addons";
+             launch.library[3].icon_path = "../icons/brand_stremio.png";
+             launch.library[3].is_focused = 1;
+         }},
         {"list", 1, [&] { clear_focus(); lp.rows[2].is_focused = 1; lp.cursor_index = 2; }},
         {"list_scripts", 1, [&] {
              clear_focus();

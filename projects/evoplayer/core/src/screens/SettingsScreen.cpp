@@ -1,4 +1,5 @@
 #include "evo/screens/SettingsScreen.hpp"
+#include "evo/HomePrefs.hpp"
 #include "evo/Application.hpp"
 #include "evo/services/CastService.hpp"
 #include "evo_rmlui_bridge.h"
@@ -75,6 +76,11 @@ enum class SettingKey : int {
     SecondaryBackground,
     /* INTERFACE & STORAGE */
     Theme,
+    StartScreen,
+    HomeHero,
+    HomeRecent,
+    HomeShortcut1,
+    HomeShortcut2,
     Lightbar,
     FoldersFirst,
     KeyboardInput,
@@ -125,6 +131,11 @@ struct SettingDef {
 
 struct PreviewSpec { SettingKey key; int kind; const char* benefit; };
 const PreviewSpec kPreviews[] = {
+    {SettingKey::StartScreen, EVO_RMLUI_PREVIEW_INFO, "Pick Home or a configured provider to open when EVO starts."},
+    {SettingKey::HomeHero, EVO_RMLUI_PREVIEW_INFO, "Show the most recent video at the top of Home."},
+    {SettingKey::HomeRecent, EVO_RMLUI_PREVIEW_INFO, "Show the Jump Back In row on Home."},
+    {SettingKey::HomeShortcut1, EVO_RMLUI_PREVIEW_INFO, "Choose the first optional tile in the Home library."},
+    {SettingKey::HomeShortcut2, EVO_RMLUI_PREVIEW_INFO, "Choose the second optional tile in the Home library."},
     {SettingKey::DefaultAspect, EVO_RMLUI_PREVIEW_ASPECT,
      "Sets how video fills the screen: fit keeps its shape, fill crops the edges, stretch fills the screen and distorts."},
     {SettingKey::ResumePlayback, EVO_RMLUI_PREVIEW_RESUME, "Picks a film up where you stopped instead of from the start."},
@@ -242,7 +253,8 @@ const SettingKey kSubtitleKeys[] = {
     SettingKey::SecondaryBackground,
 };
 const SettingKey kInterfaceKeys[] = {
-    SettingKey::Theme, SettingKey::Lightbar, SettingKey::FoldersFirst,
+    SettingKey::Theme, SettingKey::StartScreen, SettingKey::HomeHero, SettingKey::HomeRecent,
+    SettingKey::HomeShortcut1, SettingKey::HomeShortcut2, SettingKey::Lightbar, SettingKey::FoldersFirst,
     SettingKey::KeyboardInput, SettingKey::PhonePort, SettingKey::PhoneCast, SettingKey::CastNativePlayer, SettingKey::YouTubeLink, SettingKey::AskStream, SettingKey::AddonAutoPick,
 };
 const SettingKey kSystemKeys[] = {
@@ -342,6 +354,31 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
         d = toggleDef(key, "RESUME PLAYBACK", "REMEMBER PLAYBACK POSITION",
                       "../icons/icon_rotate_ccw.png", settings->isResumePlaybackEnabled());
         break;
+
+    case SettingKey::StartScreen:
+        d = valueDef(key, "START SCREEN", "WHERE EVO OPENS", "../icons/icon_home.png",
+                     kStartScreenCount, settings->getStartScreen());
+        for (int i = 0; i < kStartScreenCount; ++i) d.opt_label[i] = kStartScreens[i].label;
+        break;
+
+    case SettingKey::HomeHero:
+        d = toggleDef(key, "CONTINUE WATCHING ON HOME", "SHOW THE FEATURED RECENT VIDEO",
+                      "../icons/icon_resume.png", settings->isHomeHeroEnabled());
+        break;
+
+    case SettingKey::HomeRecent:
+        d = toggleDef(key, "JUMP BACK IN ON HOME", "SHOW THE RECENT VIDEO ROW",
+                      "../icons/icon_recent_files.png", settings->isHomeRecentEnabled());
+        break;
+
+    case SettingKey::HomeShortcut1:
+    case SettingKey::HomeShortcut2: {
+        const int slot = key == SettingKey::HomeShortcut1 ? 0 : 1;
+        d = valueDef(key, slot == 0 ? "HOME SHORTCUT 1" : "HOME SHORTCUT 2", "OPTIONAL LIBRARY TILE",
+                     "../icons/icon_home.png", kHomeShortcutCount, settings->getHomeShortcut(slot));
+        for (int i = 0; i < kHomeShortcutCount; ++i) d.opt_label[i] = homeShortcutLabel(i);
+        break;
+    }
 
     case SettingKey::AutoPlayNext:
         d = toggleDef(key, "AUTO PLAY NEXT", "PLAY THE NEXT FILE IN THE FOLDER WHEN ONE ENDS",
@@ -962,6 +999,8 @@ void toggleSetting(SettingKey key) {
     switch (key) {
     case SettingKey::ResumePlayback:   st->setResumePlaybackEnabled(!st->isResumePlaybackEnabled()); break;
     case SettingKey::AutoPlayNext:     st->setAutoPlayNextEnabled(!st->isAutoPlayNextEnabled()); break;
+    case SettingKey::HomeHero:         st->setHomeHeroEnabled(!st->isHomeHeroEnabled()); break;
+    case SettingKey::HomeRecent:       st->setHomeRecentEnabled(!st->isHomeRecentEnabled()); break;
     case SettingKey::AudioPassthrough: st->setAudioPassthroughEnabled(!st->isAudioPassthroughEnabled()); break;
     case SettingKey::StereoUpmix:      st->setStereoUpmixEnabled(!st->isStereoUpmixEnabled()); break;
     case SettingKey::PhoneSpeaker:     st->setPhoneSpeakerEnabled(!st->isPhoneSpeakerEnabled()); break;
@@ -1007,6 +1046,9 @@ void applyOption(SettingKey key, int opt) {
     switch (key) {
     case SettingKey::DefaultAspect:  st->setDefaultViewMode(static_cast<ViewMode>(opt)); break;
     case SettingKey::SkipSegments:   st->setSkipSegments(static_cast<SkipSegments>(opt)); break;
+    case SettingKey::StartScreen:    st->setStartScreen(opt); break;
+    case SettingKey::HomeShortcut1:  st->setHomeShortcut(0, opt); break;
+    case SettingKey::HomeShortcut2:  st->setHomeShortcut(1, opt); break;
     case SettingKey::VideoDecoder:   st->setVideoDecoderPreference(static_cast<DecoderPreference>(opt)); break;
     case SettingKey::Upscaling:      st->setUpscaler(static_cast<Upscaler>(opt)); break;
     case SettingKey::AiNetwork:      st->setAiNetwork(static_cast<AiNetwork>(opt)); break;

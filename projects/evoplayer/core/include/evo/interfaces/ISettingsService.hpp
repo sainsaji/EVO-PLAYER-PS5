@@ -25,6 +25,14 @@ public:
      * server's next episode. */
     virtual bool isAutoPlayNextEnabled() const = 0;
     virtual void setAutoPlayNextEnabled(bool enabled) = 0;
+    virtual int getStartScreen() const = 0;
+    virtual void setStartScreen(int index) = 0;
+    virtual bool isHomeHeroEnabled() const = 0;
+    virtual void setHomeHeroEnabled(bool enabled) = 0;
+    virtual bool isHomeRecentEnabled() const = 0;
+    virtual void setHomeRecentEnabled(bool enabled) = 0;
+    virtual int getHomeShortcut(int slot) const = 0;
+    virtual void setHomeShortcut(int slot, int index) = 0;
 
     virtual ViewMode getDefaultViewMode() const = 0;
     virtual void setDefaultViewMode(ViewMode mode) = 0;

@@ -2,6 +2,7 @@
 #define EVO_SETTINGS_SERVICE_HPP
 
 #include "evo/interfaces/ISettingsService.hpp"
+#include "evo/HomePrefs.hpp"
 #include <string>
 
 namespace evo {
@@ -18,6 +19,14 @@ public:
     void setResumePlaybackEnabled(bool enabled) override { m_resumePlaybackEnabled = enabled; }
     bool isAutoPlayNextEnabled() const override { return m_autoPlayNext; }
     void setAutoPlayNextEnabled(bool enabled) override { m_autoPlayNext = enabled; }
+    int getStartScreen() const override { return m_startScreen; }
+    void setStartScreen(int index) override;
+    bool isHomeHeroEnabled() const override { return m_homeHero; }
+    void setHomeHeroEnabled(bool enabled) override { m_homeHero = enabled; }
+    bool isHomeRecentEnabled() const override { return m_homeRecent; }
+    void setHomeRecentEnabled(bool enabled) override { m_homeRecent = enabled; }
+    int getHomeShortcut(int slot) const override;
+    void setHomeShortcut(int slot, int index) override;
 
     ViewMode getDefaultViewMode() const override { return m_defaultViewMode; }
     void setDefaultViewMode(ViewMode mode) override { m_defaultViewMode = mode; }
@@ -151,6 +160,10 @@ public:
 private:
     bool m_resumePlaybackEnabled = true;
     bool m_autoPlayNext = true;   /* #267 */
+    int m_startScreen = 0;
+    bool m_homeHero = true;
+    bool m_homeRecent = true;
+    int m_homeShortcut[2] = {kShortcutProviders, kShortcutAbout};
     ViewMode m_defaultViewMode = ViewMode::Fit;
     bool m_autoSubtitlesEnabled = true;
     bool m_sortFoldersFirst = true;

@@ -285,6 +285,7 @@ struct EvoLaunchState {
     int hero_art_w = 0;
     int hero_art_h = 0;
     bool hero_focused = false;
+    bool hero_hidden = false;
 
     int recent_total = 0;
     int recent_cursor = -1;
@@ -297,7 +298,7 @@ struct EvoLaunchState {
                hero_title == o.hero_title && hero_detail == o.hero_detail &&
                hero_action == o.hero_action && hero_progress == o.hero_progress &&
                hero_art == o.hero_art && hero_art_w == o.hero_art_w &&
-               hero_art_h == o.hero_art_h && hero_focused == o.hero_focused &&
+               hero_art_h == o.hero_art_h && hero_focused == o.hero_focused && hero_hidden == o.hero_hidden &&
                recent_total == o.recent_total && recent_cursor == o.recent_cursor &&
                recent == o.recent && library == o.library;
     }
