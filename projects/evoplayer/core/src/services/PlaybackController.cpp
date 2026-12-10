@@ -1344,6 +1344,9 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
         vp.codec_id = vStream->codecpar->codec_id;
         vp.width = vStream->codecpar->width;
         vp.height = vStream->codecpar->height;
+        const AVRational streamSar = vStream->sample_aspect_ratio;
+        if (streamSar.num > 0 && streamSar.den > 0)
+            vp.stream_sample_aspect = static_cast<float>(av_q2d(streamSar));
         vp.avctx_params = vStream->codecpar;
         /*
          * Software decode above 1080p - allowed by default since #95.

@@ -2084,7 +2084,7 @@ int Application::run() {
                 evo_agc_blit_yuv(f.y, f.y_pitch, f.uv, f.uv_pitch,
                                  f.u, f.u_pitch, f.v, f.v_pitch,
                                  static_cast<int>(f.coded_w), static_cast<int>(f.coded_h),
-                                 static_cast<int>(f.disp_w), static_cast<int>(f.disp_h),
+                                 static_cast<int>(f.disp_w), static_cast<int>(f.disp_h), f.sample_aspect,
                                  view_mode, f.ten_bit, f.color_trc,
                                  is_direct, current_pts, f.dovi);
                 g_pace.blit(PaceTrace::ms(blit_t0, PaceTrace::clk::now()));
