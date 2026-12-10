@@ -101,6 +101,7 @@ SRCS=(
     "${EVO}/src/evo_web_url.c"
     "${REPO_ROOT}/tests/test_dovi_fel.cpp"
     "${MEDIA}/src/evo_dovi_fel.c"
+    "${REPO_ROOT}/tests/test_av_speed.cpp"
     "${REPO_ROOT}/tests/test_cast_dial.cpp"
     "${EVO}/src/evo_cast_receiver.c"
     # The cast receiver plays links through the full-length resolver, which

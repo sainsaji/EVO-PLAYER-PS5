@@ -21,6 +21,20 @@ Code:
 - `evo_agc_runtime_set_output_rate()` in `media/src/evo_agc_runtime.c`
 - `match_video_rate()` and the refresh block in `core/src/Application.cpp`
 
+### Rate match by speed
+
+With `MATCH VIDEO FRAME RATE` on, a film whose rate is a standard one within
+0.15 % of a whole fraction of the output refresh plays that much slower or
+faster, so every frame lasts the same number of refreshes
+(`evo_av_speed.h`). The case that matters is 24.000 fps on the 119.88 Hz
+fallback: without it one frame in a thousand is held a refresh longer, a
+hitch about every 42 s; with it the film plays 0.1 % slower (1.7 cents of
+pitch). 30 and 60 fps web video on 59.94 / 119.88 Hz gets the same. The PCM
+audio is resampled by the same ratio (`swr_set_compensation`) and the A/V
+clock counts content time, so sync holds. Passthrough audio cannot be
+resampled and keeps speed 1. Logged as `audio: rate match speed`. Not yet
+checked on a console.
+
 ## Mode values
 
 `sceVideoOutConfigureOutput(handle, mode, NULL, NULL, 0)`, the same call as the

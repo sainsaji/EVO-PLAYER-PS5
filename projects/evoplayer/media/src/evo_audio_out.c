@@ -87,6 +87,34 @@ volatile int audio_queue_count = 0;
 volatile long long audio_samples_played = 0;
 volatile long long audio_samples_decoded = 0;
 volatile double audio_clock_seconds = 0.0;
+
+/*
+ * Rate match by speed (evo_av_speed.h). The decode thread re-arms the
+ * resampler's compensation before each convert with what the last convert
+ * produced; the output thread turns played samples into content time at the
+ * speed the output carries. The clock is re-anchored whenever the speed
+ * changes, so a change never makes it jump, and a seek (samples back to 0)
+ * resets the anchor. At speed 1.0 it is samples / 48000 exactly, as before.
+ */
+static int s_speed_converted;
+static long long s_speed_base_n;
+static double s_speed_base_clock;
+static double s_speed_cur = 1.0;
+
+static double audio_clock_for_samples(long long n)
+{
+    const double sp = prospero_audio_resampler_get_speed();
+    if (n < s_speed_base_n) {
+        s_speed_base_n = 0;
+        s_speed_base_clock = 0.0;
+    }
+    if (sp != s_speed_cur) {
+        s_speed_base_clock += (double)(n - s_speed_base_n) * s_speed_cur / 48000.0;
+        s_speed_base_n = n;
+        s_speed_cur = sp;
+    }
+    return s_speed_base_clock + (double)(n - s_speed_base_n) * s_speed_cur / 48000.0;
+}
 volatile double audio_pts_seconds = 0.0;
 double first_audio_pts_seconds = -1.0;
 /* Set by the resume path (PlaybackController::open): that seek lands on the
@@ -320,7 +348,7 @@ void *audio_output_thread(void *arg) {
                 }
                 sceAudioOutOutput(audio_handle, cur_buf);
                 audio_samples_played += AUDIO_BLOCK_SAMPLES;
-                audio_clock_seconds = (double)audio_samples_played / 48000.0;
+                audio_clock_seconds = audio_clock_for_samples(audio_samples_played);
                 audio_queue_read = (audio_queue_read + 1) % AUDIO_QUEUE_BLOCKS;
                 audio_queue_count--;
             } else {
@@ -408,6 +436,10 @@ static void mix_audio_frame_to_queue(
         output_buffer
     };
 
+    /* Rate match by speed: (re)arm the compensation on this thread. */
+    prospero_audio_resampler_apply_speed(s_speed_converted);
+    s_speed_converted = 0;
+
     int converted =
         swr_convert(
             prospero_audio_resampler_ctx(),
@@ -419,6 +451,7 @@ static void mix_audio_frame_to_queue(
         );
 
     if (converted > 0) {
+        s_speed_converted = converted;
         const int16_t *samples = (const int16_t *)output_buffer;
         const int ch = evo_audio_channels;
         int index = 0;
