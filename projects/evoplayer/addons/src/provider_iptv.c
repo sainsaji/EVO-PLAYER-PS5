@@ -714,7 +714,7 @@ static int looks_like_stream(const char *s)
 {
     if (s[0] == '/') return 1;
     const char *c = strstr(s, "://");
-    if (!c || c == s) return 0;
+    if (!c || c == s || !isalpha((unsigned char)s[0]) || !c[3]) return 0;
     for (const char *q = s; q < c; ++q)
         if (!isalnum((unsigned char)*q) && *q != '+' && *q != '-' && *q != '.') return 0;
     return 1;
@@ -727,6 +727,7 @@ static int parse_m3u(const char *body, size_t len)
 
     const char *p   = body;
     const char *end = body + len;
+    if (len >= 3 && memcmp(body, "\xef\xbb\xbf", 3) == 0) p += 3;
 
     char *pend_name = NULL, *pend_group = NULL, *pend_logo = NULL, *pend_tvg = NULL, *pend_lang = NULL;
     char *extgrp = NULL;    /* #EXTGRP applies until the next one */
@@ -738,20 +739,29 @@ static int parse_m3u(const char *body, size_t len)
 #define SKIP_ENTRY(why) do { G.skipped++; if (!first_bad) { first_bad = lineno; first_why = (why); } } while (0)
 
     while (p < end) {
-        const char *nl = memchr(p, '\n', (size_t)(end - p));
-        const char *le = nl ? nl : end;
-        size_t n = (size_t)(le - p);
-        while (n && (p[n - 1] == '\r')) n--;
+        const char *line_start = p;
+        while (p < end && *p != '\r' && *p != '\n') p++;
+        const char *line_end = p;
+        if (p < end && *p == '\r') p++;
+        if (p < end && *p == '\n') p++;
         lineno++;
 
-        if (n == 0) { p = nl ? nl + 1 : end; continue; }
+        if (line_end == line_start) continue;
+        if (memchr(line_start, '\0', (size_t)(line_end - line_start))) {
+            SKIP_ENTRY("a line containing a NUL byte");
+            continue;
+        }
 
         /* A stack line buffer would cap the channel name; these rows are long
          * and the cost of one alloc per line here is invisible next to the
          * network fetch that produced the body. */
-        char *line = dup_range(p, p + n);
+        char *line = dup_range(line_start, line_end);
         if (!line) goto oom;
         trim(line);
+        if (!line[0]) {
+            free(line);
+            continue;
+        }
 
         if (strncmp(line, "#EXTINF", 7) == 0) {
             if (armed) SKIP_ENTRY("#EXTINF with no address before the next one");
@@ -848,7 +858,6 @@ static int parse_m3u(const char *body, size_t len)
         }
 
         free(line);
-        p = nl ? nl + 1 : end;
     }
 
     if (armed) SKIP_ENTRY("#EXTINF with no address at the end");

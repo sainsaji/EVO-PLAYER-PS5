@@ -928,8 +928,9 @@ static void test_iptv_broken_playlist(void)
     const char *path = "/tmp/test_iptv_broken.m3u";
     FILE *f = fopen(path, "wb");
     TEST_ASSERT(f != NULL, "cannot write the playlist");
-    fputs("#EXTM3U\n"
-          "#EXTINF:-1 tvg-id=\"a\" group-title=\"News\",Good One\n"
+    fputs("\xef\xbb\xbf" "#EXTM3U\r"
+          "#EXTINF:-1 tvg-id=\"a\" group-title=\"News\",Good One\r"
+          "  \t\r"
           "http://h/1.ts\n"
           "#EXTINF:-1 tvg-id=\"b\" group-title=\"News broken,Good Two\n"   /* unterminated quote */
           "some stray text\n"                                               /* skipped, entry waits */
@@ -942,8 +943,12 @@ static void test_iptv_broken_playlist(void)
           "#EXTINF:-1 group-title=\"X\",Good Four\n"
           "rtmp://h/4\n"
           "/mnt/usb0/local.ts\n"                                            /* bare path: a channel */
-          "#EXTINF:-1,Dangling at end",                                     /* skipped at EOF, no newline */
+          "http://\r"                                                       /* skipped: empty address */
+          "42://invalid\r",                                                /* skipped: invalid scheme */
           f);
+    static const char broken_line[] = "http://h/truncated\0garbage\r";
+    fwrite(broken_line, 1, sizeof broken_line - 1, f);
+    fputs("#EXTINF:-1,Dangling at end", f);                                 /* skipped at EOF */
     fclose(f);
 
     TEST_ASSERT(p->init() == 0, "init failed");
@@ -952,7 +957,7 @@ static void test_iptv_broken_playlist(void)
     memset(&c, 0, sizeof c);
     TEST_ASSERT(p->list_catalog(NULL, 0, on_test_big_items, &c) == 0 && c.ok, "playlist did not load");
     TEST_ASSERT(provider_iptv_channel_count() == 5, "expected 5 channels");
-    TEST_ASSERT(provider_iptv_skipped_count() == 4, "expected 4 skipped entries");
+    TEST_ASSERT(provider_iptv_skipped_count() == 7, "expected 7 skipped entries");
 
     const char *want[] = {"Good One", "Good Two", "Good Three", "Good Four", "local.ts"};
     for (size_t i = 0; i < sizeof want / sizeof want[0]; ++i) {
