@@ -1981,7 +1981,10 @@ int Application::run() {
              *
              * A steady present only flips: it draws nothing. Once a frame has
              * been drawn into both scanout buffers (new_frame, then
-             * buffer_stale), either buffer already shows it. Redrawing it
+             * buffer_stale), either buffer already shows it. A buffer that
+             * last carried a subtitle, the OSD or a toast counts as stale
+             * (frame_begin would clear it to black), so it is redrawn rather
+             * than flipped empty. Redrawing it
              * would re-run the whole upscaler chain on every refresh - AI
              * Maximum ran 120 times a second for a 24 fps file. */
             const bool steady_present = have;
