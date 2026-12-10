@@ -3,7 +3,7 @@
   {"q": "a FFmpeg log line crashes the app module because stderr is null", "expect": ["ffmpeg-av-log-stderr-crash"]},
   {"q": "how are credentials masked before a line is written to the log", "expect": ["evo_boot_log.c"]},
   {"q": "build a fresh decoder on seek instead of resetting it", "expect": ["evo_vdec_native.c", "issue#122"]},
-  {"q": "RmlUi data-event uses the first data-for alias", "expect": ["rmlui-data-binding-facts"]},
+  {"q": "RmlUi data-event uses the first data-for alias", "expect": ["ui_rml/CLAUDE.md", "architecture.md"]},
   {"q": "direct memory versus flexible memory budget, 448 MB", "expect": ["memory-budget"]},
   {"q": "how do I deploy the ffpfsc to the console", "expect": ["deploy-app.sh", "tooling.md", "CLAUDE.md"]},
   {"q": "how does the FSR1 EASU RCAS upscale chain run per frame", "expect": ["upscaler.md", "evo_agc_runtime.c", "gen_upscale_pipes.py", "upscale_ref.py"]},
@@ -19,7 +19,7 @@
   {"q": "packet queue ring thirty seconds of read ahead", "expect": ["evo_packet_queue.c", "issue#122"]},
   {"q": "subtitles show question marks for non-English characters", "expect": ["subtitles-english-only"]},
   {"q": "six connection parallel reader for big http files", "expect": ["evo_parallel_io.c", "issue#122"]},
-  {"q": "second Rml context for toasts alongside the main one", "expect": ["rmlui-toast-overlay-75"]},
+  {"q": "second Rml context for toasts alongside the main one", "expect": ["ui_rml/CLAUDE.md"]},
   {"q": "4K NV12 frames draw black unless converted to planar YUV420P", "expect": ["native-decode-app-slot-plan", "issue#31", "evo-pro/status.md", "native-decode-plan.md"]},
   {"q": "which issue covers controller vibration haptics", "expect": ["issue#48", "haptics-worth-retesting-ffpfsc"]}
 ]
