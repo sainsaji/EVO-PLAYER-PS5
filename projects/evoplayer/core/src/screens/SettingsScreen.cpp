@@ -135,7 +135,7 @@ const PreviewSpec kPreviews[] = {
     {SettingKey::VideoDecoder, EVO_RMLUI_PREVIEW_DECODER,
      "Hardware decoding is smoother and cooler. Software is for odd formats."},
     {SettingKey::Upscaling, EVO_RMLUI_PREVIEW_UPSCALING,
-     "Soft video below your screen's resolution looks crisper. Higher modes cost more GPU."},
+     "Auto picks AI for recognized anime and Sharp for other videos."},
     {SettingKey::DeepBlacks, EVO_RMLUI_PREVIEW_DEEP_BLACKS,
      "Dark scenes look deeper instead of washed out. Best on OLED and HDR screens."},
     {SettingKey::AiNetwork, EVO_RMLUI_PREVIEW_AI_NETWORK,
@@ -366,8 +366,8 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
 
     case SettingKey::Upscaling:
         d = valueDef(key, "UPSCALING", "SHARPEN VIDEO SMALLER THAN THE SCREEN",
-                     "../icons/icon_sparkles.png", 3, static_cast<int>(settings->getUpscaler()));
-        for (int i = 0; i < 3; ++i)
+                     "../icons/icon_sparkles.png", 4, static_cast<int>(settings->getUpscaler()));
+        for (int i = 0; i < 4; ++i)
             d.opt_label[i] = settings->getUpscalerName(static_cast<Upscaler>(i));
         break;
 
@@ -384,9 +384,11 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
         for (int i = 0; i < 5; ++i)
             d.opt_label[i] = settings->getAiNetworkName(static_cast<AiNetwork>(i));
         /* Only AI runs a network; Sharp (FSR 1) and Off have nothing to pick. */
-        if (settings->getUpscaler() != Upscaler::AI) {
+        if (settings->getUpscaler() == Upscaler::Auto) {
+            d.detail = "USED WHEN AUTO SELECTS AI";
+        } else if (settings->getUpscaler() != Upscaler::AI) {
             d.disabled = true;
-            d.detail = "ONLY USED WHEN UPSCALING IS SET TO AI";
+            d.detail = "ONLY USED WHEN UPSCALING SELECTS AI";
         }
         break;
 

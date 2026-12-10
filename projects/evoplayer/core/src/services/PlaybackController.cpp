@@ -3,6 +3,7 @@
 #include "evo/services/NetworkStorageService.hpp"
 #include "evo/services/CoverArtService.hpp"   /* decodeImageBytes: embedded cover */
 #include "evo/Application.hpp"
+#include "evo_anime_detect.h"
 #include "evo/PlayFmtLock.hpp"   /* #279: play_fmt writers lock */
 
 #include "pp_playback.h"
@@ -769,6 +770,7 @@ void PlaybackController::stopPlayback() {
     }
     m_currentFilePath.clear();
     m_source = PlaybackSource{};
+    m_autoUpscaler.store(Upscaler::Sharp, std::memory_order_relaxed);
     m_lastProgressReport = 0.0;
 
     video_decode_ready = 0;
@@ -872,6 +874,9 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
 
     m_playbackFsm.postEvent(PlaybackEvent::Open);
     m_source = source;
+    const bool anime = !source.is_live && evo_content_is_anime(
+        source.provider.c_str(), source.item_id.c_str(), filePath.c_str(), source.title.c_str());
+    m_autoUpscaler.store(anime ? Upscaler::AI : Upscaler::Sharp, std::memory_order_relaxed);
     m_source.url = filePath;
     m_currentFilePath = filePath;
     m_lastProgressReport = 0.0;
