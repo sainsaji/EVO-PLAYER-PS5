@@ -119,6 +119,7 @@ private:
     uint64_t m_scrubHoldStartMs = 0;
     uint64_t m_scrubHoldLastStepMs = 0;
     uint64_t m_scrubAutoCommitDeadlineMs = 0;
+    uint64_t m_scrubPreviewWaitStartedMs = 0;
 
     /* Stream the next open() should pick, or -1 for "first decodable". Set
      * only across a switchAudioTrack() reopen and cleared by startPlayback. */

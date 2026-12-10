@@ -1946,6 +1946,7 @@ void PlaybackController::moveScrub(double deltaSeconds) {
         }
     }
     m_scrubTargetSeconds = clampScrubTarget(m_scrubTargetSeconds + deltaSeconds);
+    m_scrubPreviewWaitStartedMs = 0;
     m_scrubAutoCommitDeadlineMs = GetCurrentTimeMs() + 600ULL; // auto-commit after 600ms idle
 }
 
@@ -1984,6 +1985,8 @@ void PlaybackController::resetScrubHold() {
     m_scrubHoldStartMs = 0;
     m_scrubHoldLastStepMs = 0;
     m_scrubAutoCommitDeadlineMs = 0;
+    m_scrubPreviewWaitStartedMs = 0;
+    prospero_thumbnail_end_scrub();
 }
 
 void PlaybackController::updateScrubHold(uint32_t heldButtons) {
@@ -2029,27 +2032,20 @@ void PlaybackController::tickScrubAutoCommit() {
             /* A preview frame is still being decoded (a streamed file takes 1-2 s):
              * wait for it, up to 3 s, then leave it up half a second so it is
              * seen. Otherwise the scrub is over before the frame can show. */
-            static bool sawPreviewLoading = false;
-            static uint64_t waitStartMs = 0;      /* when the wait for the preview began */
             if (prospero_thumbnail_is_loading()) {
-                if (!waitStartMs) waitStartMs = now;
-                if (now - waitStartMs < 3000ULL) {
-                    sawPreviewLoading = true;
+                if (!m_scrubPreviewWaitStartedMs) m_scrubPreviewWaitStartedMs = now;
+                if (now - m_scrubPreviewWaitStartedMs < 3000ULL)
                     return;
-                }
                 /* A preview that never finishes (a streamed file whose second
                  * connection hangs) must not hold the seek: the old wait pushed the
                  * deadline out again every 3 s, so the commit never came and the
                  * picture sat paused in the scrub for good. */
                 evo_boot_log("scrub: preview still loading after 3 s - committing the seek anyway");
-            } else if (sawPreviewLoading) {
-                sawPreviewLoading = false;
-                waitStartMs = 0;
+            } else if (m_scrubPreviewWaitStartedMs) {
+                m_scrubPreviewWaitStartedMs = 0;
                 m_scrubAutoCommitDeadlineMs = now + 500ULL;
                 return;
             }
-            sawPreviewLoading = false;
-            waitStartMs = 0;
             confirmScrub();
         }
     }

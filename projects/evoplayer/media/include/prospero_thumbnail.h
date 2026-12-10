@@ -57,6 +57,9 @@ void prospero_thumbnail_request(const char *path,
                                 double target_seconds,
                                 int scrub_active);
 
+/** Discard pending previews when the seek is committed or canceled. */
+void prospero_thumbnail_end_scrub(void);
+
 /** True once a decoded frame is available to blit. */
 int prospero_thumbnail_is_valid(void);
 

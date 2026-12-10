@@ -163,10 +163,12 @@ static volatile int prospero_thumbnail_thread_running = 0;
 static unsigned long prospero_thumbnail_request_serial = 0;
 static int prospero_thumbnail_request_pending = 0;
 
-static char prospero_thumbnail_request_path[512] = {0};
+/* Provider URLs can be 2047 bytes before optional credentials are attached. */
+#define PROSPERO_THUMB_PATH_SIZE 4096
+static char prospero_thumbnail_request_path[PROSPERO_THUMB_PATH_SIZE] = {0};
 static double prospero_thumbnail_request_time = 0.0;
 
-static char prospero_thumbnail_last_path[512] = {0};
+static char prospero_thumbnail_last_path[PROSPERO_THUMB_PATH_SIZE] = {0};
 static double prospero_thumbnail_last_requested_time = -100000.0;
 
 static uint32_t prospero_thumbnail_pixels[
@@ -192,7 +194,7 @@ static unsigned long long prospero_thumbnail_frame_serial = 0;
 #define PROSPERO_THUMB_CACHE_TOLERANCE 1.50
 
 typedef struct ProsperoThumbnailCacheEntry {
-    char path[512];
+    char path[PROSPERO_THUMB_PATH_SIZE];
     double timestamp;
 
     unsigned long long last_used;
@@ -459,7 +461,7 @@ static AVCodecContext *prospero_thumb_codec = NULL;
 static AVFrame *prospero_thumb_frame = NULL;
 static AVPacket *prospero_thumb_packet = NULL;
 static int prospero_thumb_stream = -1;
-static char prospero_thumb_open_path[512] = {0};
+static char prospero_thumb_open_path[PROSPERO_THUMB_PATH_SIZE] = {0};
 
 /*
  * The 4K->320x180 scaler, kept between previews.
@@ -845,7 +847,7 @@ static void *prospero_thumbnail_worker(
     }
 
     while (prospero_thumbnail_thread_running) {
-        char path[512];
+        char path[PROSPERO_THUMB_PATH_SIZE];
         double target = 0.0;
         unsigned long serial = 0;
 
@@ -998,148 +1000,57 @@ static int prospero_thumbnail_start(void) {
 }
 
 
-void prospero_thumbnail_request(
-    const char *path,
-    double target_seconds,
-    int scrub_active
-) {
-    if (!scrub_active) {
+void prospero_thumbnail_request(const char *path, double target_seconds, int scrub_active)
+{
+    if (!scrub_active || !path || !path[0])
         return;
-    }
-
-    if (!path || !path[0]) {
+    const size_t path_len = strlen(path);
+    if (path_len >= sizeof prospero_thumbnail_request_path)
         return;
+
+    pthread_mutex_lock(&prospero_thumbnail_mutex);
+    const int same_path = strcmp(prospero_thumbnail_last_path, path) == 0;
+    double difference = target_seconds - prospero_thumbnail_last_requested_time;
+    if (difference < 0.0) difference = -difference;
+
+    /* The OSD asks every frame. Reusing the published frame keeps its serial
+     * stable and avoids a new copy and texture upload. */
+    if (same_path && difference == 0.0)
+        goto done;
+
+    if (prospero_thumbnail_cache_publish_locked(path, target_seconds)) {
+        /* A pending decode may have been started for a different position. */
+        prospero_thumbnail_request_serial++;
+        prospero_thumbnail_request_pending = 0;
+    } else {
+        /* Keep the established tolerance to avoid re-seeking on tiny steps. */
+        if ((same_path && difference < 0.85) || !prospero_thumbnail_start())
+            goto done;
+        memcpy(prospero_thumbnail_request_path, path, path_len + 1);
+        prospero_thumbnail_request_time = target_seconds;
+        prospero_thumbnail_request_serial++;
+        prospero_thumbnail_request_pending = 1;
+        prospero_thumbnail_loading = 1;
+        if (!same_path)
+            prospero_thumbnail_valid = 0;
+        pthread_cond_signal(&prospero_thumbnail_condition);
     }
+    memcpy(prospero_thumbnail_last_path, path, path_len + 1);
+    prospero_thumbnail_last_requested_time = target_seconds;
 
-    /*
-     * First try the LRU cache. A hit immediately updates the preview
-     * and avoids opening a second FFmpeg context.
-     */
-    pthread_mutex_lock(
-        &prospero_thumbnail_mutex
-    );
+done:
+    pthread_mutex_unlock(&prospero_thumbnail_mutex);
+}
 
-    int cache_hit =
-        prospero_thumbnail_cache_publish_locked(
-            path,
-            target_seconds
-        );
-
-    pthread_mutex_unlock(
-        &prospero_thumbnail_mutex
-    );
-
-    if (cache_hit) {
-        snprintf(
-            prospero_thumbnail_last_path,
-            sizeof(prospero_thumbnail_last_path),
-            "%s",
-            path
-        );
-
-        prospero_thumbnail_last_requested_time =
-            target_seconds;
-
-        return;
-    }
-
-    if (!prospero_thumbnail_start()) {
-        return;
-    }
-
-    double difference =
-        target_seconds -
-        prospero_thumbnail_last_requested_time;
-
-    if (difference < 0.0) {
-        difference = -difference;
-    }
-
-    int path_changed =
-        strcmp(
-            prospero_thumbnail_last_path,
-            path
-        ) != 0;
-
-    /*
-     * Coarser scrub steps hit cache more often (tolerance 1.5s).
-     * Was 0.25s → thrash decode on every tiny D-pad tick.
-     */
-    if (
-        !path_changed &&
-        difference < 0.85
-    ) {
-        return;
-    }
-
-    pthread_mutex_lock(
-        &prospero_thumbnail_mutex
-    );
-
-    /*
-     * Check once more after obtaining the mutex in case the worker
-     * completed and cached this target between the first lookup and
-     * this point.
-     */
-    cache_hit =
-        prospero_thumbnail_cache_publish_locked(
-            path,
-            target_seconds
-        );
-
-    if (cache_hit) {
-        pthread_mutex_unlock(
-            &prospero_thumbnail_mutex
-        );
-
-        snprintf(
-            prospero_thumbnail_last_path,
-            sizeof(prospero_thumbnail_last_path),
-            "%s",
-            path
-        );
-
-        prospero_thumbnail_last_requested_time =
-            target_seconds;
-
-        return;
-    }
-
-    snprintf(
-        prospero_thumbnail_request_path,
-        sizeof(prospero_thumbnail_request_path),
-        "%s",
-        path
-    );
-
-    prospero_thumbnail_request_time =
-        target_seconds;
-
+void prospero_thumbnail_end_scrub(void)
+{
+    pthread_mutex_lock(&prospero_thumbnail_mutex);
     prospero_thumbnail_request_serial++;
-    prospero_thumbnail_request_pending = 1;
-    prospero_thumbnail_loading = 1;
-
-    if (path_changed) {
-        prospero_thumbnail_valid = 0;
-    }
-
-    pthread_cond_signal(
-        &prospero_thumbnail_condition
-    );
-
-    pthread_mutex_unlock(
-        &prospero_thumbnail_mutex
-    );
-
-    snprintf(
-        prospero_thumbnail_last_path,
-        sizeof(prospero_thumbnail_last_path),
-        "%s",
-        path
-    );
-
-    prospero_thumbnail_last_requested_time =
-        target_seconds;
+    prospero_thumbnail_request_pending = 0;
+    prospero_thumbnail_loading = 0;
+    prospero_thumbnail_valid = 0;
+    prospero_thumbnail_last_path[0] = 0;
+    pthread_mutex_unlock(&prospero_thumbnail_mutex);
 }
 
 
