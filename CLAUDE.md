@@ -191,8 +191,22 @@ git. Never trust its report unverified. Full procedure: [agy.md](docs/build/agy.
 - **Read narrow.** `evo_rmlui_app.cpp` (4k lines), `uiview_playback_rml.cpp`
   and `core/src/Application.cpp` are large. Grep first, then read only that range.
 - **Don't re-read a file right after editing it.**
+- **Shell output is the biggest cost** (~60% of all tool output, audit
+  2026-12-10). Shell output is capped at 10 000 characters
+  (`BASH_MAX_OUTPUT_LENGTH`), and `.claude/hooks/trim-output.py` blocks
+  unlimited dumps: a full `git diff`/`show`, a `sed -n` range over 150 lines, a
+  recursive grep with no `-l`/`-m`/`head`, `cat` of a big file, `gh pr/issue
+  view` without `--json`. Read code with the Read tool and a line range, not
+  `cat`/`sed`. Diff with `--stat`, then one file at a time. Add `# full-output`
+  only when the whole output is really needed.
+- **Fewer calls, not just smaller ones.** Each call re-sends the conversation.
+  Chain related reads and console steps (`status`, `key`, `log`) into one
+  command.
+- **`evo-remote.sh log <regex>`** prints only the matching lines; plain `log`
+  prints the last 120. The full log is always in `output/logs/evo.log`.
 - **Trim command output.** Pipe builds and logs through `tail` / `grep` for the
-  failure lines; never print a full Docker build log.
+  failure lines; never print a full Docker build log. Use `gh ... --jq` to pick
+  fields.
 - **Batch console work:** run several `key` presses in one `docker compose run
   ... bash -c`. Each container start costs seconds.
 - **On Windows, write multi-line patch scripts to a file and run
