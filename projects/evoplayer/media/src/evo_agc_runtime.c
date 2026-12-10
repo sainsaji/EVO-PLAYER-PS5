@@ -3790,10 +3790,6 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
             !up_pipes_valid(EVO_AGC_PIPE_UP_FX_P0, EVO_AGC_UP_FX_PASSES) ||
             !up_pipes_valid(EVO_AGC_PIPE_UP_FX_FINAL, 1))
             mode = EVO_AGC_UPSCALE_SHARP;
-        if (mode == EVO_AGC_UPSCALE_AI && g_agc_dev.up.bar_state == 0) {
-            g_agc_dev.up.bar_state =
-                evo_agc_writer_wait_probe((uint64_t)(uintptr_t)g_agc_dev.up.bar_label) ? 1 : -1;
-        }
     } else if (!reason && mode == EVO_AGC_UPSCALE_AI) {
         /* Auto follows detection; Standard/Large/Maximum are the Settings
          * override, which is how a PS5 Pro the probe cannot identify still
@@ -3841,6 +3837,10 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
         static const char *const k_net_rst_label[] = { "AI (Standard) + Restore",
                                                        "AI (Large) + Restore",
                                                        "AI (Maximum) + Restore" };
+        if (mode == EVO_AGC_UPSCALE_AI && net != 2 && g_agc_dev.up.bar_state == 0) {
+            g_agc_dev.up.bar_state =
+                evo_agc_writer_wait_probe((uint64_t)(uintptr_t)g_agc_dev.up.bar_label) ? 1 : -1;
+        }
         /* Restore is an Anime4K stage: Live action (FSRCNNX) fills block 0
          * slots 1-6, R included, and is made for real footage. */
         restore = mode == EVO_AGC_UPSCALE_AI && net < 3 && g_agc_dev.up.restore_req &&
@@ -4059,6 +4059,13 @@ static int agc_upscale_run(const agc_up_plan_t *pl, int64_t pts_us)
     /* Invalid until this run's passes are recorded; set again below. */
     g_agc_dev.up.net_valid = 0;
 
+    /* #293: order L0 and all dependent writes, including optional Restore.
+     * Keep Standard redraws uncached until verified on hardware. */
+    if (!reuse && pl->mode == EVO_AGC_UPSCALE_AI && pl->net < 2) {
+        g_agc_dev.up.strong_bar = 1;
+        agc_up_barrier();
+    }
+
     /* AI RESTORE: Anime4K Restore M at the source size, L0 -> R, through
      * Upscale M's slots (free until the upscale network runs). The network
      * and its final pass then read R where they read L0. */
@@ -4141,6 +4148,7 @@ static int agc_upscale_run(const agc_up_plan_t *pl, int64_t pts_us)
     }
 
 done:
+    g_agc_dev.up.strong_bar = 0;
     agc_up_restore_scanout();
     if (rc == 0) {
         g_agc_dev.up.this_frame = 1;
