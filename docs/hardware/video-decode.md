@@ -124,6 +124,13 @@ threads, frame threading for HEVC and slice threading for H.264.
   around 128 / 512, with the chroma gain 255/224 or 1023/896. The BT.2020 paths
   (HDR10, HLG, both scanouts) used to skip the chroma gain, which left every HDR
   picture about 12 % less saturated than it was mastered.
+- **Chroma is read where the stream puts it** (`evo_chroma_siting.h`). The
+  4:2:0 chroma planes used to be sampled at the luma coordinate, which assumes
+  centre siting; MPEG-2, H.264, HEVC, VP9 and AV1 are left-sited by default and
+  UHD masters often top-left, so the colour sat half a luma pixel off. The
+  vertex stage now passes a separate chroma coordinate (`vCUV`), shifted by
+  what the stream's `chroma_location` says (untagged: left, or centre for
+  MPEG-1/MJPEG). Not yet checked on a console.
 - **8-bit SDR above 576 lines uses BT.709** (`video_yuv_nv12_709`,
   `video_yuv_planar_709`); BT.601 is kept for SD. An untagged HD stream is read as
   BT.709, the rule every player follows.

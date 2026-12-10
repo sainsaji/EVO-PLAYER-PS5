@@ -398,6 +398,11 @@ int  evo_agc_runtime_get_hdr_peak(void);
 /* The open stream's static peak in nits (HDR10 MaxCLL, else mastering max
  * luminance), 0 when unknown. Set at open, cleared with 0 at close. */
 void evo_agc_runtime_set_hdr_static_peak(int nits);
+/* Chroma siting of the open stream, as evo_chroma_siting_offsets() gives it:
+ * the chroma sample's offset from the centre of its 2x2 luma block in luma
+ * pixels (h -0.5 left / 0 centre, v -0.5 top / 0 centre / +0.5 bottom). Set at
+ * open; the YUV->RGB pass reads the chroma planes there. */
+void evo_agc_runtime_set_chroma_siting(float h, float v);
 /* What the last HDR frame was fitted with, for the playback panel:
  * 0 off/passthrough, 1 static peak, 2 Dolby Vision per-shot. */
 int  evo_agc_runtime_hdr_map_mode(void);
