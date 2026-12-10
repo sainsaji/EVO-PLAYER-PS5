@@ -69,6 +69,15 @@ const char* SettingsService::getMotionSmoothingName(MotionSmoothing smoothing) c
     }
 }
 
+const char* SettingsService::getDebandName(Deband mode) const {
+    switch (mode) {
+        case Deband::Low:  return "LOW";
+        case Deband::High: return "HIGH";
+        case Deband::Off:
+        default:           return "OFF";
+    }
+}
+
 const char* SettingsService::getDeepBlacksName(DeepBlacks mode) const {
     switch (mode) {
         case DeepBlacks::Low:  return "LOW";
@@ -322,7 +331,7 @@ bool SettingsService::saveSettings() {
     }
 
     std::fprintf(file,
-        "%d\n%d\n%d\n%d\n%d\n%d\n%s\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n",
+        "%d\n%d\n%d\n%d\n%d\n%d\n%s\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n",
         0, // legacy dummy profile
         m_resumePlaybackEnabled ? 1 : 0,
         static_cast<int>(m_defaultViewMode),
@@ -371,7 +380,8 @@ bool SettingsService::saveSettings() {
         m_secondarySubtitleSize,             // line 46 (secondary subtitle size: 0 small .. 3 extra large)
         m_secondarySubtitleBackground,       // line 47 (secondary subtitle background: 0 box .. 3 none)
         m_autoPlayNext ? 1 : 0,              // line 48 (#267 auto play next)
-        m_aiRestoreEnabled ? 1 : 0           // line 49 (AI RESTORE: Anime4K Restore before the AI upscaler)
+        m_aiRestoreEnabled ? 1 : 0,          // line 49 (AI RESTORE: Anime4K Restore before the AI upscaler)
+        static_cast<int>(m_deband)           // line 50 (experimental: debanding)
     );
 
     if (std::fclose(file) != 0)
@@ -436,9 +446,10 @@ bool SettingsService::loadSettings() {
     int rawSecondaryBackground = 0;
     int rawAutoPlayNext = 1;
     int rawAiRestore = 0;
+    int rawDeband = 0;
 
     int readCount = std::fscanf(file,
-        "%d\n%d\n%d\n%d\n%d\n%d\n%127[^\n]\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d",
+        "%d\n%d\n%d\n%d\n%d\n%d\n%127[^\n]\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d",
         &rawProfile,
         &rawResume,
         &rawViewMode,
@@ -487,7 +498,8 @@ bool SettingsService::loadSettings() {
         &rawSecondarySize,
         &rawSecondaryBackground,
         &rawAutoPlayNext,
-        &rawAiRestore
+        &rawAiRestore,
+        &rawDeband
     );
 
     std::fclose(file);
@@ -602,6 +614,7 @@ bool SettingsService::loadSettings() {
     if (readCount >= 47 && rawSecondaryBackground >= 0 && rawSecondaryBackground <= 3) setSecondarySubtitleBackground(rawSecondaryBackground);
     if (readCount >= 48) m_autoPlayNext = (rawAutoPlayNext != 0);
     if (readCount >= 49) m_aiRestoreEnabled = (rawAiRestore != 0);
+    if (readCount >= 50 && rawDeband >= 0 && rawDeband <= 2) m_deband = static_cast<Deband>(rawDeband);
 
     /* #233: Deep Blacks, Motion Smoothing and Match Video Rate moved to
      * Experimental, where everything starts off. A file from before that

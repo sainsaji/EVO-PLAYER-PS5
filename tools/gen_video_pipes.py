@@ -18,6 +18,7 @@ Two things differ from the UI pipeline and are easy to get wrong:
 Run inside the amdllpc image, then compile with tools/build_agc_pipes.py.
 """
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,15 +32,18 @@ layout(set = 0, binding = 0, std140) uniform VideoConstants {
     float uBlack;   /* Deep Blacks (#119): floor, toe knee, toe slope. All 0 = off. */
     float uKnee;
     float uSlope;
+    float uDeband;  /* deband strength: 0 off, 1 low, 2 high (std140 offset 28) */
 } video;
 
 layout(location = 0) out vec2 vUV;
 layout(location = 1) flat out vec3 vDeep;
+layout(location = 3) flat out float vDeband;
 
 void main() {
     vec2 p = vec2(float(gl_VertexIndex & 1), float((gl_VertexIndex >> 1) & 1));
     vUV = vec2(p.x, 1.0 - p.y) * video.uCrop;
     vDeep = vec3(video.uBlack, video.uKnee, video.uSlope);
+    vDeband = video.uDeband;
     gl_Position = vec4((p * 2.0 - 1.0) * video.uScale, 0.0, 1.0);
 }
 """
@@ -646,6 +650,67 @@ def resource_mapping(sampler_count: int, dovi: bool = False) -> str:
     return "\n".join(lines)
 
 
+# Debanding (experimental, Settings -> Experimental -> DEBANDING). Low-bitrate
+# streams quantise smooth gradients - skies, fog, dark walls, anime fills -
+# into flat steps the codec then keeps. Each plane lookup is replaced by a
+# flash3kyuu-style filter: four taps on a cross at a random distance and angle
+# around the pixel, averaged; where the pixel differs from that average by
+# less than a threshold it is part of a band and takes the average, where it
+# differs more it is a real edge or texture and is kept. A second, wider and
+# stricter pass runs at High. The strength rides in the vertex constants'
+# spare slot as a flat varying, so Off costs one branch and nothing else.
+#   Low:  threshold 0.0029 of full scale, radius 16 px, one pass
+#   High: threshold 0.0047, radius 24 px, two passes
+# The threshold is in units of the decoded signal, so the 10-bit pipelines
+# (whose P010 texels read 1/64.06 of it) pass that scale as `unit`.
+DEBAND = """
+layout(location = 3) flat in float vDeband;
+
+float evo_db_rand(inout uint h) {
+    h ^= h >> 16; h *= 0x7feb352du;
+    h ^= h >> 15; h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h & 0xffffu) * (1.0 / 65536.0);
+}
+
+vec4 evo_deband(sampler2D t, vec2 uv, float unit) {
+    vec4 c = texture(t, uv);
+    if (vDeband < 0.5)
+        return c;
+    vec3 p = vDeband < 1.5 ? vec3(0.0029, 16.0, 1.0) : vec3(0.0047, 24.0, 2.0);
+    vec2 px = 1.0 / vec2(textureSize(t, 0));
+    uvec2 q = uvec2(gl_FragCoord.xy);
+    uint h = (q.x * 0x9e3779b9u) ^ (q.y * 0x85ebca6bu) ^ 0x27d4eb2fu;
+    for (int i = 1; i <= 2; ++i) {
+        if (float(i) > p.z)
+            break;
+        float r = p.y * float(i) * evo_db_rand(h);
+        float a = 6.2831853 * evo_db_rand(h);
+        vec2 d = r * vec2(cos(a), sin(a));
+        vec2 o1 = d * px;
+        vec2 o2 = vec2(-d.y, d.x) * px;
+        vec4 avg = 0.25 * (texture(t, uv + o1) + texture(t, uv - o1) +
+                           texture(t, uv + o2) + texture(t, uv - o2));
+        float thr = p.x * unit / float(i);
+        c = mix(avg, c, step(vec4(thr), abs(c - avg)));
+    }
+    return c;
+}
+"""
+
+_PLANE_LOOKUP = re.compile(r"texture\((uY|uUV|uU|uV), vUV\)")
+
+
+def with_deband(fs: str) -> str:
+    """Route every plane lookup through evo_deband()."""
+    decl = "layout(location = 0) out vec4 out_color;\n"
+    assert fs.count(decl) == 1, "unexpected fragment layout"
+    unit = "(1.0 / 64.0615844)" if "64.0615844" in fs else "1.0"
+    fs, n = _PLANE_LOOKUP.subn(lambda m: f"evo_deband({m.group(1)}, vUV, {unit})", fs)
+    assert n > 0, "no plane lookup to deband"
+    return fs.replace(decl, decl + DEBAND)
+
+
 def with_deep_black(fs: str) -> str:
     """Rename the stage's main() to shade() and wrap it with the toe curve."""
     decl = "layout(location = 0) out vec4 out_color;\n"
@@ -661,7 +726,7 @@ void main() {
 
 
 def build(name: str, fs: str, samplers: int, comment: str, dovi: bool = False) -> None:
-    fs = resolve_yuv(fs)
+    fs = with_deband(resolve_yuv(fs))
     if "pq_out" not in name and "pq_dyn" not in name:
         fs = with_deep_black(fs)
     text = f"""; {name} - {comment}
