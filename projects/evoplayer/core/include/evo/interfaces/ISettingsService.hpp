@@ -101,6 +101,9 @@ public:
     virtual DeepBlacks getDeepBlacks() const = 0;
     virtual void setDeepBlacks(DeepBlacks mode) = 0;
     virtual const char* getDeepBlacksName(DeepBlacks mode) const = 0;
+    virtual Deband getDeband() const = 0;
+    virtual void setDeband(Deband mode) = 0;
+    virtual const char* getDebandName(Deband mode) const = 0;
 
     virtual bool isDebugOverlayEnabled() const = 0;
     virtual void setDebugOverlayEnabled(bool enabled) = 0;

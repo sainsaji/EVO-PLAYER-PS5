@@ -115,6 +115,7 @@ extern "C" void test_settings_save_load_roundtrip(void)
     TEST_ASSERT(svc1.getAudioOutputChannels() == evo::AudioOutputChannels::Auto, "Initial AudioOutputChannels default mismatch");
     TEST_ASSERT(svc1.getMotionSmoothing() == evo::MotionSmoothing::Off, "Initial MotionSmoothing default mismatch");
     TEST_ASSERT(svc1.getDeepBlacks() == evo::DeepBlacks::Off, "Initial DeepBlacks default mismatch");
+    TEST_ASSERT(svc1.getDeband() == evo::Deband::Off, "Initial Deband default mismatch");
     TEST_ASSERT(svc1.isAudioPassthroughEnabled() == false, "Initial AudioPassthroughEnabled default mismatch");
     TEST_ASSERT(svc1.isMatchVideoRateEnabled() == false, "Initial MatchVideoRateEnabled default mismatch");
     TEST_ASSERT(svc1.getVolumeBoost() == evo::VolumeBoost::Off, "Initial VolumeBoost default mismatch");
@@ -152,6 +153,7 @@ extern "C" void test_settings_save_load_roundtrip(void)
     svc1.setAudioOutputChannels(evo::AudioOutputChannels::Stereo);
     svc1.setMotionSmoothing(evo::MotionSmoothing::Low);
     svc1.setDeepBlacks(evo::DeepBlacks::Low);
+    svc1.setDeband(evo::Deband::High);
     svc1.setAudioPassthroughEnabled(true);
     svc1.setMatchVideoRateEnabled(true);
     svc1.setVolumeBoost(evo::VolumeBoost::Plus100);
@@ -209,6 +211,7 @@ extern "C" void test_settings_save_load_roundtrip(void)
     TEST_ASSERT(svc2.getAudioOutputChannels() == evo::AudioOutputChannels::Stereo, "AudioOutputChannels round-trip mismatch");
     TEST_ASSERT(svc2.getMotionSmoothing() == evo::MotionSmoothing::Low, "MotionSmoothing round-trip mismatch");
     TEST_ASSERT(svc2.getDeepBlacks() == evo::DeepBlacks::Low, "DeepBlacks round-trip mismatch");
+    TEST_ASSERT(svc2.getDeband() == evo::Deband::High, "Deband round-trip mismatch");
     TEST_ASSERT(svc2.isAudioPassthroughEnabled() == true, "AudioPassthroughEnabled round-trip mismatch");
     TEST_ASSERT(svc2.isMatchVideoRateEnabled() == true, "MatchVideoRateEnabled round-trip mismatch");
     TEST_ASSERT(svc2.getVolumeBoost() == evo::VolumeBoost::Plus100, "VolumeBoost round-trip mismatch");
@@ -466,6 +469,7 @@ extern "C" void test_settings_legacy_compat(void)
     TEST_ASSERT(svc45.getSecondarySubtitleBackground() == 0, "Default SecondarySubtitleBackground must be BOX (0)");
     TEST_ASSERT(svc45.loadSettings(), "loadSettings failed on 45-line legacy configuration");
     TEST_ASSERT(svc45.isCastNativePlayerEnabled() == false, "45-line legacy castNativePlayer mismatch");
+    TEST_ASSERT(svc45.getDeband() == evo::Deband::Off, "Missing 49th line must keep Deband Off");
     TEST_ASSERT(svc45.getSecondarySubtitleSize() == 1, "Missing 46th line must keep default MEDIUM (1)");
     TEST_ASSERT(svc45.getSecondarySubtitleBackground() == 0, "Missing 47th line must keep default BOX (0)");
 

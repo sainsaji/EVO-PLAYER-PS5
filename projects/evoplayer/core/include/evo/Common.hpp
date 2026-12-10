@@ -121,6 +121,14 @@ enum class DeepBlacks : int {
     High = 2    // stronger, for washed-out masters
 };
 
+// Debanding (experimental): smooths banding in gradients in the video shader.
+// Values match EVO_AGC_DEBAND_*.
+enum class Deband : int {
+    Off = 0,
+    Low = 1,    // one pass, mild threshold
+    High = 2    // two passes, wider and stronger
+};
+
 // Refresh rate output mode (60 Hz vs 120 Hz)
 enum class RefreshRateMode : int {
     Off = 0,

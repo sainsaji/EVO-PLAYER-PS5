@@ -85,6 +85,9 @@ public:
     DeepBlacks getDeepBlacks() const override { return m_deepBlacks; }
     void setDeepBlacks(DeepBlacks mode) override { m_deepBlacks = mode; }
     const char* getDeepBlacksName(DeepBlacks mode) const override;
+    Deband getDeband() const override { return m_deband; }
+    void setDeband(Deband mode) override { m_deband = mode; }
+    const char* getDebandName(Deband mode) const override;
 
     bool isDebugOverlayEnabled() const override { return m_debugOverlayEnabled; }
     void setDebugOverlayEnabled(bool enabled) override { m_debugOverlayEnabled = enabled; }
@@ -177,6 +180,7 @@ private:
     AiNetwork m_aiNetwork = AiNetwork::Auto;
     MotionSmoothing m_motionSmoothing = MotionSmoothing::Off;
     DeepBlacks m_deepBlacks = DeepBlacks::Off;
+    Deband m_deband = Deband::Off;   /* line 49, experimental */
     RefreshRateMode m_refreshRateMode = RefreshRateMode::Off;
     HdrOutputMode m_hdrOutputMode = HdrOutputMode::Auto;
     AudioOutputChannels m_audioOutputChannels = AudioOutputChannels::Auto;
