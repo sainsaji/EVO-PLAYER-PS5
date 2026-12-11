@@ -2,6 +2,7 @@
 #include "evo_agc_shader_header.h"
 #include "evo_agc_pipes.h"
 #include "evo_boot_log.h"
+#include "evo_chroma_siting.h"
 #include "evo_direct_mem.h"
 #include "evo_dovi.h"
 #include "evo_hw.h"
@@ -4506,6 +4507,11 @@ static void agc_video_scale(int disp_w, int disp_h, int view_mode, float *sx, fl
 /* ---- HDR peak mapping ------------------------------------------------- */
 static int g_hdr_peak_nits = 0;        /* the panel peak, 0 = off */
 static int g_hdr_static_peak_nits = 0; /* the open stream's MaxCLL / mastering peak */
+/* Chroma siting of the open stream (evo_chroma_siting.h): offset of the
+ * chroma sample from the centre of its 2x2 luma block, in luma pixels. Left
+ * (-0.5, 0) is the default every MPEG-2/H.264/HEVC stream assumes. */
+static float g_chroma_siting_h = -0.5f;
+static float g_chroma_siting_v = 0.0f;
 static int g_hdr_map_mode = 0;         /* last frame: 0 passthrough, 1 static, 2 DV */
 static evo_dovi_params g_hdr_static_params;
 static evo_dovi_params g_dovi_scratch;
@@ -4525,6 +4531,17 @@ void evo_agc_runtime_set_hdr_static_peak(int nits)
 {
     if (nits < 0 || nits > 10000) nits = 0;
     g_hdr_static_peak_nits = nits;
+}
+
+void evo_agc_runtime_set_chroma_siting(float h, float v)
+{
+    /* Only the six real positions exist: anything else is centre. */
+    if (!(h >= -0.5f && h <= 0.0f)) h = 0.0f;
+    if (!(v >= -0.5f && v <= 0.5f)) v = 0.0f;
+    if (h != g_chroma_siting_h || v != g_chroma_siting_v)
+        evo_boot_log("agc video: chroma siting h=%.2f v=%.2f", (double)h, (double)v);
+    g_chroma_siting_h = h;
+    g_chroma_siting_v = v;
 }
 
 int evo_agc_runtime_hdr_map_mode(void) { return g_hdr_map_mode; }
@@ -4710,6 +4727,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         float knee;
         float slope;
         float pad;
+        float chroma[2]; /* chroma siting: UV shift for the chroma planes (std140 offset 32) */
     } constants;
     constants.black = k_deep_black[g_deep_black_mode][0];
     constants.knee  = k_deep_black[g_deep_black_mode][1];
@@ -4720,6 +4738,8 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
     float cy = (disp_h > 0 && disp_h <= coded_h) ? (float)disp_h / (float)coded_h : 1.0f;
     constants.crop[0] = cx;
     constants.crop[1] = cy;
+    evo_chroma_uv_shift(g_chroma_siting_h, g_chroma_siting_v, coded_w, coded_h,
+                        constants.chroma);
 
     /* Into scratch surface the picture fills the viewport exactly. */
     constants.scale[0] = (target_slot >= 0) ? 1.0f : sx;

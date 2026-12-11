@@ -71,6 +71,7 @@ extern "C" void evo_log_alloc_state(const char *when)
 #include "evo_langpref.h"
 #include "evo_online_subs.h"
 #include "evo_agc_runtime.h"
+#include "evo_chroma_siting.h"
 #include "evo_stream_io.h"
 #include "pp_stage_breadcrumb.h"
 /* #90: the provider seam. Needed for report_progress from saveResumePosition
@@ -1661,6 +1662,25 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
                 evo_bt("PlaybackController: HDR static peak %d nits (MaxCLL %d, mastering %d)", peak, cll, mdm);
         }
         evo_agc_runtime_set_hdr_static_peak(peak);
+    }
+
+    /*
+     * Chroma siting: where the stream's 4:2:0 chroma samples sit, so the
+     * YUV->RGB pass reads them in place instead of half a pixel off. An
+     * untagged stream is left-sited (MPEG-2/H.264/HEVC/VP9/AV1), except the
+     * codecs that were always centre-sited.
+     */
+    {
+        int loc = AVCHROMA_LOC_UNSPECIFIED;
+        int centre_default = 0;
+        if (video_stream_index >= 0 && play_fmt && video_stream_index < static_cast<int>(play_fmt->nb_streams)) {
+            const AVCodecParameters* vp = play_fmt->streams[video_stream_index]->codecpar;
+            loc = vp->chroma_location;
+            centre_default = vp->codec_id == AV_CODEC_ID_MPEG1VIDEO || vp->codec_id == AV_CODEC_ID_MJPEG;
+        }
+        float ch = 0.0f, cv = 0.0f;
+        evo_chroma_siting_offsets(loc, centre_default, &ch, &cv);
+        evo_agc_runtime_set_chroma_siting(ch, cv);
     }
 
     // Subtitle setup
