@@ -173,9 +173,16 @@ def foreign(text):
     meets the PS5's "close the other app?" dialog (or "Can't start"), which no
     script can answer. Only titles ShadowMount mounted are seen."""
     running = []
-    for m in re.finditer(r"\[GAME\] started: (\S+)|runtime layers released: (\S+)", text):
-        started, released = m.group(1), m.group(2)
-        if started and started != TID and started not in running:
+    # A ShadowMount restart (or a console reboot) starts its log section anew:
+    # nothing started before it is still running. A game's own exit leaves
+    # "finalizing stopped application", with no "runtime layers released".
+    pattern = (r"\[GAME\] started: (\S+)|runtime layers released: (\S+)"
+               r"|finalizing stopped application: (\S+)|(\[STARTUP\] scanner startup sync begin)")
+    for m in re.finditer(pattern, text):
+        started, released = m.group(1), m.group(2) or m.group(3)
+        if m.group(4):
+            running.clear()
+        elif started and started != TID and started not in running:
             running.append(started)
         elif released in running:
             running.remove(released)
