@@ -379,6 +379,15 @@ enum {
 void        evo_agc_deepblack_set_mode(int mode);
 const char *evo_agc_deepblack_badge(void);   /* "" when off - OSD badge text */
 
+/* Debanding (experimental): smooths the flat steps low-bitrate streams leave in
+ * gradients, keeping edges. Values match evo::Deband. */
+enum {
+    EVO_AGC_DEBAND_OFF = 0,
+    EVO_AGC_DEBAND_LOW = 1,
+    EVO_AGC_DEBAND_HIGH = 2,
+};
+void        evo_agc_deband_set_mode(int mode);
+
 void        evo_agc_motion_smoothing_set_mode(int mode);
 void        evo_agc_motion_smoothing_set_phase(float phase);
 void        evo_agc_motion_smoothing_set_source_fps(double fps);

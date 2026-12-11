@@ -4030,6 +4030,18 @@ void evo_agc_deepblack_set_mode(int mode)
     g_deep_black_mode = mode;
 }
 
+/* Debanding (experimental): 0 off, 1 low, 2 high. A plain store read by the
+ * next video draw, carried in the VideoConstants slot that was padding. See
+ * DEBAND in tools/gen_video_pipes.py. */
+static int g_deband_mode = EVO_AGC_DEBAND_OFF;
+
+void evo_agc_deband_set_mode(int mode)
+{
+    if (mode < EVO_AGC_DEBAND_OFF || mode > EVO_AGC_DEBAND_HIGH)
+        mode = EVO_AGC_DEBAND_OFF;
+    g_deband_mode = mode;
+}
+
 const char *evo_agc_deepblack_badge(void)
 {
     switch (g_deep_black_mode) {
@@ -4709,12 +4721,12 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         float black;    /* #119 Deep Blacks: floor, toe knee, toe slope */
         float knee;
         float slope;
-        float pad;
+        float deband;   /* debanding strength: 0 off, 1 low, 2 high */
     } constants;
     constants.black = k_deep_black[g_deep_black_mode][0];
     constants.knee  = k_deep_black[g_deep_black_mode][1];
     constants.slope = k_deep_black[g_deep_black_mode][2];
-    constants.pad   = 0.0f;
+    constants.deband = (float)g_deband_mode;
 
     float cx = (disp_w > 0 && disp_w <= coded_w) ? (float)disp_w / (float)coded_w : 1.0f;
     float cy = (disp_h > 0 && disp_h <= coded_h) ? (float)disp_h / (float)coded_h : 1.0f;

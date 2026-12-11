@@ -2054,6 +2054,9 @@ int Application::run() {
                 } else if (m_settingsService) {
                     evo_agc_deepblack_set_mode(static_cast<int>(m_settingsService->getDeepBlacks()));
                 }
+                /* Debanding: a plain store too, read by the next blit. */
+                if (m_settingsService)
+                    evo_agc_deband_set_mode(static_cast<int>(m_settingsService->getDeband()));
                 /* HDR peak mapping: a plain store too, read by the next blit */
                 if (m_settingsService)
                     evo_agc_runtime_set_hdr_peak(getHdrPeakNits(m_settingsService->getHdrPeak()));
