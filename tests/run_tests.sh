@@ -160,6 +160,15 @@ if [[ "${EVO_TEST_SANITIZE:-}" == "1" ]]; then
     SAN_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
 fi
 
+# evo_websub.c needs zlib. The dev image builds a static one for the native
+# tools (EVO_NATIVE_ZLIB in the Dockerfile) and has no zlib1g-dev, so link
+# that; a plain Linux host falls back to the system -lz.
+if [[ -f "${EVO_NATIVE_ZLIB:-/opt/zlib-native}/lib/libz.a" ]]; then
+    ZLIB_LINK="${EVO_NATIVE_ZLIB:-/opt/zlib-native}/lib/libz.a"
+else
+    ZLIB_LINK="-lz"
+fi
+
 OBJS=()
 for src in "${SRCS[@]}"; do
     fname="$(basename "${src}")"
@@ -196,7 +205,7 @@ for src in "${SRCS[@]}"; do
     OBJS+=("${obj}")
 done
 
-$CXX -coverage ${SAN_FLAGS} "${OBJS[@]}" -pthread -lm -lz -o "${OUT}/test_runner"
+$CXX -coverage ${SAN_FLAGS} "${OBJS[@]}" -pthread -lm "${ZLIB_LINK}" -o "${OUT}/test_runner"
 
 echo "==> Running Test Suite..."
 "${OUT}/test_runner"
