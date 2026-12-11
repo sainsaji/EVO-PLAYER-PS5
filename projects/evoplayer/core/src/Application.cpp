@@ -37,6 +37,8 @@
 #include <string>
 #include <vector>
 #include "evo_agc_runtime.h"
+#include "evo_audio_resample.h"   /* rate match by speed */
+#include "evo_av_speed.h"
 #include "evo_sweep.h"
 #include "evo_toast.h"
 #include <chrono>
@@ -1864,6 +1866,33 @@ int Application::run() {
                 s_asked = want;
                 s_wait_frames = 0;
             }
+        }
+        /*
+         * Rate match by speed (part of the experimental MATCH VIDEO FRAME
+         * RATE, evo_av_speed.h): when the panel runs at a whole multiple of
+         * the film's rate give or take 0.15 % - 24.000 fps on 119.88 Hz, 30 or
+         * 60 fps on 59.94 / 119.88 Hz - play it that much slower so every
+         * frame lasts the same number of refreshes, instead of holding one
+         * frame a refresh longer every 42 s. The audio is resampled by the
+         * same ratio and the A/V clock runs in content time, so sync holds.
+         * Bitstream passthrough cannot be resampled; its clock ignores this.
+         */
+        {
+            double speed = 1.0;
+            if (rrMatch && isPlayer && m_playbackController && m_playbackController->isActive() &&
+                !m_playbackController->isMusicMode()) {
+                double hz = 0.0;
+                switch (evo_agc_runtime_get_output_rate()) {
+                case EVO_VO_RATE_23_976: hz = 24000.0 / 1001.0; break;
+                case EVO_VO_RATE_24:     hz = 24.0; break;
+                case EVO_VO_RATE_50:     hz = 50.0; break;
+                case EVO_VO_RATE_119_88: hz = 120000.0 / 1001.0; break;
+                case EVO_VO_RATE_DEFAULT:
+                default:                 hz = 60000.0 / 1001.0; break;   /* 3840_2160P_5994 */
+                }
+                speed = evo_av_speed_for(evo_pb_video_fps(), hz);
+            }
+            prospero_audio_resampler_set_speed(speed);
         }
 
         bool hasAnim = evo::animation::AnimationManager::getInstance().hasActiveAnimations();

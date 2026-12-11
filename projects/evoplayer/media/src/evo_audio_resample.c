@@ -10,7 +10,10 @@
  */
 #include "evo_audio_resample.h"
 
+#include <math.h>
 #include <string.h>
+
+#include "evo_boot_log.h"
 
 #include <libavutil/channel_layout.h>
 #include <libavutil/opt.h>
@@ -45,6 +48,19 @@ static int prospero_audio_upmix_enabled = 0;
 static int prospero_audio_was_upmixing = 0;
 static const int prospero_audio_output_rate = PROSPERO_AUDIO_OUTPUT_RATE;
 
+/*
+ * Rate match by speed (evo_av_speed.h). The render thread sets the target;
+ * the decode thread, which owns the SwrContext, applies it before each
+ * convert with swr_set_compensation: over SPEED_COMP_DISTANCE output samples,
+ * `delta` extra samples are made, so the output holds 1/speed times the
+ * content. The compensation runs out after that distance, so it is re-armed
+ * every half distance. The applied speed is what the audio clock scales by.
+ */
+#define SPEED_COMP_DISTANCE (48000 * 600)   /* 10 min of output: 2 ppm steps */
+static volatile double prospero_audio_target_speed = 1.0;
+static volatile double prospero_audio_applied_speed = 1.0;
+static int64_t prospero_audio_comp_left = 0;
+
 void prospero_audio_resampler_set_upmix(int enabled) {
     prospero_audio_upmix_enabled = enabled ? 1 : 0;
 }
@@ -54,7 +70,48 @@ int prospero_audio_resampler_get_upmix(void) {
 }
 
 
+void prospero_audio_resampler_set_speed(double speed) {
+    if (!(speed > 0.99 && speed < 1.01))
+        speed = 1.0;
+    prospero_audio_target_speed = speed;
+}
+
+double prospero_audio_resampler_get_speed(void) {
+    return prospero_audio_applied_speed;
+}
+
+void prospero_audio_resampler_apply_speed(int out_samples_since_last) {
+    if (!prospero_audio_swr)
+        return;
+    prospero_audio_comp_left -= out_samples_since_last;
+    const double want = prospero_audio_target_speed;
+    if (want == prospero_audio_applied_speed &&
+        (want == 1.0 || prospero_audio_comp_left > SPEED_COMP_DISTANCE / 2))
+        return;
+    const int delta = (int)floor((double)SPEED_COMP_DISTANCE * (1.0 - want) + 0.5);
+    /* swr_set_compensation turns the resampler on if the rates match. */
+    if (swr_set_compensation(prospero_audio_swr, delta, SPEED_COMP_DISTANCE) < 0) {
+        static int s_warned;
+        if (!s_warned) {
+            s_warned = 1;
+            evo_boot_log("audio: speed %.5f refused by swresample, playing at 1.0", want);
+        }
+        prospero_audio_target_speed = 1.0;
+        prospero_audio_applied_speed = 1.0;
+        return;
+    }
+    if (want != prospero_audio_applied_speed)
+        evo_boot_log("audio: rate match speed %.5f (delta %d per %d samples)",
+                     want, delta, SPEED_COMP_DISTANCE);
+    prospero_audio_applied_speed = want;
+    prospero_audio_comp_left = SPEED_COMP_DISTANCE;
+}
+
+
 void prospero_audio_resampler_destroy(void) {
+    /* A new context starts uncompensated: re-apply on its first convert. */
+    prospero_audio_applied_speed = 1.0;
+    prospero_audio_comp_left = 0;
     if (prospero_audio_swr) {
         swr_free(&prospero_audio_swr);
     }
@@ -82,6 +139,10 @@ void prospero_audio_resampler_reset(void) {
     }
 
     swr_close(prospero_audio_swr);
+
+    /* swr_init drops the compensation too. */
+    prospero_audio_applied_speed = 1.0;
+    prospero_audio_comp_left = 0;
 
     if (swr_init(prospero_audio_swr) < 0) {
         prospero_audio_resampler_destroy();
