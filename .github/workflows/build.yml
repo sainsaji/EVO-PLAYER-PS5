@@ -312,6 +312,12 @@ jobs:
         with: { name: docker-image, path: /tmp }
       - run: docker load < /tmp/evo-image.tar.gz
 
+      # NTFS images for tests/test_ntfs.cpp (EVO's NTFS reader). A privileged
+      # throwaway container formats them with ntfs-3g; without them those
+      # tests skip and evo_ntfs.c shows as untested.
+      - name: Build NTFS test images
+        run: bash tools/make_ntfs_image.sh --no-sample
+
       - name: Run Test Suite & Generate Coverage
         run: |
           # Mount at the runner's own path so gcov's Source: paths match what Sonar scans.

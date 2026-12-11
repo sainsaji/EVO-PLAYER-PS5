@@ -10,13 +10,23 @@
 # a tiny file (resident data), unicode names, an empty folder and nested dirs.
 # The host tests read them (tests/test_ntfs.cpp); copy one to
 # /data/evoplayer/test/ntfs.img on the console and a --usb-remote build mounts it.
+#
+# --no-sample: put 3 MB of random bytes where the clip goes (CI has no ffmpeg;
+# the host tests only check the file reads back byte for byte). Not for an
+# image meant for the console, where the clip has to play.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+NO_SAMPLE=0
+if [[ "${1:-}" == "--no-sample" ]]; then NO_SAMPLE=1; shift; fi
 OUT="${1:-output/ntfs}"
 mkdir -p "${OUT}"
 SAMPLE="output/sample/evo_sample.mkv"
-[[ -f "${SAMPLE}" ]] || { echo "make_ntfs_image: ${SAMPLE} missing - run tools/make_sample.sh first" >&2; exit 1; }
-cp "${SAMPLE}" "${OUT}/sample.mkv"
+if [[ ${NO_SAMPLE} == 1 ]]; then
+    head -c 3000000 /dev/urandom > "${OUT}/sample.mkv"
+else
+    [[ -f "${SAMPLE}" ]] || { echo "make_ntfs_image: ${SAMPLE} missing - run tools/make_sample.sh first (or pass --no-sample)" >&2; exit 1; }
+    cp "${SAMPLE}" "${OUT}/sample.mkv"
+fi
 
 MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd)/${OUT}:/w" ubuntu:24.04 bash -c '
 set -e
