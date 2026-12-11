@@ -1,0 +1,300 @@
+/*
+ * tests/test_cov_text.cpp - pure text helpers: the text reader (load, fold,
+ * wrap, scroll), subtitle charset detection (evo_charset.c) and the HLS master
+ * playlist parser and URL joiner (evo_hls_variants.c). No network, no console.
+ */
+
+#include "evo_textreader.h"
+#include "evo_charset.h"
+#include "evo_hls_variants.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+extern "C" {
+    extern int g_tests_run;
+    extern int g_tests_passed;
+    extern int g_tests_failed;
+}
+
+#define TEST_START(name) do { g_tests_run++; printf("  RUN  %-50s", name); fflush(stdout); } while (0)
+#define TEST_PASS() do { g_tests_passed++; printf(" [ PASS ]\n"); } while (0)
+#define TEST_FAIL(reason) do { g_tests_failed++; printf(" [ FAIL ] (%s at line %d)\n", reason, __LINE__); } while (0)
+#define TEST_ASSERT(cond, reason) do { if (!(cond)) { TEST_FAIL(reason); return; } } while (0)
+
+namespace {
+
+std::string write_tmp(const char *name, const void *data, size_t n)
+{
+    std::string path = std::string("/tmp/evo_cov_") + name;
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f) return "";
+    if (n) fwrite(data, 1, n, f);
+    fclose(f);
+    return path;
+}
+
+/* Every glyph is 10 px wide, whatever the face. */
+int measure10(const char *, int len, int) { return len * 10; }
+
+std::string line_str(const evo_text_doc &d, int i)
+{
+    return std::string(d.lines[i].begin, (size_t)d.lines[i].len);
+}
+
+/* ---- text reader -------------------------------------------------------- */
+
+void text_reader_load_and_fold()
+{
+    TEST_START("Text reader: load, fold UTF-8, CRLF, tabs, title");
+    const char body[] =
+        "Hello \xE2\x80\x9Cworld\xE2\x80\x9D\r\n"     /* curly quotes, CRLF */
+        "caf\xC3\xA9 \xE2\x80\x94 done\xE2\x80\xA6\r"  /* e-acute, em dash, ellipsis, bare CR */
+        "\ta\xC2\xA9\n"                               /* tab, (C) */
+        "bad\xFF";                                    /* invalid byte */
+    std::string p = write_tmp("fold.txt", body, sizeof body - 1);
+    evo_text_doc d;
+    TEST_ASSERT(evo_text_load(&d, p.c_str()) == EVO_TEXT_OK, "load");
+    TEST_ASSERT(strcmp(d.title, "evo_cov_fold.txt") == 0, "title from path");
+    TEST_ASSERT(d.truncated == 0 && d.file_bytes == sizeof body - 1, "size");
+    std::string buf(d.buf, d.buf_len);
+    TEST_ASSERT(buf == "Hello \"world\"\ncafe - done...\n    a(C)\nbad.", "folded text");
+    TEST_ASSERT(d.source_lines == 4, "source lines");
+    TEST_ASSERT(evo_text_is_empty(&d), "empty until wrapped");
+    evo_text_free(&d);
+    evo_text_free(&d);   /* twice is safe */
+    TEST_ASSERT(d.buf == NULL && d.lines == NULL, "freed");
+    TEST_PASS();
+}
+
+void text_reader_errors()
+{
+    TEST_START("Text reader: missing, empty, binary, NULL");
+    evo_text_doc d;
+    TEST_ASSERT(evo_text_load(NULL, "/tmp/x") == EVO_TEXT_ERR_OPEN, "null doc");
+    TEST_ASSERT(evo_text_load(&d, NULL) == EVO_TEXT_ERR_OPEN, "null path");
+    TEST_ASSERT(evo_text_load(&d, "/tmp/evo_cov_does_not_exist.txt") == EVO_TEXT_ERR_OPEN, "missing");
+    TEST_ASSERT(d.status == EVO_TEXT_ERR_OPEN, "status kept");
+    std::string e = write_tmp("empty.txt", "", 0);
+    TEST_ASSERT(evo_text_load(&d, e.c_str()) == EVO_TEXT_ERR_EMPTY, "empty");
+    const unsigned char elf[] = {0x7F, 'E', 'L', 'F', 0, 0, 1, 2};
+    std::string b = write_tmp("bin.txt", elf, sizeof elf);
+    TEST_ASSERT(evo_text_load(&d, b.c_str()) == EVO_TEXT_ERR_BINARY, "binary");
+    const char bom[] = "\xEF\xBB\xBF";            /* only a BOM: folds to nothing */
+    std::string o = write_tmp("bom.txt", bom, 3);
+    TEST_ASSERT(evo_text_load(&d, o.c_str()) == EVO_TEXT_ERR_EMPTY, "bom only");
+    TEST_ASSERT(evo_text_is_empty(NULL), "null is empty");
+    evo_text_free(NULL);
+    TEST_PASS();
+}
+
+void text_reader_wrap_and_scroll()
+{
+    TEST_START("Text reader: word/char wrap, keep place, scroll");
+    const char body[] = "one two three four\n\nabcdefghijklmnop\nend";
+    std::string p = write_tmp("wrap.txt", body, sizeof body - 1);
+    evo_text_doc d;
+    TEST_ASSERT(evo_text_load(&d, p.c_str()) == EVO_TEXT_OK, "load");
+
+    evo_text_wrap(&d, 8, measure10);                 /* below 16 px: ignored */
+    TEST_ASSERT(d.line_count == 0, "tiny width ignored");
+    evo_text_wrap(&d, 80, NULL);                     /* no measure: ignored */
+    TEST_ASSERT(d.line_count == 0, "null measure ignored");
+
+    evo_text_wrap(&d, 80, measure10);                /* 8 glyphs per row */
+    TEST_ASSERT(d.line_count == 7, "line count at 80px");
+    TEST_ASSERT(line_str(d, 0) == "one two", "word break 0");
+    TEST_ASSERT(line_str(d, 1) == "three", "word break 1");
+    TEST_ASSERT(line_str(d, 2) == "four", "word break 2");
+    TEST_ASSERT(d.lines[3].len == 0 && d.lines[3].source_line == 2, "blank line");
+    TEST_ASSERT(line_str(d, 4) == "abcdefgh" && line_str(d, 5) == "ijklmnop", "char break");
+    TEST_ASSERT(line_str(d, 6) == "end" && d.lines[6].source_line == 4, "last line");
+    TEST_ASSERT(!evo_text_is_empty(&d), "not empty");
+
+    int before = d.line_count;
+    evo_text_wrap(&d, 80, measure10);                /* same width/face: no-op */
+    TEST_ASSERT(d.line_count == before, "cached");
+
+    /* Scroll clamps to [0, line_count - visible]. */
+    evo_text_scroll(&d, 100, 3);
+    TEST_ASSERT(d.top == 4, "clamped bottom");
+    TEST_ASSERT(evo_text_progress(&d, 3) == 1.0, "progress at end");
+    evo_text_scroll(&d, -100, 3);
+    TEST_ASSERT(d.top == 0 && evo_text_progress(&d, 3) == 0.0, "clamped top");
+    evo_text_seek_fraction(&d, 0.5, 3);
+    TEST_ASSERT(d.top == 2, "seek half");
+    evo_text_seek_fraction(&d, 7.0, 3);
+    TEST_ASSERT(d.top == 4, "seek past end");
+    evo_text_seek_fraction(&d, -1.0, 3);
+    TEST_ASSERT(d.top == 0, "seek before start");
+    TEST_ASSERT(evo_text_progress(&d, 50) == 1.0, "all fits");
+
+    /* Re-wrap wider with the view on "abcdefgh": the top stays on that text. */
+    d.top = 4;
+    evo_text_wrap(&d, 200, measure10);
+    TEST_ASSERT(d.line_count == 4, "wider wrap");
+    TEST_ASSERT(line_str(d, d.top) == "abcdefghijklmnop", "top kept");
+
+    evo_text_free(&d);
+    evo_text_scroll(&d, 1, 1);                       /* empty doc: no-ops */
+    evo_text_seek_fraction(&d, 0.5, 1);
+    TEST_ASSERT(evo_text_progress(&d, 1) == 0.0, "empty progress");
+    evo_text_scroll(NULL, 1, 1);
+    evo_text_seek_fraction(NULL, 0.5, 1);
+    TEST_ASSERT(evo_text_progress(NULL, 1) == 0.0, "null progress");
+    TEST_PASS();
+}
+
+void text_reader_truncates_big_file()
+{
+    TEST_START("Text reader: file over the cap is truncated");
+    size_t n = EVO_TEXT_MAX_BYTES + 100;
+    std::string big(n, 'x');
+    for (size_t i = 79; i < n; i += 80) big[i] = '\n';
+    std::string p = write_tmp("big.txt", big.data(), n);
+    evo_text_doc d;
+    TEST_ASSERT(evo_text_load(&d, p.c_str()) == EVO_TEXT_OK, "load");
+    TEST_ASSERT(d.truncated == 1, "truncated");
+    TEST_ASSERT(d.file_bytes == n, "true size");
+    TEST_ASSERT(d.buf_len == EVO_TEXT_MAX_BYTES, "capped");
+    evo_text_free(&d);
+    TEST_PASS();
+}
+
+/* ---- charset ------------------------------------------------------------ */
+
+std::string conv(const char *data, size_t n, const char *path, const char **name)
+{
+    char *s = evo_charset_to_utf8((const unsigned char *)data, n, path, name);
+    std::string r = s ? s : "<null>";
+    free(s);
+    return r;
+}
+
+void charset_unicode_forms()
+{
+    TEST_START("Charset: UTF-8, BOMs, UTF-16 with and without BOM");
+    const char *name = NULL;
+    TEST_ASSERT(conv("plain", 5, NULL, &name) == "plain" && strcmp(name, "UTF-8") == 0, "ascii");
+    TEST_ASSERT(conv("\xEF\xBB\xBF" "caf\xC3\xA9", 8, NULL, &name) == "caf\xC3\xA9", "utf8 bom");
+    TEST_ASSERT(strcmp(name, "UTF-8") == 0, "utf8 bom name");
+    TEST_ASSERT(conv("\xFF\xFEH\0i\0", 6, NULL, &name) == "Hi" && strcmp(name, "UTF-16LE") == 0, "le bom");
+    TEST_ASSERT(conv("\xFE\xFF\0H\0i", 6, NULL, &name) == "Hi" && strcmp(name, "UTF-16BE") == 0, "be bom");
+    TEST_ASSERT(conv("A\0B\0C\0D\0", 8, NULL, &name) == "ABCD" && strcmp(name, "UTF-16LE") == 0, "le no bom");
+    TEST_ASSERT(conv("\0A\0B\0C\0D", 8, NULL, &name) == "ABCD" && strcmp(name, "UTF-16BE") == 0, "be no bom");
+    /* U+00E9 and a surrogate pair (U+1F600) in UTF-16LE. */
+    TEST_ASSERT(conv("\xFF\xFE\xE9\x00\x3D\xD8\x00\xDE", 8, NULL, &name) ==
+                "\xC3\xA9\xF0\x9F\x98\x80", "le non-ascii");
+    TEST_ASSERT(conv("", 0, NULL, NULL) == "", "empty");
+    TEST_PASS();
+}
+
+void charset_code_pages()
+{
+    TEST_START("Charset: code page from path, from bytes");
+    const char *name = NULL;
+    /* "Privet" in windows-1251, named .ru.srt. */
+    const char ru[] = "\xCF\xF0\xE8\xE2\xE5\xF2";
+    TEST_ASSERT(conv(ru, 6, "/m/Movie.en.ru.srt", &name) ==
+                "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82", "1251 text");
+    TEST_ASSERT(strcmp(name, "windows-1251") == 0, "1251 name");
+    /* Greek "alpha beta" in 1253 with a greek token. */
+    conv("\xE1\xE2\xE3 \xE4\xE5", 6, "Film_greek.srt", &name);
+    TEST_ASSERT(strcmp(name, "windows-1253") == 0, "1253 from token");
+    /* Hebrew via [heb]. */
+    conv("\xF9\xEC\xE5\xED", 4, "Show [heb].srt", &name);
+    TEST_ASSERT(strcmp(name, "windows-1255") == 0, "1255 from token");
+    /* GBK "zhong wen zi mu ce shi" named .chs. */
+    const char gbk[] = "\xD6\xD0\xCE\xC4\xD7\xD6\xC4\xBB\xB2\xE2\xCA\xD4";
+    TEST_ASSERT(conv(gbk, 12, "Movie.chs.srt", &name) ==
+                "\xE4\xB8\xAD\xE6\x96\x87\xE5\xAD\x97\xE5\xB9\x95\xE6\xB5\x8B\xE8\xAF\x95", "gbk text");
+    TEST_ASSERT(strcmp(name, "GBK") == 0, "gbk name");
+    /* A DBCS name that lies about two bytes falls back to the byte guess. */
+    conv("\xE9t\xE9", 3, "Movie.jpn.srt", &name);
+    TEST_ASSERT(strcmp(name, "Shift-JIS") != 0, "lying name ignored");
+    /* Latin-1-ish text with no hint still converts to valid UTF-8. */
+    static const char latin[] = "Caf\xE9 cr\xE8me br\xFBl\xE9" "e";
+    std::string s = conv(latin, sizeof latin - 1, NULL, &name);
+    TEST_ASSERT(s.find("Caf") == 0 && s.size() > 18, "single byte guess");
+    TEST_PASS();
+}
+
+/* ---- HLS ---------------------------------------------------------------- */
+
+std::string join(const char *base, const char *ref)
+{
+    char out[512];
+    if (evo_hls_join_url(base, ref, out, sizeof out) != 0) return "<err>";
+    return out;
+}
+
+void hls_join_url()
+{
+    TEST_START("HLS: RFC 3986 URL join");
+    const char *b = "http://h.tv:8080/live/ch/master.m3u8?tok=1";
+    TEST_ASSERT(join(b, "https://cdn/x.m3u8") == "https://cdn/x.m3u8", "absolute");
+    TEST_ASSERT(join(b, "//cdn/x.m3u8") == "http://cdn/x.m3u8", "scheme-relative");
+    TEST_ASSERT(join(b, "/root/x.m3u8") == "http://h.tv:8080/root/x.m3u8", "root-relative");
+    TEST_ASSERT(join(b, "720/x.m3u8") == "http://h.tv:8080/live/ch/720/x.m3u8", "dir-relative");
+    TEST_ASSERT(join(b, "../other/x.m3u8") == "http://h.tv:8080/live/other/x.m3u8", "dot-dot");
+    TEST_ASSERT(join(b, "./a/./b.m3u8") == "http://h.tv:8080/live/ch/a/b.m3u8", "dot");
+    TEST_ASSERT(join(b, "?tok=2") == "http://h.tv:8080/live/ch/master.m3u8?tok=2", "query only");
+    TEST_ASSERT(join("http://h.tv", "x.m3u8") == "http://h.tv/x.m3u8", "base without path");
+    TEST_ASSERT(join("not a url", "x.m3u8") == "<err>", "bad base");
+    char tiny[8];
+    TEST_ASSERT(evo_hls_join_url(b, "720/x.m3u8", tiny, sizeof tiny) != 0, "too small");
+    TEST_PASS();
+}
+
+void hls_parse_master()
+{
+    TEST_START("HLS: master playlist variants, order, labels");
+    const char *m =
+        "#EXTM3U\n"
+        "#EXT-X-VERSION:6\n"
+        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"en\",URI=\"audio.m3u8\"\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS=\"avc1.4d401e,mp4a.40.2\"\n"
+        "360/index.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS=\"hvc1.2.4.L123,ec-3\"\r\n"
+        "1080/index.m3u8\r\n"
+        "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=100000,URI=\"iframe.m3u8\"\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.2\"\n"
+        "audio_only.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=2400000\n"
+        "https://cdn.example/x.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n"
+        "360/index.m3u8\n";                          /* duplicate URL: dropped */
+    evo_stream_choice_t c[EVO_HLS_MAX_VARIANTS];
+    int n = evo_hls_parse_master(m, strlen(m), "http://h.tv/live/master.m3u8", c, EVO_HLS_MAX_VARIANTS);
+    TEST_ASSERT(n == 4, "count");
+    TEST_ASSERT(strcmp(c[0].label, "1080p") == 0 && c[0].height == 1080 && c[0].width == 1920, "best first");
+    TEST_ASSERT(strcmp(c[0].url, "http://h.tv/live/1080/index.m3u8") == 0, "resolved url");
+    TEST_ASSERT(strcmp(c[0].video_codec, "hevc") == 0 && strcmp(c[0].audio_codec, "eac3") == 0, "codecs");
+    TEST_ASSERT(strcmp(c[0].container, "hls") == 0, "container");
+    TEST_ASSERT(strcmp(c[1].label, "360p") == 0 && strcmp(c[1].video_codec, "h264") == 0, "second");
+    TEST_ASSERT(strcmp(c[2].label, "2.4 Mbps") == 0, "bitrate label");
+    TEST_ASSERT(strcmp(c[3].label, "Audio only") == 0 && strcmp(c[3].audio_codec, "aac") == 0, "audio last");
+
+    TEST_ASSERT(evo_hls_parse_master(m, strlen(m), "http://h.tv/m.m3u8", c, 2) == 2, "max respected");
+
+    const char *media = "#EXTM3U\n#EXTINF:6.0,\nseg1.ts\n#EXTINF:6.0,\nseg2.ts\n";
+    TEST_ASSERT(evo_hls_parse_master(media, strlen(media), "http://h.tv/m.m3u8", c, 6) == 0, "media playlist");
+    TEST_ASSERT(evo_hls_parse_master("", 0, "http://h.tv/m.m3u8", c, 6) == 0, "empty");
+    TEST_PASS();
+}
+
+} // namespace
+
+extern "C" void test_cov_text(void)
+{
+    text_reader_load_and_fold();
+    text_reader_errors();
+    text_reader_wrap_and_scroll();
+    text_reader_truncates_big_file();
+    charset_unicode_forms();
+    charset_code_pages();
+    hls_join_url();
+    hls_parse_master();
+}

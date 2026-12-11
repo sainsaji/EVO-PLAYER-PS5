@@ -64,17 +64,17 @@ SRCS=(
     "${ADDONS}/src/evo_provider_mgr.c"
     "${ADDONS}/src/evo_provider_bundle.c"
     "${ADDONS}/src/provider_iptv.c"
-    "${ADDONS}/src/provider_xtream.c"
-    "${ADDONS}/src/xtream_epg.c"
+    "${REPO_ROOT}/tests/test_cov_xtream.c"   # includes provider_xtream.c to reach its statics
+    "${REPO_ROOT}/tests/test_cov_xtream_epg.c"   # includes xtream_epg.c to reach its statics
     "${MEDIA}/src/evo_audio_gain.c"
     "${MEDIA}/src/evo_langpref.c"
     "${ADDONS}/src/provider_emby.c"
     "${ADDONS}/src/provider_jellyfin.c"
-    "${ADDONS}/src/provider_plex.c"
+    "${REPO_ROOT}/tests/test_cov_plex.c"   # includes provider_plex.c to reach its statics
     "${ADDONS}/src/provider_nuvio.c"
-    "${ADDONS}/src/provider_stremio.c"
+    "${REPO_ROOT}/tests/test_cov_stremio.c"   # includes provider_stremio.c to reach its statics
     "${ADDONS}/src/evo_online_subs.c"
-    "${ADDONS}/src/evo_stremio_account.c"
+    "${REPO_ROOT}/tests/test_cov_stremio_account.c"   # includes evo_stremio_account.c (network shim)
     "${MEDIA}/src/evo_langname.c"
     "${EVO}/src/evo_favorites.c"
     "${EVO}/src/evo_recent.c"
@@ -102,13 +102,21 @@ SRCS=(
     "${REPO_ROOT}/tests/test_dovi_fel.cpp"
     "${MEDIA}/src/evo_dovi_fel.c"
     "${REPO_ROOT}/tests/test_cast_dial.cpp"
-    "${EVO}/src/evo_cast_receiver.c"
+    "${REPO_ROOT}/tests/test_cov_cast.c"   # includes evo_cast_receiver.c to reach its statics
     # The cast receiver plays links through the full-length resolver, which
     # runs yt-dlp's solver in QuickJS (the engine itself is not tested here).
     "${REPO_ROOT}/tests/test_yt_link.cpp"
     "${ADDONS}/src/evo_yt_link.c"
     "${ADDONS}/src/evo_ytjs_blob.c"
     "${ADDONS}/src/quickjs-amalgam.c"
+    # Pure text helpers: reader, subtitle charset, HLS master playlists.
+    "${REPO_ROOT}/tests/test_cov_text.cpp"
+    "${REPO_ROOT}/tests/test_cov_ui.c"
+    "${REPO_ROOT}/tests/test_http_stub.c"
+    "${REPO_ROOT}/tests/test_cov_net.c"
+    "${REPO_ROOT}/tests/test_cov_emby.c"
+    "${MEDIA}/src/evo_charset.c"
+    "${ADDONS}/src/evo_hls_variants.c"
 )
 
 # Version from the same file package-app.sh and release.yml use, rather than a

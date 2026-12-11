@@ -1443,6 +1443,16 @@ extern void test_smb_url_decoder(void);
 extern void test_smb_url_parsing(void);
 extern void test_smb_recent_and_favorites(void);
 extern void test_smb_attach_credentials(void);
+extern void test_cov_text(void);        /* text reader, charset, HLS master */
+extern void test_cov_plex(void);        /* Plex parsers (includes provider_plex.c) */
+extern void test_cov_stremio(void);     /* Stremio addon engine (includes provider_stremio.c) */
+extern void test_cov_xtream_epg(void);  /* Xtream guide scan (includes xtream_epg.c) */
+extern void test_cov_xtream(void);      /* Xtream provider parsing (includes provider_xtream.c) */
+extern void test_cov_ui(void);          /* tests/test_cov_ui.c: focus, nav, layout, theme, draw, langname */
+extern void test_cov_net(void);         /* tests/test_cov_net.c: evo_net against a local stub server */
+extern void test_cov_cast(void);        /* tests/test_cov_cast.c: DIAL routes, Lounge chunks, YouTube MPD */
+extern void test_cov_emby(void);        /* tests/test_cov_emby.c: Emby and Jellyfin against a stub server */
+extern void test_cov_stremio_account(void); /* tests/test_cov_stremio_account.c: link code, pulls, progress */
 
 /* ==========================================================================
  * Main Test Runner Entrypoint
@@ -1489,6 +1499,16 @@ int main(void)
     test_online_subtitles_registry();
     test_stremio_account_helpers();
     test_stremio_stream_ranking();
+    test_cov_text();
+    test_cov_plex();
+    test_cov_stremio();
+    test_cov_xtream_epg();
+    test_cov_xtream();
+    test_cov_ui();
+    test_cov_net();
+    test_cov_cast();
+    test_cov_emby();
+    test_cov_stremio_account();
 
     printf("\n----------------------------------------------------------------------\n");
     printf("  Results: %d/%d passed (%d failed)\n",
