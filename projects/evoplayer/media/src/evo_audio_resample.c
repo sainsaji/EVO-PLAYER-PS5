@@ -216,6 +216,21 @@ int prospero_audio_resampler_configure(
         0
     );
 
+    /* The port is S16, so a 24-bit source (TrueHD, DTS-HD MA, FLAC) and
+     * every float decoder output (AC-3, E-AC-3, DTS, AAC, Opus) lose their
+     * low bits here. Without dither swresample rounds them, and the rounding
+     * error follows the signal: quiet passages and fade-outs carry
+     * distortion instead of a flat noise floor. High-passed triangular (TPDF)
+     * dither turns it into steady noise around -93 dBFS, pushed above the
+     * band the ear is most sensitive to. It only acts when the input has more
+     * bits than S16, so 16-bit sources pass through unchanged. */
+    av_opt_set_int(
+        prospero_audio_swr,
+        "dither_method",
+        SWR_DITHER_TRIANGULAR_HIGHPASS,
+        0
+    );
+
     av_opt_set_double(
         prospero_audio_swr,
         "center_mix_level",
