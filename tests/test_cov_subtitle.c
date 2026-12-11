@@ -1,0 +1,1135 @@
+/*
+ * tests/test_cov_subtitle.c - subtitles (media/src/evo_subtitle.c): external
+ * SRT files (parse, clean-up, sidecar pick, delete), embedded text tracks
+ * (track choice, SubRip / ASS / PGS cues, the secondary track), the picker's
+ * sample lines and auto-sync.
+ *
+ * The product file is included so its statics are reachable. FFmpeg is not
+ * linked on the host: the handful of calls evo_subtitle.c makes are faked
+ * below (dictionary lookup, decoder open/close, subtitle decode), and the
+ * headers come from the PS5 SDK through -idirafter (see run_tests.sh).
+ */
+
+#include "../projects/evoplayer/media/src/evo_subtitle.c"
+
+#include "evo_langpref.h"
+#include "evo_data_path.h"
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+extern int g_tests_run;
+extern int g_tests_passed;
+extern int g_tests_failed;
+extern char g_test_last_toast[256];
+
+#define TEST_START(name) do { g_tests_run++; printf("  RUN  %-50s", name); fflush(stdout); } while (0)
+#define TEST_PASS() do { g_tests_passed++; printf(" [ PASS ]\n"); } while (0)
+#define TEST_FAIL(reason) do { g_tests_failed++; printf(" [ FAIL ] (%s at line %d)\n", reason, __LINE__); } while (0)
+#define TEST_ASSERT(cond, reason) do { if (!(cond)) { TEST_FAIL(reason); return; } } while (0)
+
+#define SB_DIR "/tmp/evo_cov_sub"
+
+/* ---- player globals evo_subtitle.c reads (main.c owns them in the app) ---- */
+int              screen;
+int              player_paused;
+double           video_clock_seconds;
+AVFormatContext *play_fmt;
+AVCodecContext  *audio_ctx;
+double           requested_resume_seek_pos;
+long long        controls_last_used_ms;
+int              audio_stream_index = -1;
+int              audio_handle;
+volatile double  audio_clock_seconds;
+
+static int    sb_start_rc = 1;
+static int    sb_start_calls;
+static char   sb_start_path[512];
+static double sb_start_pos;
+
+int start_video_playback_at(const char *path, double resume_seconds)
+{
+    sb_start_calls++;
+    snprintf(sb_start_path, sizeof sb_start_path, "%s", path);
+    sb_start_pos = resume_seconds;
+    player_paused = 0;               /* a fresh open starts playing */
+    return sb_start_rc;
+}
+
+/* ---- auto-sync worker (evo_subsync.c needs FFmpeg's audio decoders) ---- */
+static int    ss_running, ss_progress, ss_start_rc = 1, ss_start_calls, ss_cancel_calls;
+static int    ss_sub_stream, ss_cue_count;
+static double ss_first_start;
+static int    ss_have_result;
+static evo_subsync_result_t ss_result;
+
+int evo_subsync_start(const char *media_path, int audio_stream, int sub_stream,
+                      const double *cue_start, const double *cue_end, int cue_count)
+{
+    (void)media_path; (void)audio_stream; (void)cue_end;
+    ss_start_calls++;
+    ss_sub_stream = sub_stream;
+    ss_cue_count = cue_count;
+    ss_first_start = cue_start && cue_count > 0 ? cue_start[0] : -1.0;
+    if (ss_start_rc)
+        ss_running = 1;
+    return ss_start_rc;
+}
+void evo_subsync_cancel(void) { ss_cancel_calls++; ss_running = 0; }
+int  evo_subsync_running(void) { return ss_running; }
+int  evo_subsync_progress(void) { return ss_progress; }
+int  evo_subsync_take_result(evo_subsync_result_t *out)
+{
+    if (!ss_have_result)
+        return 0;
+    ss_have_result = 0;
+    *out = ss_result;
+    return 1;
+}
+int evo_subsync_path_supported(const char *media_path)
+{
+    return media_path && media_path[0] && !strstr(media_path, "://");
+}
+const char *evo_subsync_ratio_label(double scale)
+{
+    return (scale > 1.04 && scale < 1.05) ? "25->23.976 fps" : NULL;
+}
+
+/* ---- FFmpeg stand-ins ---- */
+struct AVDictionary {
+    int count;
+    AVDictionaryEntry e[6];
+    char store[6][2][64];
+};
+
+AVDictionaryEntry *av_dict_get(const AVDictionary *m, const char *key,
+                               const AVDictionaryEntry *prev, int flags)
+{
+    if (!m || !key)
+        return NULL;
+    int i = prev ? (int)(prev - m->e) + 1 : 0;
+    for (; i < m->count; i++) {
+        const char *k = m->e[i].key;
+        int hit = (flags & AV_DICT_IGNORE_SUFFIX) ? strncasecmp(k, key, strlen(key)) == 0
+                                                  : strcasecmp(k, key) == 0;
+        if (hit)
+            return (AVDictionaryEntry *)&m->e[i];
+    }
+    return NULL;
+}
+
+static AVCodec sb_codec;
+static int sb_no_decoder, sb_alloc_fail, sb_params_rc, sb_open_rc;
+static int sb_free_calls, sb_flush_calls, sb_decode_rc, sb_got = 1, sb_subfree_calls;
+static AVSubtitle sb_next;           /* what the next decode returns */
+
+const AVCodec *avcodec_find_decoder(enum AVCodecID id)
+{
+    (void)id;
+    return sb_no_decoder ? NULL : &sb_codec;
+}
+AVCodecContext *avcodec_alloc_context3(const AVCodec *codec)
+{
+    (void)codec;
+    return sb_alloc_fail ? NULL : (AVCodecContext *)calloc(1, sizeof(AVCodecContext));
+}
+int avcodec_parameters_to_context(AVCodecContext *c, const AVCodecParameters *par)
+{
+    c->width = par->width;
+    c->height = par->height;
+    return sb_params_rc;
+}
+int avcodec_open2(AVCodecContext *c, const AVCodec *codec, AVDictionary **options)
+{
+    (void)c; (void)codec; (void)options;
+    return sb_open_rc;
+}
+void avcodec_free_context(AVCodecContext **c)
+{
+    sb_free_calls++;
+    free(*c);
+    *c = NULL;
+}
+void avcodec_flush_buffers(AVCodecContext *c) { (void)c; sb_flush_calls++; }
+const char *avcodec_get_name(enum AVCodecID id)
+{
+    switch (id) {
+    case AV_CODEC_ID_SUBRIP: return "subrip";
+    case AV_CODEC_ID_ASS: return "ass";
+    case AV_CODEC_ID_HDMV_PGS_SUBTITLE: return "hdmv_pgs_subtitle";
+    default: return "unknown";
+    }
+}
+int avcodec_decode_subtitle2(AVCodecContext *c, AVSubtitle *sub, int *got, const AVPacket *pkt)
+{
+    (void)c; (void)pkt;
+    *sub = sb_next;
+    *got = sb_got;
+    return sb_decode_rc;
+}
+void avsubtitle_free(AVSubtitle *sub) { sb_subfree_calls++; memset(sub, 0, sizeof *sub); }
+
+/* ---- helpers ---- */
+static void sb_dict_set(AVDictionary *d, const char *k, const char *v)
+{
+    int i = d->count++;
+    snprintf(d->store[i][0], 64, "%s", k);
+    snprintf(d->store[i][1], 64, "%s", v);
+    d->e[i].key = d->store[i][0];
+    d->e[i].value = d->store[i][1];
+}
+
+/* A stream: type, codec, language ("" none), title ("" none), disposition,
+ * NUMBER_OF_FRAMES tag (NULL none). */
+static AVStream *sb_stream(enum AVMediaType type, enum AVCodecID id, const char *lang,
+                           const char *title, int disposition, const char *frames)
+{
+    AVStream *s = (AVStream *)calloc(1, sizeof *s);
+    s->codecpar = (AVCodecParameters *)calloc(1, sizeof *s->codecpar);
+    s->codecpar->codec_type = type;
+    s->codecpar->codec_id = id;
+    s->codecpar->width = 1920;
+    s->codecpar->height = 1080;
+    s->time_base = (AVRational){1, 1000};
+    s->disposition = disposition;
+    AVDictionary *d = (AVDictionary *)calloc(1, sizeof *d);
+    if (lang[0]) sb_dict_set(d, "language", lang);
+    if (title[0]) sb_dict_set(d, "title", title);
+    if (frames) sb_dict_set(d, "NUMBER_OF_FRAMES-eng", frames);
+    s->metadata = d;
+    return s;
+}
+
+static AVFormatContext *sb_format(int n, AVStream **streams)
+{
+    AVFormatContext *f = (AVFormatContext *)calloc(1, sizeof *f);
+    f->nb_streams = (unsigned)n;
+    f->streams = (AVStream **)calloc((size_t)n, sizeof(AVStream *));
+    for (int i = 0; i < n; i++) {
+        f->streams[i] = streams[i];
+        f->streams[i]->index = i;
+    }
+    return f;
+}
+
+static void sb_format_free(AVFormatContext *f)
+{
+    if (!f) return;
+    for (unsigned i = 0; i < f->nb_streams; i++) {
+        free(f->streams[i]->metadata);
+        free(f->streams[i]->codecpar);
+        free(f->streams[i]);
+    }
+    free(f->streams);
+    free(f);
+}
+
+static void sb_write(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "wb");
+    if (f) { fputs(text, f); fclose(f); }
+}
+
+/* A SubRip packet on `stream` at `pts` ms lasting `dur` ms. */
+static void sb_text_packet(int stream, int64_t pts, int64_t dur, const char *text)
+{
+    AVPacket p;
+    memset(&p, 0, sizeof p);
+    p.stream_index = stream;
+    p.pts = pts;
+    p.dts = pts;
+    p.duration = dur;
+    p.data = (uint8_t *)text;
+    p.size = text ? (int)strlen(text) : 0;
+    prospero_embedded_subtitle_decode_packet(&p);
+}
+
+static void sb_reset_state(void)
+{
+    prospero_embedded_subtitle_close();
+    prospero_subtitle_clear();
+    prospero_subtitle_use_external = 0;
+    prospero_subtitle_enabled = 1;
+    prospero_subtitle_requested_stream = -2;
+    prospero_secondary_subtitle_requested = PROSPERO_SECONDARY_NONE;
+    prospero_secondary_use_external = 0;
+    sb_no_decoder = sb_alloc_fail = sb_params_rc = sb_open_rc = 0;
+    sb_decode_rc = 0;
+    sb_got = 1;
+    memset(&sb_next, 0, sizeof sb_next);
+    play_fmt = NULL;
+    audio_stream_index = -1;
+    evo_langpref_set_subtitle("");
+    current_media_path[0] = 0;
+    g_test_last_toast[0] = 0;
+}
+
+static const char *SB_SRT =
+    "1\n"
+    "00:00:01,000 --> 00:00:02,500\n"
+    "<i>Hello</i> &amp; {\\an8}world\n"
+    "\n"
+    "2\n"
+    "00:00:03.000 --> 00:00:04,000\n"
+    "Line one\\Nnext\n"
+    "second &lt;x&gt;&nbsp;y\n"
+    "\n"
+    "3\n"
+    "bad timing line\n"
+    "skip me\n"
+    "\n"
+    "00:00:05,000 --> 00:00:06,000\n"
+    "\xE2\x80\x9CQuote\xE2\x80\x9D \xE2\x80\x93 it\xE2\x80\x99s\xE2\x80\xA6\n"
+    "\n"
+    "4\n"
+    "00:00:07,000 --> 00:00:06,000\n"
+    "backwards\n"
+    "\n"
+    "5\n"
+    "00:00:08,000 --> 00:00:09,000\n"
+    "<b></b>\n"
+    "\n"
+    "6\r\n"
+    "00:00:10,000 --> 00:00:11,000\r\n"
+    "\ttabbed\ttext caf\xC3\xA9 a\xC2\xA0" "b  \r\n";
+
+static void sb_srt(void)
+{
+    TEST_START("Subtitles: SRT parse, tags, entities, punctuation");
+    sb_reset_state();
+    mkdir(SB_DIR, 0755);
+    sb_write(SB_DIR "/a.srt", SB_SRT);
+
+    int n = prospero_subtitle_load_external(SB_DIR "/a.srt");
+    TEST_ASSERT(n == 4 && prospero_subtitle_count == 4, "four usable cues");
+    TEST_ASSERT(!strcmp(g_test_last_toast, "SUBTITLES|Loaded 4 cues"), "toast");
+    TEST_ASSERT(!strcmp(prospero_subtitle_external_path(), SB_DIR "/a.srt"), "path kept");
+
+    const ProsperoSubtitleCue *c = prospero_subtitle_active_cue(1.5);
+    TEST_ASSERT(c && !strcmp(c->text, "Hello & world"), "tags and &amp; removed");
+    TEST_ASSERT(!prospero_subtitle_active_cue(2.7), "gap between cues");
+    c = prospero_subtitle_active_cue(3.5);
+    TEST_ASSERT(c && !strcmp(c->text, "Line one\nnext\nsecond <x> y"), "\\N, two lines, &lt; &gt; &nbsp;");
+    c = prospero_subtitle_active_cue(5.5);
+    TEST_ASSERT(c && !strcmp(c->text, "\"Quote\" - it's..."), "curly quotes, dash, ellipsis folded");
+    c = prospero_subtitle_active_cue(10.5);
+    TEST_ASSERT(c && !strcmp(c->text, "tabbed text caf\xC3\xA9 a b"), "tabs, CRLF, UTF-8 kept, NBSP");
+    TEST_ASSERT(!prospero_subtitle_active_cue(8.5), "a cue that cleans to nothing is dropped");
+    TEST_ASSERT(!prospero_subtitle_active_cue(100.0), "after the last cue");
+
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/missing.srt") == 0, "missing file");
+    sb_write(SB_DIR "/empty.srt", "1\nno timing here\n\n");
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/empty.srt") == 0, "no cues");
+
+    /* A file longer than the table keeps the first 2048 cues. */
+    FILE *f = fopen(SB_DIR "/long.srt", "wb");
+    for (int i = 0; i < 2100 && f; i++)
+        fprintf(f, "%d\n00:%02d:%02d,000 --> 00:%02d:%02d,500\nline %d\n\n",
+                i + 1, i / 60, i % 60, i / 60, i % 60, i);
+    if (f) fclose(f);
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/long.srt") == 2048, "capped at 2048");
+    c = prospero_subtitle_active_cue(2047.2);
+    TEST_ASSERT(c && !strcmp(c->text, "line 2047"), "binary search over the long table");
+
+    char t[32] = "  x \r\n";
+    prospero_subtitle_trim(t);
+    prospero_subtitle_trim(NULL);
+    TEST_ASSERT(!strcmp(t, "x"), "trim");
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static void sb_sidecar(void)
+{
+    TEST_START("Subtitles: sidecar subtitle picked for a movie");
+    sb_reset_state();
+    mkdir(SB_DIR, 0755);
+    mkdir(SB_DIR "/m", 0755);
+    const char *cue = "1\n00:00:01,000 --> 00:00:02,000\n%s\n";
+    char body[128];
+    snprintf(body, sizeof body, cue, "plain");   sb_write(SB_DIR "/m/Movie.srt", body);
+    snprintf(body, sizeof body, cue, "english"); sb_write(SB_DIR "/m/Movie.en.srt", body);
+    snprintf(body, sizeof body, cue, "french");  sb_write(SB_DIR "/m/Movie.fr.srt", body);
+    snprintf(body, sizeof body, cue, "other");   sb_write(SB_DIR "/m/Moviegoer.srt", body);
+
+    /* BUG #336 (1): Movie.srt should win in Auto (rank 10 over .en's 5). The
+     * scan skips names no longer than "<stem>.srt" (nl <= stem + 4), so the
+     * exact sidecar is never seen while any other match exists. */
+    TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m/Movie.mkv") == 1, "auto: loads one");
+    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "english"), "auto: Movie.en.srt (bug #336)");
+
+    evo_langpref_set_subtitle("fra");
+    TEST_ASSERT(!strcmp(evo_langpref_subtitle(), "fra"), "preference set");
+    TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m/Movie.mkv") == 1, "pref: loads one");
+    /* BUG #336 (2): the preferred language should win (Movie.fr.srt). The scan
+     * tests evo_lang_normalize() == 0, but it returns 1 for a known language,
+     * so the preference is never seen. */
+    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "english"), "pref: still English (bug #336)");
+
+    mkdir(SB_DIR "/m2", 0755);
+    snprintf(body, sizeof body, cue, "english"); sb_write(SB_DIR "/m2/Film.en.srt", body);
+    snprintf(body, sizeof body, cue, "french");  sb_write(SB_DIR "/m2/Film.fr.srt", body);
+    TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m2/Film.mkv") == 1, "two languages");
+    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "english"), "pref fra: en (bug #336)");
+    evo_langpref_set_subtitle("");
+    TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m2/Film.mkv") == 1 &&
+                !strcmp(prospero_subtitle_active_cue(1.5)->text, "english"), "auto: .en beats other tags");
+
+    mkdir(SB_DIR "/m3", 0755);
+    snprintf(body, sizeof body, cue, "aliens"); sb_write(SB_DIR "/m3/Aliens.srt", body);
+    /* BUG #336 (3): Alien.mkv has no subtitle, but Aliens.srt starts with
+     * "Alien" and ends in .srt, so the other film's subtitles load. */
+    TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m3/Alien.mkv") == 1 &&
+                !strcmp(prospero_subtitle_active_cue(1.5)->text, "aliens"), "another film's SRT (bug #336)");
+
+    mkdir(SB_DIR "/m4", 0755);
+    snprintf(body, sizeof body, cue, "show"); sb_write(SB_DIR "/m4/Show.srt", body);
+    TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m4/Show.mp4") == 1 &&
+                !strcmp(prospero_subtitle_active_cue(1.5)->text, "show"), "only the exact sidecar: found by the fallback");
+    TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m4/None.mp4") == 0 &&
+                prospero_subtitle_count == 0 && !prospero_subtitle_external_path()[0], "no sidecar: cleared");
+    TEST_ASSERT(prospero_subtitle_load_for_media("smb://host/share/x.mkv") == 0, "network path: nothing");
+    TEST_ASSERT(prospero_subtitle_load_for_media(NULL) == 0, "no path");
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static void sb_delete(void)
+{
+    TEST_START("Subtitles: unload and delete only EVO's own files");
+    sb_reset_state();
+    TEST_ASSERT(prospero_subtitle_external_delete() == 0, "nothing loaded");
+    const char *srt = "1\n00:00:01,000 --> 00:00:02,000\nx\n";
+
+    if (!getenv("EVO_DATA_DIR_OVERRIDE")) {     /* the runner sets it; a lone run may not */
+        setenv("EVO_DATA_DIR_OVERRIDE", "/tmp/evo_test_data", 1);
+        evo_data_path_rebind();
+    }
+    char dl[512];
+    snprintf(dl, sizeof dl, "%s", evo_data_path("websub"));
+    mkdir(evo_data_path(""), 0755);
+    mkdir(dl, 0755);
+    snprintf(dl, sizeof dl, "%s", evo_data_path("websub/cov_dl.srt"));
+    sb_write(dl, srt);
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(dl) == 1, "downloaded file loads");
+    prospero_subtitle_use_external = 1;
+    TEST_ASSERT(prospero_subtitle_external_delete() == 1 && access(dl, F_OK) != 0, "download deleted");
+    TEST_ASSERT(prospero_subtitle_count == 0 && !prospero_subtitle_enabled &&
+                !prospero_subtitle_use_external, "track off");
+
+    mkdir(SB_DIR "/d", 0755);
+    snprintf(current_media_path, 512, "%s", SB_DIR "/d/Film.mkv");
+    sb_write(SB_DIR "/d/Film.en.srt", srt);
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/d/Film.en.srt") == 1, "sidecar loads");
+    TEST_ASSERT(prospero_subtitle_external_delete() == 1 && access(SB_DIR "/d/Film.en.srt", F_OK) != 0,
+                "<movie>.<lang>.srt deleted");
+    sb_write(SB_DIR "/d/Film.srt", srt);
+    prospero_subtitle_load_file_quiet(SB_DIR "/d/Film.srt");
+    TEST_ASSERT(prospero_subtitle_external_delete() == 1 && access(SB_DIR "/d/Film.srt", F_OK) != 0,
+                "<movie>.srt deleted");
+
+    sb_write(SB_DIR "/d/Notes.srt", srt);
+    prospero_subtitle_load_file_quiet(SB_DIR "/d/Notes.srt");
+    TEST_ASSERT(prospero_subtitle_external_delete() == 1 && access(SB_DIR "/d/Notes.srt", F_OK) == 0,
+                "a file the user picked is unloaded, not deleted");
+    TEST_ASSERT(prospero_subtitle_count == 0, "unloaded");
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static void sb_controls(void)
+{
+    TEST_START("Subtitles: delay, frame-rate scale, on/off");
+    sb_reset_state();
+    prospero_subtitle_nudge_delay(250);
+    TEST_ASSERT(prospero_subtitle_delay_ms == 250 && !strcmp(g_test_last_toast, "SUB DELAY|+250 ms"), "+250");
+    prospero_subtitle_nudge_delay(-250);
+    TEST_ASSERT(!strcmp(g_test_last_toast, "SUB DELAY|0 ms (sync)"), "back to 0");
+    prospero_subtitle_nudge_delay(-100000);
+    TEST_ASSERT(prospero_subtitle_delay_ms == -PROSPERO_SUBTITLE_MAX_DELAY_MS, "clamped low");
+    prospero_subtitle_nudge_delay(300000);
+    TEST_ASSERT(prospero_subtitle_delay_ms == PROSPERO_SUBTITLE_MAX_DELAY_MS, "clamped high");
+
+    prospero_secondary_nudge_delay(100);
+    TEST_ASSERT(prospero_secondary_delay_ms == 100 && !strcmp(g_test_last_toast, "2ND SUB DELAY|+100 ms"), "2nd +100");
+    prospero_secondary_nudge_delay(-100);
+    TEST_ASSERT(!strcmp(g_test_last_toast, "2ND SUB DELAY|0 ms (sync)"), "2nd 0");
+    prospero_secondary_nudge_delay(-999999);
+    TEST_ASSERT(prospero_secondary_delay_ms == -PROSPERO_SUBTITLE_MAX_DELAY_MS, "2nd clamp low");
+    prospero_secondary_nudge_delay(9999999);
+    TEST_ASSERT(prospero_secondary_delay_ms == PROSPERO_SUBTITLE_MAX_DELAY_MS, "2nd clamp high");
+
+    prospero_subtitle_delay_ms = 500;
+    prospero_subtitle_time_scale = 2.0;
+    prospero_subtitle_use_external = 1;
+    TEST_ASSERT(prospero_subtitle_position(10.0) == 19.5, "SRT: scale then delay");
+    prospero_subtitle_use_external = 0;
+    TEST_ASSERT(prospero_subtitle_position(10.0) == 9.5, "embedded: no scale");
+    TEST_ASSERT(prospero_subtitle_position(0.1) == 0.0, "never negative");
+
+    int cancels = ss_cancel_calls;
+    prospero_subtitle_clear();
+    TEST_ASSERT(prospero_subtitle_delay_ms == 0 && prospero_subtitle_time_scale == 1.0 &&
+                prospero_secondary_delay_ms == 0 && ss_cancel_calls == cancels + 1, "clear resets sync");
+
+    prospero_subtitle_enabled = 1;
+    prospero_subtitle_toggle();
+    TEST_ASSERT(!prospero_subtitle_enabled && !strcmp(g_test_last_toast, "SUBTITLES|NO SUPPORTED TEXT TRACK"), "no track");
+    prospero_subtitle_count = 3;
+    prospero_subtitle_toggle();
+    TEST_ASSERT(prospero_subtitle_enabled && !strcmp(g_test_last_toast, "SUBTITLES|ON"), "on");
+    prospero_subtitle_toggle();
+    TEST_ASSERT(!prospero_subtitle_enabled && !strcmp(g_test_last_toast, "SUBTITLES|OFF"), "off");
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static void sb_choice(void)
+{
+    TEST_START("Subtitles: embedded track choice and stream facts");
+    sb_reset_state();
+    AVStream *s[6] = {
+        sb_stream(AVMEDIA_TYPE_VIDEO, AV_CODEC_ID_HEVC, "", "", 0, NULL),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_SUBRIP, "eng", "", AV_DISPOSITION_DEFAULT, "2"),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_SUBRIP, "eng", "", 0, "800"),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_ASS, "fre", "Commentary", 0, NULL),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_DVD_SUBTITLE, "eng", "", 0, NULL),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_SUBRIP, "eng", "English SDH", AV_DISPOSITION_HEARING_IMPAIRED, "30"),
+    };
+    AVFormatContext *f = sb_format(6, s);
+
+    TEST_ASSERT(prospero_subtitle_declared_cues(s[1]) == 2 && prospero_subtitle_declared_cues(s[2]) == 800, "cue counts");
+    TEST_ASSERT(prospero_subtitle_declared_cues(s[3]) == -1 && prospero_subtitle_declared_cues(NULL) == -1, "untagged");
+    sb_dict_set(s[0]->metadata, "NUMBER_OF_FRAMES", "-5");
+    TEST_ASSERT(prospero_subtitle_declared_cues(s[0]) == -1, "negative count ignored");
+    TEST_ASSERT(prospero_subtitle_stream_rank(s[2]) == 2 && prospero_subtitle_stream_rank(s[3]) == 0 &&
+                prospero_subtitle_stream_rank(NULL) == 0, "rank");
+    TEST_ASSERT(!prospero_subtitle_stream_is_forced(s[2]) && !prospero_subtitle_stream_is_forced(NULL), "not forced");
+    TEST_ASSERT(prospero_embedded_subtitle_supported(AV_CODEC_ID_MOV_TEXT) &&
+                !prospero_embedded_subtitle_supported(AV_CODEC_ID_HDMV_PGS_SUBTITLE) &&
+                prospero_embedded_subtitle_is_bitmap(AV_CODEC_ID_HDMV_PGS_SUBTITLE), "codec kinds");
+
+    TEST_ASSERT(prospero_embedded_subtitle_open(NULL) == 0, "no file");
+    /* The default English track holds two cues: the 800-cue one wins. */
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 2,
+                "full track over the near-empty default");
+    TEST_ASSERT(!strcmp(g_test_last_toast, "EMBEDDED SUBTITLES|eng / subrip") && dbg_sub_cid == AV_CODEC_ID_SUBRIP, "toast");
+    TEST_ASSERT(prospero_embedded_subtitle_ctx == NULL, "SubRip needs no decoder");
+
+    prospero_subtitle_requested_stream = 3;
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 3 &&
+                prospero_embedded_subtitle_ctx != NULL, "requested ASS track, decoder open");
+    TEST_ASSERT(!strcmp(g_test_last_toast, "EMBEDDED SUBTITLES|fre / ass"), "ASS toast");
+    prospero_subtitle_requested_stream = 4;     /* DVD pictures: not a track EVO shows */
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 2,
+                "unsupported request falls back to the best");
+    prospero_subtitle_requested_stream = 99;
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 2, "out of range");
+
+    prospero_subtitle_requested_stream = 3;
+    sb_no_decoder = 1;
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 0 && prospero_embedded_subtitle_stream_index == -1, "no decoder");
+    TEST_ASSERT(!strcmp(g_test_last_toast, "SUBTITLES|TEXT DECODER NOT FOUND"), "told");
+    sb_no_decoder = 0;
+    int frees = sb_free_calls;
+    sb_open_rc = -1;
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 0 && sb_free_calls == frees + 1 &&
+                !strcmp(g_test_last_toast, "SUBTITLES|TEXT DECODER FAILED"), "open fails, context freed");
+    sb_open_rc = 0;
+    sb_params_rc = -1;
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 0, "parameters fail");
+    sb_params_rc = 0;
+    sb_alloc_fail = 1;
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 0, "allocation fails");
+    sb_alloc_fail = 0;
+    prospero_subtitle_requested_stream = -2;
+    prospero_embedded_subtitle_close();
+    sb_format_free(f);
+
+    /* Forced English: wrong when the audio is Japanese, right when it is English. */
+    AVStream *g[3] = {
+        sb_stream(AVMEDIA_TYPE_AUDIO, AV_CODEC_ID_AAC, "jpn", "", 0, NULL),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_SUBRIP, "eng", "English (Forced)", AV_DISPOSITION_DEFAULT, NULL),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_SUBRIP, "eng", "", 0, NULL),
+    };
+    f = sb_format(3, g);
+    play_fmt = f;
+    audio_stream_index = 0;
+    TEST_ASSERT(prospero_subtitle_stream_is_forced(g[1]), "forced by title");
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 2,
+                "Japanese audio: full English track");
+    ((AVDictionary *)g[0]->metadata)->count = 0;
+    sb_dict_set(g[0]->metadata, "language", "eng");
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 1,
+                "English audio: just the signs");
+    prospero_embedded_subtitle_close();
+    play_fmt = NULL;
+    audio_stream_index = -1;
+    sb_format_free(f);
+
+    /* Picture tracks. */
+    AVStream *p[2] = {
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_HDMV_PGS_SUBTITLE, "fre", "", 0, NULL),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_HDMV_PGS_SUBTITLE, "eng", "", 0, NULL),
+    };
+    f = sb_format(2, p);
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 1,
+                "only pictures: the English one");
+    prospero_embedded_subtitle_close();
+    sb_format_free(f);
+
+    AVStream *q[2] = {
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_SUBRIP, "spa", "", 0, NULL),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_HDMV_PGS_SUBTITLE, "eng", "", 0, NULL),
+    };
+    f = sb_format(2, q);
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 1,
+                "English pictures beat Spanish text");
+    q[1]->disposition = AV_DISPOSITION_FORCED;
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 0,
+                "but not forced pictures");
+    prospero_embedded_subtitle_close();
+    sb_format_free(f);
+    sb_reset_state();
+    TEST_PASS();
+}
+
+/* Shared by the cue tests: video, SubRip eng, ASS fre, PGS eng. */
+static AVFormatContext *sb_film(void)
+{
+    AVStream *s[4] = {
+        sb_stream(AVMEDIA_TYPE_VIDEO, AV_CODEC_ID_HEVC, "", "", 0, NULL),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_SUBRIP, "eng", "", 0, NULL),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_ASS, "fre", "", 0, NULL),
+        sb_stream(AVMEDIA_TYPE_SUBTITLE, AV_CODEC_ID_HDMV_PGS_SUBTITLE, "eng", "", 0, NULL),
+    };
+    return sb_format(4, s);
+}
+
+static void sb_cues(void)
+{
+    TEST_START("Subtitles: embedded cues, primary and secondary");
+    sb_reset_state();
+    AVFormatContext *f = sb_film();
+    play_fmt = f;
+    snprintf(current_media_path, 512, "%s", "/mnt/usb0/film.mkv");
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 1, "SubRip primary");
+
+    int added = dbg_sub_added, blank = dbg_sub_blank;
+    sb_text_packet(1, 5000, 2000, "<i>Hi</i> there");
+    char out[256];
+    TEST_ASSERT(prospero_embedded_subtitle_text_at(6.0, out, sizeof out) && !strcmp(out, "Hi there"), "cue shown");
+    TEST_ASSERT(!prospero_embedded_subtitle_text_at(8.0, out, sizeof out) && !out[0], "after it");
+    TEST_ASSERT(dbg_sub_added == added + 1, "counted");
+    {
+        AVPacket p;
+        memset(&p, 0, sizeof p);
+        p.stream_index = 1;
+        p.pts = AV_NOPTS_VALUE;
+        p.dts = 10000;
+        p.data = (uint8_t *)"{\\b1}Bold";
+        p.size = 9;
+        prospero_embedded_subtitle_decode_packet(&p);
+    }
+    TEST_ASSERT(prospero_embedded_subtitle_text_at(14.5, out, sizeof out) && !strcmp(out, "Bold"),
+                "dts used, five seconds when no duration");
+    sb_text_packet(1, 20000, 1000, "<i></i>");
+    TEST_ASSERT(dbg_sub_blank == blank + 1, "blank counted");
+    sb_text_packet(1, 21000, 1000, NULL);
+    sb_text_packet(2, 6000, 1000, "not ours");
+    sb_text_packet(1, 6000, 3000, "later");
+    TEST_ASSERT(prospero_embedded_subtitle_text_at(6.5, out, sizeof out) && !strcmp(out, "later"),
+                "overlap: the later cue");
+    prospero_embedded_subtitle_decode_packet(NULL);
+    TEST_ASSERT(!prospero_embedded_subtitle_text_at(1.0, NULL, 0), "no buffer");
+    TEST_ASSERT(prospero_subtitle_wants_stream(1) && !prospero_subtitle_wants_stream(2) &&
+                !prospero_subtitle_wants_stream(-1), "demux keeps the primary only");
+
+    /* Secondary: refusals first. */
+    TEST_ASSERT(!prospero_secondary_subtitle_select(-1) && !strcmp(g_test_last_toast, "SECONDARY SUBTITLES|NO EXTERNAL SRT"), "no SRT");
+    TEST_ASSERT(!prospero_secondary_subtitle_select(1) && !strcmp(g_test_last_toast, "SECONDARY SUBTITLES|THAT IS THE PRIMARY TRACK"), "primary");
+    TEST_ASSERT(!prospero_secondary_subtitle_select(0) && !strcmp(g_test_last_toast, "SECONDARY SUBTITLES|NOT A TEXT TRACK"), "video");
+    TEST_ASSERT(!prospero_secondary_subtitle_select(3), "pictures are never the secondary");
+
+    TEST_ASSERT(prospero_secondary_subtitle_select(2) && prospero_secondary_subtitle_active() &&
+                prospero_secondary_subtitle_requested == 2, "ASS secondary");
+    TEST_ASSERT(prospero_subtitle_wants_stream(2), "demux now keeps it");
+
+    sb_next.num_rects = 1;
+    AVSubtitleRect r1;
+    memset(&r1, 0, sizeof r1);
+    r1.type = SUBTITLE_ASS;
+    r1.ass = "0,0,Default,,0,0,0,,Bonjour\\Nmonde";
+    AVSubtitleRect *rects[2] = {&r1, NULL};
+    sb_next.rects = rects;
+    sb_next.pts = AV_NOPTS_VALUE;
+    sb_next.start_display_time = 0;
+    sb_next.end_display_time = 2000;
+    sb_text_packet(2, 30000, 0, "x");
+    TEST_ASSERT(prospero_secondary_subtitle_text_at(31.0, out, sizeof out) && !strcmp(out, "Bonjour\nmonde"), "ASS payload");
+    prospero_secondary_nudge_delay(1000);
+    TEST_ASSERT(prospero_secondary_subtitle_text_at(32.5, out, sizeof out), "secondary delay applies");
+    prospero_secondary_delay_ms = 0;
+
+    r1.ass = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Old style";
+    sb_next.pts = 40 * (int64_t)AV_TIME_BASE;
+    sb_next.end_display_time = 0;                /* no end: packet length */
+    sb_text_packet(2, 99000, 1500, "x");
+    TEST_ASSERT(prospero_secondary_subtitle_text_at(41.0, out, sizeof out) && !strcmp(out, "Old style"),
+                "Dialogue: line, decoder pts, packet length");
+    r1.ass = NULL;
+    r1.text = "Plain text rect";
+    sb_next.pts = AV_NOPTS_VALUE;
+    sb_next.end_display_time = 500000;           /* over two minutes: packet length */
+    sb_next.num_rects = 2;
+    sb_text_packet(2, 50000, 1000, "x");
+    TEST_ASSERT(prospero_secondary_subtitle_text_at(50.5, out, sizeof out) && !strcmp(out, "Plain text rect"),
+                "text rect, null rect skipped");
+    TEST_ASSERT(!prospero_secondary_subtitle_text_at(51.5, out, sizeof out), "ended with the packet");
+    int subfree = sb_subfree_calls;
+    sb_decode_rc = -1;
+    sb_text_packet(2, 60000, 1000, "x");
+    sb_decode_rc = 0;
+    sb_got = 0;
+    sb_text_packet(2, 61000, 1000, "x");
+    sb_got = 1;
+    TEST_ASSERT(sb_subfree_calls == subfree + 2 && !prospero_secondary_subtitle_text_at(60.5, out, sizeof out),
+                "decode failures add nothing");
+    TEST_ASSERT(!prospero_secondary_subtitle_text_at(1.0, NULL, 0), "no buffer");
+    memset(&sb_next, 0, sizeof sb_next);
+
+    /* Re-open of the same file keeps the secondary; another file drops it. */
+    TEST_ASSERT(prospero_secondary_subtitle_open(f) == 1 && prospero_secondary_subtitle_stream_index == 2, "kept");
+    TEST_ASSERT(prospero_secondary_subtitle_open(NULL) == 0, "no file");
+    snprintf(current_media_path, 512, "%s", "/mnt/usb0/other.mkv");
+    TEST_ASSERT(prospero_secondary_subtitle_open(f) == 0 &&
+                prospero_secondary_subtitle_requested == PROSPERO_SECONDARY_NONE, "other film");
+    snprintf(current_media_path, 512, "%s", "/mnt/usb0/film.mkv");
+    TEST_ASSERT(prospero_secondary_subtitle_select(2), "again");
+    prospero_secondary_subtitle_requested = 1;    /* the primary's own track */
+    TEST_ASSERT(prospero_secondary_subtitle_open(f) == 0, "never the primary's track");
+
+    /* The SRT as the secondary. */
+    mkdir(SB_DIR, 0755);
+    sb_write(SB_DIR "/sec.srt", "1\n00:00:01,000 --> 00:00:03,000\nsrt line\n");
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/sec.srt") == 1, "SRT");
+    TEST_ASSERT(prospero_secondary_subtitle_select(-1) && prospero_secondary_use_external &&
+                !strcmp(g_test_last_toast, "SECONDARY SUBTITLES|EXTERNAL SRT"), "SRT as secondary");
+    prospero_subtitle_time_scale = 2.0;
+    TEST_ASSERT(prospero_secondary_subtitle_text_at(1.0, out, sizeof out) && !strcmp(out, "srt line"),
+                "the SRT's frame-rate ratio follows it");
+    prospero_subtitle_time_scale = 1.0;
+    prospero_secondary_subtitle_requested = -1;
+    TEST_ASSERT(prospero_secondary_subtitle_open(f) == 1 && prospero_secondary_use_external, "re-open keeps the SRT");
+    prospero_subtitle_use_external = 1;
+    TEST_ASSERT(!prospero_secondary_subtitle_active(), "one SRT cannot be both");
+    TEST_ASSERT(!prospero_secondary_subtitle_select(-1) &&
+                !strcmp(g_test_last_toast, "SECONDARY SUBTITLES|THE SRT IS THE PRIMARY TRACK"), "refused");
+    TEST_ASSERT(prospero_secondary_subtitle_open(f) == 0, "re-open: SRT is primary");
+    prospero_subtitle_use_external = 0;
+
+    TEST_ASSERT(prospero_secondary_subtitle_select(PROSPERO_SECONDARY_NONE) && !prospero_secondary_subtitle_active() &&
+                !strcmp(g_test_last_toast, "SECONDARY SUBTITLES|OFF"), "off");
+    play_fmt = NULL;
+    TEST_ASSERT(!prospero_secondary_subtitle_select(2), "nothing playing");
+    play_fmt = f;
+
+    /* A seek empties both rings and flushes the secondary decoder. */
+    TEST_ASSERT(prospero_secondary_subtitle_select(2), "secondary back");
+    int flushes = sb_flush_calls;
+    prospero_embedded_subtitle_reset();
+    TEST_ASSERT(sb_flush_calls == flushes + 1 && !prospero_embedded_subtitle_text_at(6.5, out, sizeof out), "seek");
+    prospero_embedded_subtitle_close();
+    TEST_ASSERT(prospero_embedded_subtitle_stream_index == -1 && prospero_secondary_subtitle_stream_index == -1 &&
+                !prospero_secondary_use_external, "closed");
+    sb_format_free(f);
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static void sb_switch(void)
+{
+    TEST_START("Subtitles: switch primary track in place");
+    sb_reset_state();
+    AVFormatContext *f = sb_film();
+    play_fmt = f;
+    snprintf(current_media_path, 512, "%s", "/mnt/usb0/film.mkv");
+    prospero_embedded_subtitle_open(f);
+
+    TEST_ASSERT(!prospero_subtitle_select_primary(-1), "no SRT to switch to");
+    TEST_ASSERT(!prospero_subtitle_select_primary(0) && !prospero_subtitle_select_primary(9), "not a subtitle");
+    TEST_ASSERT(prospero_subtitle_select_primary(1) && prospero_embedded_subtitle_stream_index == 1, "same track");
+    TEST_ASSERT(prospero_secondary_subtitle_select(2), "ASS secondary");
+    TEST_ASSERT(prospero_subtitle_select_primary(2) && prospero_embedded_subtitle_stream_index == 2 &&
+                prospero_secondary_subtitle_stream_index == -1 &&
+                prospero_secondary_subtitle_requested == PROSPERO_SECONDARY_NONE, "takes the secondary's track");
+    TEST_ASSERT(prospero_subtitle_select_primary(3) && prospero_embedded_subtitle_stream_index == 3, "pictures");
+
+    mkdir(SB_DIR, 0755);
+    sb_write(SB_DIR "/p.srt", "1\n00:00:01,000 --> 00:00:03,000\nsrt\n");
+    prospero_subtitle_load_file_quiet(SB_DIR "/p.srt");
+    TEST_ASSERT(prospero_secondary_subtitle_select(-1), "SRT secondary");
+    TEST_ASSERT(prospero_subtitle_select_primary(-1) && prospero_subtitle_use_external &&
+                !prospero_secondary_use_external, "SRT moves to primary");
+    play_fmt = NULL;
+    TEST_ASSERT(!prospero_subtitle_select_primary(1), "nothing playing");
+    play_fmt = f;
+
+    /* The re-open path the D-pad cycler uses. */
+    int calls = sb_start_calls;
+    current_media_path[0] = 0;
+    prospero_subtitle_apply_track(1);
+    TEST_ASSERT(sb_start_calls == calls, "nothing open: nothing done");
+    snprintf(current_media_path, 512, "%s", "/mnt/usb0/film.mkv");
+    resume_base_offset_seconds = 100.0;
+    audio_ctx = (AVCodecContext *)f;             /* any non-NULL: audio is playing */
+    audio_handle = 1;
+    audio_clock_seconds = 20.0;
+    player_paused = 1;
+    prospero_secondary_subtitle_requested = 1;
+    prospero_subtitle_apply_track(1);
+    TEST_ASSERT(sb_start_calls == calls + 1 && sb_start_pos == 120.0 &&
+                !strcmp(sb_start_path, "/mnt/usb0/film.mkv"), "re-opened at the audio clock");
+    TEST_ASSERT(player_paused == 1 && prospero_subtitle_requested_stream == 1 &&
+                prospero_secondary_subtitle_requested == PROSPERO_SECONDARY_NONE &&
+                !strcmp(g_test_last_toast, "SUBTITLES|eng / subrip"), "paused kept, label");
+    audio_ctx = NULL;
+    resume_base_offset_seconds = -50.0;
+    video_clock_seconds = 10.0;
+    prospero_subtitle_apply_track(-1);
+    TEST_ASSERT(sb_start_pos == 0.0 && !strcmp(g_test_last_toast, "SUBTITLES|EXTERNAL SRT"), "video clock, not negative");
+    prospero_subtitle_apply_track(42);
+    TEST_ASSERT(!strcmp(g_test_last_toast, "SUBTITLES|EMBEDDED TEXT"), "unknown stream label");
+    sb_start_rc = 0;
+    prospero_subtitle_apply_track(2);
+    TEST_ASSERT(prospero_subtitle_requested_stream == -2 &&
+                !strcmp(g_test_last_toast, "SUBTITLES|TRACK CHANGE FAILED"), "failed re-open");
+    sb_start_rc = 1;
+    resume_base_offset_seconds = 0.0;
+    prospero_embedded_subtitle_close();
+    sb_format_free(f);
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static uint32_t sb_px(const ProsperoSubtitleImage *im, int x, int y) { return im->pixels[y * im->w + x]; }
+
+static void sb_pgs(void)
+{
+    TEST_START("Subtitles: PGS pictures composed and timed");
+    sb_reset_state();
+    AVFormatContext *f = sb_film();
+    play_fmt = f;
+    prospero_subtitle_requested_stream = 3;
+    TEST_ASSERT(prospero_embedded_subtitle_open(f) == 1 && prospero_embedded_subtitle_stream_index == 3, "PGS primary");
+
+    uint32_t pal[4] = {0x00000000u, 0xFF112233u, 0x80AABBCCu, 0xFFFFFFFFu};
+    uint8_t a[8] = {1, 1, 2, 2, 3, 3, 1, 1};     /* 4x2 */
+    uint8_t b[2] = {2, 3};                       /* 2x1 */
+    AVSubtitleRect r1, r2, bad;
+    memset(&r1, 0, sizeof r1);
+    memset(&r2, 0, sizeof r2);
+    memset(&bad, 0, sizeof bad);
+    r1.type = r2.type = bad.type = SUBTITLE_BITMAP;
+    r1.x = 100; r1.y = 900; r1.w = 4; r1.h = 2; r1.nb_colors = 4;
+    r1.data[0] = a; r1.data[1] = (uint8_t *)pal; r1.linesize[0] = 4;
+    r2.x = 110; r2.y = 905; r2.w = 2; r2.h = 1; r2.nb_colors = 0;
+    r2.data[0] = b; r2.data[1] = (uint8_t *)pal; r2.linesize[0] = 2;
+    bad.w = 0;
+    AVSubtitleRect *rects[3] = {&r1, &bad, &r2};
+    sb_next.rects = rects;
+    sb_next.num_rects = 3;
+    sb_next.pts = AV_NOPTS_VALUE;
+    sb_next.end_display_time = 3000;
+    sb_text_packet(3, 10000, 0, "pgs");
+
+    ProsperoSubtitleImage im;
+    TEST_ASSERT(prospero_embedded_subtitle_image_at(11.0, &im) == 1, "picture shown");
+    TEST_ASSERT(im.x == 100 && im.y == 900 && im.w == 12 && im.h == 6 &&
+                im.canvas_w == 1920 && im.canvas_h == 1080, "box over both rects");
+    TEST_ASSERT(sb_px(&im, 0, 0) == 0xFF332211u && sb_px(&im, 2, 0) == 0x80CCBBAAu &&
+                sb_px(&im, 0, 1) == 0xFFFFFFFFu, "palette turned to 0xAABBGGRR");
+    TEST_ASSERT(sb_px(&im, 10, 5) == 0x80CCBBAAu && sb_px(&im, 11, 5) == 0xFFFFFFFFu &&
+                sb_px(&im, 6, 3) == 0, "second rect placed, gap transparent");
+    TEST_ASSERT(prospero_embedded_subtitle_image_at(11.5, &im) == 1 && im.w == 12, "same cue again");
+    TEST_ASSERT(prospero_embedded_subtitle_image_at(14.0, &im) == 0, "ended");
+    TEST_ASSERT(!prospero_embedded_subtitle_image_at(11.0, NULL), "no output");
+
+    /* An empty display set clears the screen early. */
+    sb_next.end_display_time = 60000;
+    sb_text_packet(3, 20000, 0, "pgs");
+    sb_next.num_rects = 0;
+    sb_text_packet(3, 22000, 0, "pgs");
+    TEST_ASSERT(prospero_embedded_subtitle_image_at(21.0, &im) == 1, "second picture up");
+    TEST_ASSERT(prospero_embedded_subtitle_image_at(23.0, &im) == 0, "cleared at 22 s");
+
+    /* Only bad rects: also a clear. Too large a box: dropped. */
+    AVSubtitleRect *onlybad[1] = {&bad};
+    sb_next.rects = onlybad;
+    sb_next.num_rects = 1;
+    sb_text_packet(3, 24000, 0, "pgs");
+    AVSubtitleRect huge = r1;
+    huge.x = 0; huge.y = 0; huge.w = 1; huge.h = 1;
+    AVSubtitleRect far = r1;
+    far.x = 5000; far.y = 3000; far.w = 1; far.h = 1;
+    AVSubtitleRect *big[2] = {&huge, &far};
+    sb_next.rects = big;
+    sb_next.num_rects = 2;
+    sb_text_packet(3, 25000, 0, "pgs");
+    TEST_ASSERT(prospero_embedded_subtitle_image_at(25.5, &im) == 0, "box over 4096x2160 dropped");
+
+    /* 200 pictures: the ring holds 192, shown pictures go first. */
+    sb_next.rects = rects;
+    sb_next.num_rects = 1;
+    sb_next.end_display_time = 500;
+    for (int i = 0; i < 200; i++)
+        sb_text_packet(3, 100000 + i * 1000, 0, "pgs");
+    TEST_ASSERT(prospero_embedded_subtitle_image_at(100.2, &im) == 0, "oldest dropped");
+    TEST_ASSERT(prospero_embedded_subtitle_image_at(299.2, &im) == 1, "newest kept");
+    for (int i = 0; i < 5; i++)
+        sb_text_packet(3, 400000 + i * 1000, 0, "pgs");   /* pictures already shown go first */
+    TEST_ASSERT(prospero_embedded_subtitle_image_at(400.2, &im) == 1, "new picture in");
+    memset(&sb_next, 0, sizeof sb_next);
+    prospero_embedded_subtitle_close();
+    sb_format_free(f);
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static void sb_samples(void)
+{
+    TEST_START("Subtitles: picker cue list and sample lines");
+    sb_reset_state();
+    char p[256], s[256];
+    double st = -1, en = -1;
+    TEST_ASSERT(prospero_subtitle_get_cue_count(0) == 0 && prospero_subtitle_get_cue_count(1) == 0, "nothing");
+    TEST_ASSERT(!prospero_subtitle_get_cue_info(0, 0, &st, &en, p, sizeof p) && st == 0.0, "no cue");
+    TEST_ASSERT(!prospero_subtitle_get_cue_info(0, -1, NULL, NULL, p, sizeof p) &&
+                !prospero_subtitle_get_cue_info(0, 0, NULL, NULL, NULL, 0), "bad args");
+    prospero_subtitle_sample_random_cues(p, sizeof p, s, sizeof s);
+    TEST_ASSERT(!p[0] && !s[0], "no samples");
+
+    mkdir(SB_DIR, 0755);
+    sb_write(SB_DIR "/s.srt",
+             "1\n00:00:01,000 --> 00:00:02,000\nShort\n\n"
+             "2\n00:00:05,000 --> 00:00:07,000\nThis line is a good medium length one\nwith a second row\n\n"
+             "3\n00:00:20,000 --> 00:00:21,000\nAnother sentence of a decent length here.\n");
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/s.srt") == 3, "SRT");
+    TEST_ASSERT(prospero_subtitle_get_cue_count(0) == 3, "SRT count (not the selected track yet)");
+    prospero_subtitle_use_external = 1;
+    TEST_ASSERT(prospero_subtitle_get_cue_count(0) == 3, "SRT count");
+    TEST_ASSERT(prospero_subtitle_get_cue_info(0, 1, &st, &en, p, sizeof p) && st == 5.0 && en == 7.0 &&
+                !strcmp(p, "This line is a good medium length one with a second row"), "one line for the picker");
+    TEST_ASSERT(!prospero_subtitle_get_cue_info(0, 3, &st, &en, p, sizeof p), "past the end");
+
+    prospero_subtitle_sample_cue_text(6.0, p, sizeof p, s, sizeof s);
+    TEST_ASSERT(!strcmp(p, "This line is a good medium length one with a second row") && !s[0], "active cue");
+    prospero_subtitle_sample_cue_text(15.0, p, sizeof p, s, sizeof s);
+    TEST_ASSERT(!strcmp(p, "Another sentence of a decent length here."), "nearest cue");
+    prospero_subtitle_sample_cue_text_by_index(0.0, 0, p, sizeof p, s, sizeof s);
+    TEST_ASSERT(!strcmp(p, "Short"), "by index");
+
+    prospero_subtitle_sample_random_cues(p, sizeof p, s, sizeof s);
+    TEST_ASSERT(p[0] && s[0] && strcmp(p, s) != 0, "two different lines");
+    TEST_ASSERT(strcmp(p, "Short") != 0, "a short line is not picked");
+
+    /* SRT as the secondary, embedded SubRip as the primary. */
+    AVFormatContext *f = sb_film();
+    play_fmt = f;
+    snprintf(current_media_path, 512, "%s", "/mnt/usb0/samples.mkv");
+    prospero_subtitle_use_external = 0;
+    prospero_embedded_subtitle_open(f);
+    TEST_ASSERT(prospero_subtitle_get_cue_count(0) == 0, "embedded: nothing decoded yet");
+    TEST_ASSERT(!prospero_subtitle_get_cue_info(0, 0, &st, &en, p, sizeof p), "no info");
+    sb_text_packet(1, 5000, 2000, "Embedded line one is fine length");
+    sb_text_packet(1, 9000, 2000, "Embedded line two\\Nwraps here");
+    TEST_ASSERT(prospero_subtitle_get_cue_count(0) == 2, "ring count");
+    TEST_ASSERT(prospero_subtitle_get_cue_info(0, 1, &st, &en, p, sizeof p) && st == 9.0 &&
+                !strcmp(p, "Embedded line two wraps here"), "ring cue");
+    TEST_ASSERT(prospero_secondary_subtitle_select(-1), "SRT secondary");
+    TEST_ASSERT(prospero_subtitle_get_cue_count(1) == 3, "secondary SRT count");
+    TEST_ASSERT(prospero_subtitle_get_cue_info(1, 2, &st, &en, s, sizeof s) && st == 20.0, "secondary SRT cue");
+    TEST_ASSERT(!prospero_subtitle_get_cue_info(1, 7, &st, &en, s, sizeof s), "secondary past end");
+
+    prospero_subtitle_sample_cue_text(5.5, p, sizeof p, s, sizeof s);
+    TEST_ASSERT(!strcmp(p, "Embedded line one is fine length") &&
+                !strcmp(s, "This line is a good medium length one with a second row"), "both tracks at 5.5 s");
+    prospero_subtitle_sample_cue_text(30.0, p, sizeof p, s, sizeof s);
+    TEST_ASSERT(!strcmp(p, "Embedded line two wraps here") &&
+                !strcmp(s, "Another sentence of a decent length here."), "nearest on both");
+    prospero_subtitle_sample_cue_text_by_index(0.0, 1, p, sizeof p, s, sizeof s);
+    TEST_ASSERT(!strcmp(p, "Embedded line two wraps here"), "primary by index");
+    prospero_subtitle_sample_random_cues(p, sizeof p, s, sizeof s);
+    TEST_ASSERT(p[0] && s[0], "random with a secondary");
+
+    /* Embedded secondary. */
+    TEST_ASSERT(prospero_secondary_subtitle_select(2), "ASS secondary");
+    TEST_ASSERT(prospero_subtitle_get_cue_count(1) == 0, "secondary: nothing decoded");
+    TEST_ASSERT(!prospero_subtitle_get_cue_info(1, 0, &st, &en, s, sizeof s), "secondary: no info");
+    AVSubtitleRect r;
+    memset(&r, 0, sizeof r);
+    r.text = "Deuxieme ligne assez longue pour etre choisie";
+    AVSubtitleRect *rects[1] = {&r};
+    sb_next.rects = rects;
+    sb_next.num_rects = 1;
+    sb_next.pts = AV_NOPTS_VALUE;
+    sb_next.end_display_time = 1000;
+    sb_text_packet(2, 50000, 0, "x");
+    TEST_ASSERT(prospero_subtitle_get_cue_count(1) == 1, "secondary ring count");
+    TEST_ASSERT(prospero_subtitle_get_cue_info(1, 0, &st, &en, s, sizeof s) && st == 50.0, "secondary ring cue");
+    prospero_subtitle_sample_cue_text(80.0, p, sizeof p, s, sizeof s);
+    TEST_ASSERT(!strcmp(s, "Deuxieme ligne assez longue pour etre choisie"), "nearest secondary cue");
+    prospero_subtitle_sample_random_cues(p, sizeof p, s, sizeof s);
+    TEST_ASSERT(!strcmp(s, "Deuxieme ligne assez longue pour etre choisie"), "random secondary");
+
+    /* After a seek the rings are empty; the picker still has the sample pool. */
+    prospero_embedded_subtitle_reset();
+    TEST_ASSERT(prospero_subtitle_get_cue_count(0) == 2 && prospero_subtitle_get_cue_count(1) == 1, "pool counts");
+    TEST_ASSERT(prospero_subtitle_get_cue_info(0, 0, &st, &en, p, sizeof p) &&
+                !strcmp(p, "Embedded line one is fine length"), "pool cue");
+    TEST_ASSERT(prospero_subtitle_get_cue_info(1, 0, &st, &en, s, sizeof s) &&
+                !strcmp(s, "Deuxieme ligne assez longue pour etre choisie"), "pool secondary cue");
+    TEST_ASSERT(!prospero_subtitle_get_cue_info(0, 9, &st, &en, p, sizeof p) &&
+                !prospero_subtitle_get_cue_info(1, 9, &st, &en, s, sizeof s), "past the pool");
+    snprintf(current_media_path, 512, "%s", "/mnt/usb0/next-film.mkv");
+    TEST_ASSERT(prospero_subtitle_get_cue_count(0) == 0, "another film empties the pool");
+    memset(&sb_next, 0, sizeof sb_next);
+
+    /* More than the ring holds: the oldest goes. */
+    char line[64];
+    for (int i = 0; i < 1030; i++) {
+        snprintf(line, sizeof line, "cue number %d", i);
+        sb_text_packet(1, 1000000 + i * 1000, 500, line);
+    }
+    TEST_ASSERT(prospero_subtitle_get_cue_count(0) == 1024, "ring full");
+    TEST_ASSERT(prospero_subtitle_get_cue_info(0, 0, &st, &en, p, sizeof p) && !strcmp(p, "cue number 6"),
+                "oldest six dropped");
+    prospero_embedded_subtitle_close();
+    sb_format_free(f);
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static void sb_autosync(void)
+{
+    TEST_START("Subtitles: auto-sync start, result, labels");
+    sb_reset_state();
+    char d[64];
+    snprintf(current_media_path, 512, "%s", "http://host/film.mkv");
+    TEST_ASSERT(!prospero_subtitle_autosync_available(), "network file");
+    TEST_ASSERT(!strcmp(prospero_subtitle_autosync_detail(d, sizeof d), "LOCAL FILES ONLY"), "detail");
+
+    snprintf(current_media_path, 512, "%s", "/mnt/usb0/film.mkv");
+    TEST_ASSERT(!strcmp(prospero_subtitle_autosync_detail(d, sizeof d), "SELECT A TRACK"), "no track");
+    mkdir(SB_DIR, 0755);
+    sb_write(SB_DIR "/as.srt", "1\n00:00:04,000 --> 00:00:05,000\na\n\n2\n00:00:06,000 --> 00:00:07,000\nb\n");
+    prospero_subtitle_load_file_quiet(SB_DIR "/as.srt");
+    prospero_subtitle_use_external = 1;
+    TEST_ASSERT(prospero_subtitle_autosync_available(), "SRT on a local file");
+    TEST_ASSERT(!strcmp(prospero_subtitle_autosync_detail(d, sizeof d), "MATCH TO AUDIO"), "ready");
+
+    ss_start_rc = 0;
+    prospero_subtitle_autosync_toggle();
+    TEST_ASSERT(!strcmp(g_test_last_toast, "AUTO-SYNC|Couldn't auto-sync - adjust manually"), "start refused");
+    ss_start_rc = 1;
+    prospero_subtitle_autosync_toggle();
+    TEST_ASSERT(ss_running && ss_sub_stream == -1 && ss_cue_count == 2 && ss_first_start == 4.0,
+                "worker gets the SRT cue times");
+    TEST_ASSERT(prospero_subtitle_autosync_running(), "running");
+    ss_progress = 42;
+    TEST_ASSERT(!strcmp(prospero_subtitle_autosync_detail(d, sizeof d), "ANALYSING... 42%"), "progress");
+    prospero_subtitle_autosync_toggle();
+    TEST_ASSERT(!ss_running && !strcmp(g_test_last_toast, "AUTO-SYNC|Cancelled"), "cancel");
+
+    prospero_subtitle_autosync_pump();           /* no result */
+    ss_have_result = 1;
+    ss_result.status = EVO_SUBSYNC_OK;
+    ss_result.delay_s = 1.2345;
+    ss_result.scale = 25.0 / 23.976;
+    prospero_subtitle_autosync_pump();
+    TEST_ASSERT(prospero_subtitle_delay_ms == 1235 && prospero_subtitle_time_scale == ss_result.scale &&
+                !strcmp(g_test_last_toast, "AUTO-SYNC|+1.2 s, 25->23.976 fps"), "delay and ratio");
+    TEST_ASSERT(!strcmp(prospero_subtitle_autosync_detail(d, sizeof d), "25->23.976 fps"), "ratio shown");
+    ss_have_result = 1;
+    ss_result.delay_s = 0.05;
+    ss_result.scale = 1.0;
+    prospero_subtitle_autosync_pump();
+    TEST_ASSERT(!strcmp(g_test_last_toast, "AUTO-SYNC|Already in sync"), "in sync");
+    ss_have_result = 1;
+    ss_result.delay_s = -3.0;
+    prospero_subtitle_autosync_pump();
+    TEST_ASSERT(prospero_subtitle_delay_ms == -3000 &&
+                !strcmp(g_test_last_toast, "AUTO-SYNC|Subtitles shifted -3.0 s"), "shift");
+    ss_have_result = 1;
+    ss_result.delay_s = 500.0;
+    prospero_subtitle_autosync_pump();
+    TEST_ASSERT(prospero_subtitle_delay_ms == PROSPERO_SUBTITLE_MAX_DELAY_MS, "clamped");
+    ss_have_result = 1;
+    ss_result.delay_s = -500.0;
+    prospero_subtitle_autosync_pump();
+    TEST_ASSERT(prospero_subtitle_delay_ms == -PROSPERO_SUBTITLE_MAX_DELAY_MS, "clamped low");
+    ss_have_result = 1;
+    ss_result.status = EVO_SUBSYNC_LOW_CONF;
+    prospero_subtitle_autosync_pump();
+    TEST_ASSERT(!strcmp(g_test_last_toast, "AUTO-SYNC|Couldn't auto-sync - adjust manually"), "low confidence");
+    g_test_last_toast[0] = 0;
+    ss_have_result = 1;
+    ss_result.status = EVO_SUBSYNC_CANCELLED;
+    prospero_subtitle_autosync_pump();
+    TEST_ASSERT(!g_test_last_toast[0], "cancelled: silent");
+
+    /* Embedded track: the worker reads the cues itself; no ratio applied. */
+    AVFormatContext *f = sb_film();
+    play_fmt = f;
+    prospero_subtitle_use_external = 0;
+    prospero_embedded_subtitle_open(f);
+    ss_have_result = 1;
+    ss_result.status = EVO_SUBSYNC_OK;
+    g_test_last_toast[0] = 0;
+    prospero_subtitle_autosync_pump();
+    TEST_ASSERT(!g_test_last_toast[0], "the track changed under the run: ignored");
+    TEST_ASSERT(prospero_subtitle_autosync_available(), "embedded text track");
+    prospero_subtitle_autosync_toggle();
+    TEST_ASSERT(ss_sub_stream == 1 && ss_cue_count == 0, "worker gets the stream");
+    ss_running = 0;
+    ss_have_result = 1;
+    ss_result.status = EVO_SUBSYNC_OK;
+    ss_result.delay_s = 2.0;
+    ss_result.scale = 25.0 / 23.976;
+    prospero_subtitle_time_scale = 1.0;
+    prospero_subtitle_autosync_pump();
+    TEST_ASSERT(prospero_subtitle_delay_ms == 2000 && prospero_subtitle_time_scale == 1.0, "delay only");
+    ss_start_rc = 0;
+    prospero_subtitle_autosync_toggle();
+    TEST_ASSERT(!strcmp(g_test_last_toast, "AUTO-SYNC|Couldn't auto-sync - adjust manually"), "embedded refused");
+    ss_start_rc = 1;
+    prospero_subtitle_enabled = 0;
+    TEST_ASSERT(!prospero_subtitle_autosync_available(), "subtitles off");
+    int starts = ss_start_calls;
+    prospero_subtitle_autosync_toggle();
+    TEST_ASSERT(ss_start_calls == starts, "nothing to sync");
+    prospero_embedded_subtitle_close();
+    sb_format_free(f);
+    memset(&ss_result, 0, sizeof ss_result);
+    sb_reset_state();
+    TEST_PASS();
+}
+
+void test_cov_subtitle(void)
+{
+    printf("\n[subtitles]\n");
+    sb_srt();
+    sb_sidecar();
+    sb_delete();
+    sb_controls();
+    sb_choice();
+    sb_cues();
+    sb_switch();
+    sb_pgs();
+    sb_samples();
+    sb_autosync();
+}

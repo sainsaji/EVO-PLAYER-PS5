@@ -6,7 +6,13 @@
  * called directly with canned plex.tv / server responses.
  */
 
+#include "evo_net.h"
+
+/* plex.tv is a fixed https host: the shim sends it to the stub (see px_shim_async). */
+int px_shim_async(const char *m, const char *u, const char *p, const char **h, int n, evo_net_cb cb, void *ud);
+#define evo_net_request_async px_shim_async
 #include "../projects/evoplayer/addons/src/provider_plex.c"
+#undef evo_net_request_async
 
 #include <stdio.h>
 #include <string.h>
@@ -314,6 +320,50 @@ static void t_plex_panel_details(void)
     plex_on_panel_details(0, 500, NULL, 0, ctx);
     TEST_ASSERT(rows_ok == 0, "error");
     plex_on_panel_details(1, 200, "{}", 2, NULL);   /* no ctx: ignored */
+
+    /* An XML reply: the same rows from attributes. */
+    const char *xml =
+        "<MediaContainer><Video ratingKey=\"5\" rating=\"6.5\" contentRating=\"R\" studio=\"Big Studio\">"
+        "<Genre id=\"1\" tag=\"Crime\"/><Genre id=\"2\" tag=\"Drama\"/>"
+        "<Director tag=\"First Attr\"/><Director id=\"9\" tag=\"M. Mann\"/>"
+        "<Role id=\"1\" tag=\"Al\" role=\"Vincent\" thumb=\"/t/al\"/><Role id=\"2\" role=\"nobody\"/>"
+        "</Video></MediaContainer>";
+    ctx = (plex_panel_ctx_t *)calloc(1, sizeof *ctx);
+    ctx->cb = rows_cb;
+    plex_on_panel_details(1, 200, xml, strlen(xml), ctx);
+    TEST_ASSERT(rows_ok == 1 && rows_n == 5, "xml rows");
+    TEST_ASSERT(!strcmp(rows_got[0].title, "Rating") && !strcmp(rows_got[0].detail, "6.5/10 \xC2\xB7 R"), "xml rating");
+    TEST_ASSERT(!strcmp(rows_got[1].detail, "Crime, Drama"), "xml genres");
+    /* BUG #316: the first attribute of a tag is lost, so a Director whose tag= comes
+     * first is dropped too. "First Attr, M. Mann" is what it should read. */
+    TEST_ASSERT(!strcmp(rows_got[2].detail, "M. Mann"), "BUG #316: first-attribute director dropped");
+    TEST_ASSERT(!strcmp(rows_got[3].detail, "Big Studio"), "xml studio");
+    TEST_ASSERT(!strcmp(rows_got[4].title, "Al") && !strcmp(rows_got[4].detail, "Vincent") &&
+                strstr(rows_got[4].art_url, "/t/al?X-Plex-Token=") != NULL, "xml cast");
+    TEST_PASS();
+}
+
+static void t_plex_libraries_reply(void)
+{
+    TEST_START("Plex: libraries reply as XML, junk, dead routes");
+    plex_catalog_ctx_t *c = new_catalog_ctx();
+    const char *xml = "<MediaContainer><Directory key=\"7\" title=\"Kids\" type=\"movie\"/></MediaContainer>";
+    got_calls = 0;
+    plex_on_libraries(1, 200, xml, strlen(xml), c);
+    TEST_ASSERT(got_calls == 1 && got_ok && got_count == 1 && !strcmp(got_items[0].id, "lib:0:7"), "xml libraries");
+    c = new_catalog_ctx();
+    got_calls = 0;
+    plex_on_libraries(1, 200, "garbage", 7, c);
+    TEST_ASSERT(got_calls == 1 && !got_ok, "neither json nor xml");
+    /* A 503 with no other route left ends the walk with a failure. */
+    plex_servers[0].uri_next = plex_servers[0].uri_count;
+    c = new_catalog_ctx();
+    got_calls = 0;
+    plex_on_libraries(0, 503, NULL, 0, c);
+    TEST_ASSERT(got_calls == 1 && !got_ok, "no route left");
+    plex_servers[0].uri_next = 1;
+    TEST_ASSERT(plex_request_libraries(9, items_cb, NULL) == -1 && plex_request_media(9, "/x", 0, items_cb, NULL) == -1 &&
+                plex_request_media(0, NULL, 0, items_cb, NULL) == -1, "bad server or path");
     TEST_PASS();
 }
 
@@ -360,6 +410,277 @@ static void plex_pin_flow(void)
     TEST_PASS();
 }
 
+/* ---- network paths through the local stub -------------------------------- */
+
+#include "test_http_stub.h"
+#include <unistd.h>
+
+static int px_port;
+
+int px_shim_async(const char *m, const char *u, const char *p, const char **h, int n, evo_net_cb cb, void *ud)
+{
+    char b[2048];
+    const char *tv = "https://plex.tv";
+    if (px_port > 0 && u && !strncmp(u, tv, strlen(tv))) {
+        snprintf(b, sizeof b, "http://127.0.0.1:%d/plextv%s", px_port, u + strlen(tv));
+        u = b;
+    }
+    return evo_net_request_async(m, u, p, h, n, cb, ud);
+}
+
+static char px_bodies[16][4096];
+static stub_route px_routes[16];
+static int px_nroutes;
+
+static void px_route(const char *method, const char *path, int status, const char *ctype, const char *body)
+{
+    int i = px_nroutes++;
+    snprintf(px_bodies[i], sizeof px_bodies[i],
+             "HTTP/1.1 %d X\r\nContent-Type: %s\r\nContent-Length: %zu\r\n\r\n%s",
+             status, ctype, strlen(body), body);
+    px_routes[i] = (stub_route){ method, path, px_bodies[i], 0, 0 };
+}
+
+static int px_done, px_ok, px_count, px_more;
+static evo_provider_item_t px_items[8];
+static evo_provider_row_t px_rows[8];
+static evo_stream_choice_t px_choice;
+
+static void px_reset(void) { px_done = px_ok = px_count = px_more = 0; }
+
+static void px_items_cb(int ok, const evo_provider_item_t *items, int count, int has_more, void *ud)
+{
+    (void)ud;
+    px_done = 1; px_ok = ok; px_more = has_more;
+    px_count = count;
+    for (int i = 0; items && i < count && i < 8; ++i) px_items[i] = items[i];
+}
+
+static void px_rows_cb(int ok, const evo_provider_row_t *rows, int n, void *ud)
+{
+    (void)ud;
+    px_done = 1; px_ok = ok; px_count = n;
+    for (int i = 0; rows && i < n && i < 8; ++i) px_rows[i] = rows[i];
+}
+
+static void px_resolve_cb(int ok, const evo_stream_choice_t *ch, int count, void *ud)
+{
+    (void)ud;
+    px_done = 1; px_ok = ok; px_count = count;
+    if (ch) px_choice = ch[0];
+}
+
+static void px_code_cb(int ok, const char *code, void *ud) { code_cb(ok, code, ud); px_done = 1; }
+static void px_qc_cb(int state, const char *msg, void *ud) { qc_cb(state, msg, ud); px_done = 1; }
+
+static int px_pump(void)
+{
+    for (int t = 0; t < 600 && !px_done; t++) {
+        evo_net_poll();
+        if (!px_done) usleep(5 * 1000);
+    }
+    return px_done;
+}
+
+static int px_pump_requests(int want)
+{
+    for (int t = 0; t < 600 && stub_requests() < want; t++) {
+        evo_net_poll();
+        usleep(5 * 1000);
+    }
+    evo_net_poll();
+    return stub_requests() >= want;
+}
+
+static int px_last_has(const char *needle)
+{
+    static char req[8192];
+    stub_last_request(req, sizeof req);
+    return strstr(req, needle) != NULL;
+}
+
+static void px_net_link(void)
+{
+    TEST_START("Plex net: PIN link through plex.tv");
+    plex_sign_out();
+    px_reset();
+    TEST_ASSERT(plex_qc_start(px_code_cb, NULL) == 0, "start queued");
+    TEST_ASSERT(plex_qc_start(px_code_cb, NULL) == -1, "second start refused while one is out");
+    TEST_ASSERT(px_pump() && code_ok == 1 && strcmp(code_str, "WXYZ") == 0, "code shown");
+    TEST_ASSERT(px_last_has("POST /plextv/api/v2/pins?format=json") &&
+                px_last_has("X-Plex-Client-Identifier: evo-player-ps5"), "pin request");
+
+    px_reset();
+    TEST_ASSERT(plex_qc_poll(px_qc_cb, NULL) == 0, "poll queued");
+    TEST_ASSERT(px_pump() && poll_state == 1 && strcmp(token, "acct-net") == 0, "linked");
+    TEST_ASSERT(px_last_has("GET /plextv/api/v2/pins/77?format=json"), "poll url has the pin id");
+    TEST_ASSERT(plex_auth(NULL, NULL) == -1, "auth without cb");
+    TEST_PASS();
+}
+
+static int pa_ok;
+static char pa_msg[64];
+static void pa_cb(int ok, const char *msg, void *ud) { (void)ud; pa_ok = ok; snprintf(pa_msg, sizeof pa_msg, "%s", msg); }
+
+static void px_net_auth(void)
+{
+    TEST_START("Plex net: auth status text");
+    TEST_ASSERT(plex_auth(pa_cb, NULL) == 0 && pa_ok == 1 && strcmp(pa_msg, "Plex account linked") == 0, "linked");
+    char keep[64];
+    snprintf(keep, sizeof keep, "%s", token);
+    token[0] = 0;
+    TEST_ASSERT(plex_auth(pa_cb, NULL) == 0 && pa_ok == 0 && strcmp(pa_msg, "Sign in using Plex link code") == 0, "not linked");
+    TEST_ASSERT(plex_list_catalog(NULL, 0, px_items_cb, NULL) == -1, "catalog needs sign-in");
+    snprintf(token, sizeof token, "%s", keep);
+    TEST_PASS();
+}
+
+static void px_net_browse(void)
+{
+    TEST_START("Plex net: servers, libraries (with fallback), pages");
+    px_reset();
+    TEST_ASSERT(plex_list_catalog(NULL, 1, px_items_cb, NULL) == 0 && px_done && px_ok && px_count == 0, "root page 2 empty");
+    TEST_ASSERT(plex_list_catalog(NULL, -1, px_items_cb, NULL) == -1, "negative page");
+
+    px_reset();
+    TEST_ASSERT(plex_list_catalog(NULL, 0, px_items_cb, NULL) == 0, "resources queued");
+    TEST_ASSERT(px_pump() && px_ok && px_count == 1 && strcmp(px_items[0].id, "srv:net1") == 0, "one server");
+    TEST_ASSERT(px_last_has("X-Plex-Token: acct-net"), "account token to plex.tv");
+    TEST_ASSERT(plex_servers[0].uri_count == 2 && strstr(plex_servers[0].uri, ":1") != NULL, "dead LAN first");
+
+    /* Page 2 of a server has nothing; page 1 walks from the dead LAN route to the stub. */
+    px_reset();
+    TEST_ASSERT(plex_list_catalog("srv:net1", 1, px_items_cb, NULL) == 0 && px_done && px_count == 0, "server page 2");
+    px_reset();
+    TEST_ASSERT(plex_list_catalog("srv:net1", 0, px_items_cb, NULL) == 0, "libraries queued");
+    TEST_ASSERT(px_pump() && px_ok && px_count == 2, "libraries after fallback");
+    TEST_ASSERT(strcmp(px_items[0].id, "lib:0:1") == 0 && strcmp(px_items[0].subtitle, "Movies") == 0, "movie lib");
+    TEST_ASSERT(strcmp(px_items[1].subtitle, "Music") == 0, "music lib (keyless entry skipped)");
+    char want[64];
+    snprintf(want, sizeof want, "127.0.0.1:%d", px_port);
+    TEST_ASSERT(strstr(plex_servers[0].uri, want) != NULL, "uri stays on the one that worked");
+    TEST_ASSERT(px_last_has("GET /library/sections?format=json") && px_last_has("X-Plex-Token: srv-net"), "server token");
+
+    /* Library contents, page 1 with totalSize. */
+    px_reset();
+    TEST_ASSERT(plex_list_catalog("lib:0:1", 1, px_items_cb, NULL) == 0, "lib queued");
+    TEST_ASSERT(px_pump() && px_ok && px_count == 2 && px_more == 1, "has more: 128+2 < 300");
+    TEST_ASSERT(strcmp(px_items[0].id, "video:0:20") == 0 && strcmp(px_items[1].id, "show:0:10") == 0, "items");
+    TEST_ASSERT(px_last_has("GET /library/sections/1/all") && px_last_has("X-Plex-Container-Start: 128") &&
+                px_last_has("X-Plex-Container-Size: 128"), "paging headers");
+
+    /* Home shelf hint shrinks page 0. */
+    evo_provider_set_row_limit(12);
+    px_reset();
+    TEST_ASSERT(plex_list_catalog("show:0:10", 0, px_items_cb, NULL) == 0, "children queued");
+    TEST_ASSERT(px_pump() && px_ok && px_count == 1 && px_more == 0, "season, no totalSize, short page");
+    TEST_ASSERT(strcmp(px_items[0].id, "season:0:11") == 0, "season id");
+    TEST_ASSERT(px_last_has("GET /library/metadata/10/children") && px_last_has("X-Plex-Container-Size: 12"), "row limit");
+    evo_provider_set_row_limit(0);
+
+    /* A server error is ok=0. */
+    px_reset();
+    TEST_ASSERT(plex_list_catalog("folder:0:99", 0, px_items_cb, NULL) == 0 && px_pump() && px_ok == 0, "500 -> failure");
+    TEST_ASSERT(plex_list_catalog("bogus", 0, px_items_cb, NULL) == -1, "unknown parent");
+    TEST_ASSERT(plex_list_catalog("lib:7:1", 0, px_items_cb, NULL) == -1, "server out of range");
+    TEST_PASS();
+}
+
+static void px_net_resolve_panel_progress(void)
+{
+    TEST_START("Plex net: resolve, details panel, timeline");
+    px_reset();
+    TEST_ASSERT(plex_resolve("video:0:20", px_resolve_cb, NULL) == 0, "resolve queued");
+    TEST_ASSERT(px_pump() && px_ok == 1 && px_count == 1, "resolved");
+    char want[160];
+    snprintf(want, sizeof want, "http://127.0.0.1:%d/library/parts/5/f.mp4", px_port);
+    TEST_ASSERT(strcmp(px_choice.url, want) == 0 && strcmp(px_choice.container, "mp4") == 0, "direct play url");
+    TEST_ASSERT(px_last_has("GET /library/metadata/20 ") && px_last_has("X-Plex-Token: srv-net"), "metadata request");
+
+    px_reset();
+    TEST_ASSERT(plex_resolve("video:0:99", px_resolve_cb, NULL) == 0 && px_pump() && px_ok == 0 && px_count == 0, "500 -> none");
+    TEST_ASSERT(plex_resolve("show:0:20", px_resolve_cb, NULL) == -1, "not a video");
+    TEST_ASSERT(plex_resolve("video:0:20", NULL, NULL) == -1, "no cb");
+
+    px_reset();
+    TEST_ASSERT(plex_panel("season:0:30", "details", px_rows_cb, NULL) == 0, "panel queued");
+    TEST_ASSERT(px_pump() && px_ok && px_count == 2, "rows");
+    TEST_ASSERT(strcmp(px_rows[0].title, "Studio") == 0 && strcmp(px_rows[0].detail, "Net Studio") == 0, "studio row");
+    TEST_ASSERT(px_last_has("GET /library/metadata/30 ") && px_last_has("X-Plex-Accept: application/json"), "panel request");
+    TEST_ASSERT(plex_panel("season:0:30", "cast", px_rows_cb, NULL) == -1, "only details");
+    TEST_ASSERT(plex_panel(NULL, "details", px_rows_cb, NULL) == -1, "null id");
+    TEST_ASSERT(plex_panel("nocolon", "details", px_rows_cb, NULL) == -1, "bad id");
+
+    /* START sends nothing (it would reset Plex's resume point); progress and stop do. */
+    int before = stub_requests();
+    plex_report_progress("video:0:20", 0, 100, EVO_PROVIDER_PLAY_START);
+    plex_report_progress("show:0:20", 5, 100, EVO_PROVIDER_PLAY_UPDATE);
+    TEST_ASSERT(stub_requests() == before, "start and non-video send nothing");
+    plex_report_progress("video:0:20", -5, -1, EVO_PROVIDER_PLAY_UPDATE);
+    TEST_ASSERT(px_pump_requests(before + 1), "progress sent");
+    TEST_ASSERT(px_last_has("GET /:/timeline?ratingKey=20&key=/library/metadata/20&state=playing&time=0&duration=0"), "clamped progress");
+    plex_report_progress("video:0:20", 61, 3600, EVO_PROVIDER_PLAY_STOP);
+    TEST_ASSERT(px_pump_requests(before + 2), "stop sent");
+    TEST_ASSERT(px_last_has("state=stopped&time=61000&duration=3600000"), "stop in ms");
+    plex_report_progress("video:0:98", 1, 2, EVO_PROVIDER_PLAY_UPDATE);   /* 404: logged only */
+    TEST_ASSERT(px_pump_requests(before + 3), "error reply tolerated");
+    TEST_PASS();
+}
+
+static void px_net(void)
+{
+    px_nroutes = 0;
+    px_route("POST", "/plextv/api/v2/pins", 201, "application/json", "{\"id\":77,\"code\":\"WXYZ\"}");
+    px_route("GET", "/plextv/api/v2/pins/77", 200, "application/json", "{\"authToken\":\"acct-net\"}");
+    int res = px_nroutes;
+    px_route("GET", "/plextv/api/v2/resources", 200, "application/json", "[]");   /* body set below */
+    px_route("GET", "/library/sections", 200, "application/json",
+             "{\"MediaContainer\":{\"Directory\":[{\"key\":\"1\",\"title\":\"Films\",\"type\":\"movie\"},"
+             "{\"title\":\"No key\"},{\"key\":\"3\",\"title\":\"Tunes\",\"type\":\"artist\"}]}}");
+    px_route("GET", "/library/sections/1/all", 200, "application/xml",
+             "<MediaContainer size=\"2\" totalSize=\"300\">"
+             "<Video ratingKey=\"20\" title=\"Film\" type=\"movie\"/>"
+             "<Directory ratingKey=\"10\" title=\"Show\" type=\"show\"/></MediaContainer>");
+    px_route("GET", "/library/metadata/10/children", 200, "application/xml",
+             "<MediaContainer size=\"1\"><Directory ratingKey=\"11\" title=\"Season 1\" type=\"season\"/></MediaContainer>");
+    px_route("GET", "/library/metadata/20", 200, "application/xml",
+             /* id first, as real Plex sends it: BUG #316 loses the first attribute. */
+             "<MediaContainer><Video ratingKey=\"20\"><Media id=\"1\" container=\"mp4\" videoCodec=\"h264\">"
+             "<Part id=\"2\" key=\"/library/parts/5/f.mp4\" size=\"10\"/></Media></Video></MediaContainer>");
+    px_route("GET", "/library/metadata/30", 200, "application/json",
+             "{\"MediaContainer\":{\"Metadata\":[{\"studio\":\"Net Studio\",\"Role\":[{\"tag\":\"Lead\"}]}]}}");
+    px_route("GET", "/library/metadata/99*", 500, "text/plain", "boom");
+    px_route("GET", "/:/timeline", 200, "text/plain", "");
+    px_route(NULL, "/*", 404, "text/plain", "no");
+
+    px_port = stub_start(px_routes, px_nroutes);
+    if (px_port <= 0) {
+        px_port = 0;
+        TEST_START("Plex net: stub server");
+        TEST_FAIL("could not start the stub server");
+        return;
+    }
+    /* The server's LAN route is a dead port; its remote route is the stub. */
+    char json[1024];
+    snprintf(json, sizeof json,
+             "[{\"name\":\"Net\",\"provides\":\"server\",\"clientIdentifier\":\"net1\",\"accessToken\":\"srv-net\","
+             "\"connections\":[{\"uri\":\"http://127.0.0.1:%d\",\"local\":false},"
+             "{\"uri\":\"http://127.0.0.1:1\",\"local\":true}]}]", px_port);
+    snprintf(px_bodies[res], sizeof px_bodies[res],
+             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n\r\n%s", strlen(json), json);
+
+    px_net_link();
+    px_net_auth();
+    px_net_browse();
+    px_net_resolve_panel_progress();
+
+    plex_sign_out();
+    remove(evo_data_path("plex.conf"));
+    evo_net_shutdown();
+    stub_stop();
+    px_port = 0;
+}
+
 void test_cov_plex(void)
 {
     t_plex_discovery();
@@ -368,5 +689,7 @@ void test_cov_plex(void)
     plex_ids_and_urls();
     t_plex_resolve();
     t_plex_panel_details();
+    t_plex_libraries_reply();
     plex_pin_flow();
+    px_net();
 }

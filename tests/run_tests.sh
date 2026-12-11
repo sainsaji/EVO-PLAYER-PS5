@@ -57,13 +57,25 @@ SRCS=(
     "${ADDONS}/src/cJSON.c"
     "${PP}/src/pp_clock.c"
     "${PP}/src/pp_playback.c"
+    "${REPO_ROOT}/tests/test_cov_pp.c"
+    "${REPO_ROOT}/tests/test_cov_leftovers.c"
+    # Product files the host build did not compile before (plain logic).
+    "${REPO_ROOT}/tests/test_cov_offhost.cpp"   # stands in for sceAudioOutSysGetHdmiMonitorInfo
+    "${PP}/src/pp_audio_clock.c"
+    "${CORE}/src/audio/bitstream.cpp"
+    "${EVO}/browser/browser/navigation.cpp"
+    "${EVO}/browser/browser/history.cpp"
+    "${EVO}/browser/browser/bookmarks.cpp"
+    "${EVO}/browser/browser/browser_settings.cpp"
+    "${EVO}/browser/web/css_engine.cpp"
+    "${EVO}/browser/web/html_document.cpp"
     # #90: the provider seam. Here so that -DNO_OPENSSL=1 stays a build that
     # works rather than a build nobody tries - evo_net's TLS is the only part
     # of this layer that needs OpenSSL, and everything else has to compile and
     # link without it.
-    "${ADDONS}/src/evo_provider_mgr.c"
-    "${ADDONS}/src/evo_provider_bundle.c"
-    "${ADDONS}/src/provider_iptv.c"
+    "${REPO_ROOT}/tests/test_cov_mgr.c"   # includes evo_provider_mgr.c to reach its statics
+    "${REPO_ROOT}/tests/test_cov_bundle.c"   # includes evo_provider_bundle.c to reach its statics
+    "${REPO_ROOT}/tests/test_cov_iptv.c"   # includes provider_iptv.c to reach its statics
     "${REPO_ROOT}/tests/test_cov_xtream.c"   # includes provider_xtream.c to reach its statics
     "${REPO_ROOT}/tests/test_cov_xtream_epg.c"   # includes xtream_epg.c to reach its statics
     "${MEDIA}/src/evo_audio_gain.c"
@@ -74,15 +86,18 @@ SRCS=(
     "${ADDONS}/src/provider_nuvio.c"
     "${REPO_ROOT}/tests/test_cov_stremio.c"   # includes provider_stremio.c to reach its statics
     "${ADDONS}/src/evo_online_subs.c"
+    "${REPO_ROOT}/tests/test_cov_osubs.c"
     "${REPO_ROOT}/tests/test_cov_stremio_account.c"   # includes evo_stremio_account.c (network shim)
     "${MEDIA}/src/evo_langname.c"
     "${EVO}/src/evo_favorites.c"
     "${EVO}/src/evo_recent.c"
-    "${MEDIA}/src/evo_smb_io.c"
+    "${REPO_ROOT}/tests/test_cov_smbio.c"   # includes evo_smb_io.c to reach its statics
     "${REPO_ROOT}/tests/test_smb.cpp"
     "${CORE}/src/services/SmbClient.cpp"
     "${CORE}/src/services/FtpClient.cpp"
     "${CORE}/src/services/NetworkStorageService.cpp"
+    "${REPO_ROOT}/tests/test_cov_netstore.cpp"   # fake FTP server: FtpClient, listings, connection test
+    "${REPO_ROOT}/tests/test_cov_settings.cpp"
     "${REPO_ROOT}/tests/test_netart.cpp"
     "${CORE}/src/services/NetArtSidecar.cpp"
     "${CORE}/src/services/NetArtCache.cpp"
@@ -117,6 +132,21 @@ SRCS=(
     "${REPO_ROOT}/tests/test_cov_emby.c"
     "${MEDIA}/src/evo_charset.c"
     "${ADDONS}/src/evo_hls_variants.c"
+    # FFmpeg headers come from the SDK (-idirafter, C only); the few FFmpeg
+    # calls each file makes are faked in its test.
+    "${REPO_ROOT}/tests/test_cov_subtitle.c"   # includes evo_subtitle.c to reach its statics
+    "${REPO_ROOT}/tests/test_cov_websub.c"     # includes evo_websub.c (canned site replies, zlib)
+    "${REPO_ROOT}/tests/test_cov_files.cpp"    # local file browser, copy / move / delete
+    "${CORE}/src/services/FileSystemBrowser.cpp"
+    "${CORE}/src/services/FileTransferService.cpp"
+    "${CORE}/src/services/NetArtFetcher.cpp"
+    "${REPO_ROOT}/tests/test_cov_small.cpp"    # fakes the browser engine seam's C calls
+    "${EVO}/browser/evo_page_engine.cpp"
+    "${EVO}/browser/browser/virtual_cursor.cpp"
+    "${UI}/src/evo_input.c"
+    "${MEDIA}/src/evo_perf_monitor.c"
+    "${MEDIA}/src/evo_speaker_cal.c"
+    "${EVO}/src/evo_crash_note.c"
 )
 
 # Version from the same file package-app.sh and release.yml use, rather than a
@@ -160,12 +190,13 @@ for src in "${SRCS[@]}"; do
             -I"${ADDONS}/include" \
             -I"${EVO}/include" \
             -I"${EVO}" \
+            -idirafter /opt/ps5-payload-sdk/target/user/homebrew/include \
             -c "${src}" -o "${obj}"
     fi
     OBJS+=("${obj}")
 done
 
-$CXX -coverage ${SAN_FLAGS} "${OBJS[@]}" -pthread -lm -o "${OUT}/test_runner"
+$CXX -coverage ${SAN_FLAGS} "${OBJS[@]}" -pthread -lm -lz -o "${OUT}/test_runner"
 
 echo "==> Running Test Suite..."
 "${OUT}/test_runner"

@@ -10,7 +10,15 @@
  * run_tests.sh's SRCS on its own). The receiver is never started: no SSDP,
  * no Lounge thread, nothing leaves the machine.
  */
+#include <stddef.h>
+/* www.youtube.com is a fixed https host: the shims send it to the stub. */
+int ca_get_shim(const char *url, const char **h, int n, char **body, size_t *len, int *status);
+int ca_post_shim(const char *url, const char *data, const char **h, int n, char **body, size_t *len, int *status);
+#define evo_net_http_get_sync  ca_get_shim
+#define evo_net_http_post_sync ca_post_shim
 #include "../projects/evoplayer/src/evo_cast_receiver.c"
+#undef evo_net_http_get_sync
+#undef evo_net_http_post_sync
 #include "test_http_stub.h"
 
 #include <stdio.h>
@@ -515,6 +523,300 @@ static void cast_innertube(void)
     TEST_PASS();
 }
 
+/* ---- YouTube over the stub: resolver, pairing, the Lounge loop ------------ */
+
+static int ca_port;
+
+static const char *ca_map(const char *url, char *buf, size_t cap)
+{
+    const char *yt = "https://www.youtube.com";
+    if (ca_port > 0 && url && !strncmp(url, yt, strlen(yt))) {
+        snprintf(buf, cap, "http://127.0.0.1:%d%s", ca_port, url + strlen(yt));
+        return buf;
+    }
+    return url;
+}
+
+int ca_get_shim(const char *url, const char **h, int n, char **body, size_t *len, int *status)
+{
+    char b[2048];
+    return evo_net_http_get_sync(ca_map(url, b, sizeof b), h, n, body, len, status);
+}
+
+int ca_post_shim(const char *url, const char *data, const char **h, int n, char **body, size_t *len, int *status)
+{
+    char b[2048];
+    return evo_net_http_post_sync(ca_map(url, b, sizeof b), data, h, n, body, len, status);
+}
+
+static char ca_bodies[6][2048];
+static stub_route ca_routes[6];
+
+static void ca_set(int i, const char *method, const char *path, int status, const char *body)
+{
+    snprintf(ca_bodies[i], sizeof ca_bodies[i],
+             "HTTP/1.1 %d X\r\nContent-Length: %zu\r\n\r\n%s", status, strlen(body), body);
+    ca_routes[i] = (stub_route){ method, path, ca_bodies[i], 0, 0 };
+}
+
+static int ca_last_has(const char *needle)
+{
+    static char req[8192];
+    stub_last_request(req, sizeof req);
+    return strstr(req, needle) != NULL;
+}
+
+enum { CA_PLAYER, CA_SCREEN, CA_TOKEN, CA_BIND, CA_PAIR, CA_ANY };
+
+static void cast_device_id(void)
+{
+    char ip[32];
+    TEST_START("Cast: device id file, local address, SSDP reply");
+    const char *path = evo_data_path("cast_device_id.txt");
+    remove(path);
+    s_device_id[0] = 0;
+    load_or_create_device_id();
+    char first[64];
+    snprintf(first, sizeof first, "%s", evo_cast_receiver_device_id());
+    TEST_ASSERT(strlen(first) == 36 && first[8] == '-' && first[14] == '4', "uuid v4 made");
+    s_device_id[0] = 0;
+    load_or_create_device_id();
+    TEST_ASSERT(!strcmp(s_device_id, first), "read back from the file");
+    load_or_create_device_id();
+    TEST_ASSERT(!strcmp(s_device_id, first), "kept once set");
+
+    FILE *f = fopen(path, "w");
+    fputs("  short\n", f);
+    fclose(f);
+    s_device_id[0] = 0;
+    load_or_create_device_id();
+    TEST_ASSERT(strlen(s_device_id) == 36 && strcmp(s_device_id, first) != 0, "junk file replaced");
+    f = fopen(path, "w");
+    fprintf(f, "\t %s \r\n", first);
+    fclose(f);
+    s_device_id[0] = 0;
+    load_or_create_device_id();
+    TEST_ASSERT(!strcmp(s_device_id, first), "trimmed");
+
+    evo_cast_receiver_get_local_ip(ip, sizeof ip);
+    int dots = 0;
+    for (const char *c = ip; *c; ++c) dots += *c == '.';
+    TEST_ASSERT(ip[0] == 0 || dots == 3, "dotted address or none");
+
+    /* The M-SEARCH answer goes to the asker only (unicast on loopback here). */
+    int rx = socket(AF_INET, SOCK_DGRAM, 0), tx = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a;
+    socklen_t al = sizeof a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    TEST_ASSERT(rx >= 0 && tx >= 0 && bind(rx, (struct sockaddr *)&a, sizeof a) == 0 &&
+                getsockname(rx, (struct sockaddr *)&a, &al) == 0, "udp sockets");
+    send_ssdp_reply(tx, &a, "urn:dial-multiscreen-org:service:dial:1", "10.0.0.7", 8008);
+    char got[1100];
+    struct pollfd pfd = { rx, POLLIN, 0 };
+    ssize_t n = poll(&pfd, 1, 1000) == 1 ? recv(rx, got, sizeof got - 1, 0) : -1;
+    close(rx);
+    close(tx);
+    TEST_ASSERT(n > 0, "reply received");
+    got[n] = 0;
+    char usn[128];
+    snprintf(usn, sizeof usn, "USN: uuid:%s::urn:dial-multiscreen-org:service:dial:1", first);
+    TEST_ASSERT(!strncmp(got, "HTTP/1.1 200 OK\r\n", 17) &&
+                strstr(got, "LOCATION: http://10.0.0.7:8008/ssdp/device-desc.xml\r\n") &&
+                strstr(got, "ST: urn:dial-multiscreen-org:service:dial:1\r\n") && strstr(got, usn) &&
+                strstr(got, "CACHE-CONTROL: max-age=1800"), "reply headers");
+    TEST_PASS();
+}
+
+static void cast_resolve_youtube(void)
+{
+    char url[512], title[128];
+    TEST_START("Cast: resolve a YouTube id through innertube");
+    TEST_ASSERT(evo_cast_resolve_youtube(NULL, url, sizeof url, title, sizeof title) == -1, "null id");
+    TEST_ASSERT(evo_cast_resolve_youtube("short", url, sizeof url, title, sizeof title) == -1, "not 11 chars");
+    TEST_ASSERT(evo_cast_resolve_youtube("abc\"def,ghi", url, sizeof url, title, sizeof title) == -1, "bad characters");
+    TEST_ASSERT(evo_cast_resolve_youtube("dQw4w9WgXcQ", url, 0, title, sizeof title) == -1, "no room");
+
+    int before = stub_requests();
+    TEST_ASSERT(evo_cast_resolve_youtube("dQw4w9WgXcQ", url, sizeof url, title, sizeof title) == 0, "resolved");
+    TEST_ASSERT(!strcmp(url, "http://h/yt.m3u8") && !strcmp(title, "Clip"), "HLS url and title");
+    TEST_ASSERT(stub_requests() == before + 1, "first client answered");
+    TEST_ASSERT(ca_last_has("POST /youtubei/v1/player ") && ca_last_has("\"videoId\":\"dQw4w9WgXcQ\"") &&
+                ca_last_has("\"clientName\":\"ANDROID\"") && ca_last_has("X-YouTube-Client-Name: 3"), "ANDROID request");
+
+    /* Not playable for either client: both are asked, then -1. */
+    ca_set(CA_PLAYER, "POST", "/youtubei/v1/player", 200,
+           "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\"},\"videoDetails\":{\"title\":\"Private\"}}");
+    before = stub_requests();
+    TEST_ASSERT(evo_cast_resolve_youtube("dQw4w9WgXcQ", url, sizeof url, title, sizeof title) == -1, "not playable");
+    TEST_ASSERT(stub_requests() == before + 2 && ca_last_has("\"clientName\":\"ANDROID_VR\""), "VR fallback asked");
+    ca_set(CA_PLAYER, "POST", "/youtubei/v1/player", 200, "not json");
+    TEST_ASSERT(evo_cast_resolve_youtube("dQw4w9WgXcQ", url, sizeof url, NULL, 0) == -1, "unreadable");
+    ca_set(CA_PLAYER, "POST", "/youtubei/v1/player", 500, "{}");
+    before = stub_requests();
+    TEST_ASSERT(evo_cast_resolve_youtube("dQw4w9WgXcQ", url, sizeof url, NULL, 0) == -1 &&
+                stub_requests() == before + 2, "server errors");
+    TEST_PASS();
+}
+
+static void cast_pairing(void)
+{
+    TEST_START("Cast: pairing code registration");
+    s_screen_id[0] = s_lounge_token[0] = 0;
+    TEST_ASSERT(evo_cast_register_pairing_code("ABC123") == -1, "not ready");
+    TEST_ASSERT(evo_cast_register_pairing_code("") == -1 && evo_cast_register_pairing_code(NULL) == -1, "no code");
+    snprintf(s_screen_id, sizeof s_screen_id, "scr-9");
+    snprintf(s_lounge_token, sizeof s_lounge_token, "tok-9");
+    TEST_ASSERT(evo_cast_register_pairing_code("ABC123") == 0, "registered");
+    TEST_ASSERT(ca_last_has("POST /api/lounge/pairing/register_pairing_code ") &&
+                ca_last_has("pairing_code=ABC123&screen_id=scr-9&access_type=permanent") &&
+                ca_last_has("X-YouTube-LoungeId-Token: tok-9"), "request");
+    ca_set(CA_PAIR, "POST", "/api/lounge/pairing/register_pairing_code", 403, "no");
+    TEST_ASSERT(evo_cast_register_pairing_code("ABC123") == -1, "refused");
+    s_screen_id[0] = s_lounge_token[0] = 0;
+    TEST_PASS();
+}
+
+/* Runs the Lounge loop until cond() holds (or 3 s), then stops it. */
+static int ca_lounge_run(int (*cond)(void))
+{
+    pthread_t th;
+    s_running = 1;
+    s_lounge_running = 1;
+    if (pthread_create(&th, NULL, lounge_thread, NULL) != 0) return 0;
+    int ok = 0;
+    for (int t = 0; t < 300 && !(ok = cond()); t++) usleep(10 * 1000);
+    s_lounge_running = 0;
+    s_running = 0;
+    pthread_join(th, NULL);
+    return ok;
+}
+
+static int ca_reqs_target;
+static int ca_after_reqs(void) { return stub_requests() >= ca_reqs_target; }
+static int ca_bound(void)
+{
+    pthread_mutex_lock(&s_cast_lock);
+    int b = s_lounge_sid[0] != 0;
+    pthread_mutex_unlock(&s_cast_lock);
+    return b;
+}
+
+static void ca_lounge_reset(void)
+{
+    s_screen_id[0] = s_lounge_token[0] = s_lounge_sid[0] = s_lounge_gsid[0] = 0;
+    s_lounge_rid = 1;
+}
+
+static void cast_lounge_loop(void)
+{
+    TEST_START("Cast: Lounge loop pairs, gets a token, binds");
+    ca_lounge_reset();
+
+    /* No screen id: one try, then the back-off nap until stopped. */
+    ca_set(CA_SCREEN, "GET", "/api/lounge/pairing/generate_screen_id", 503, "busy");
+    ca_reqs_target = stub_requests() + 1;
+    TEST_ASSERT(ca_lounge_run(ca_after_reqs) && !s_screen_id[0], "screen id refused");
+
+    /* Screen id, but no token in the batch reply. */
+    ca_set(CA_SCREEN, "GET", "/api/lounge/pairing/generate_screen_id", 200, " \"scr-1\"\r\n");
+    ca_set(CA_TOKEN, "POST", "/api/lounge/pairing/get_lounge_token_batch", 200, "{\"screens\":[]}");
+    ca_reqs_target = stub_requests() + 2;
+    TEST_ASSERT(ca_lounge_run(ca_after_reqs) && !strcmp(s_screen_id, "scr-1") && !s_lounge_token[0], "no token yet");
+    TEST_ASSERT(ca_last_has("screen_ids=scr-1"), "token asked for this screen");
+
+    /* Token, but the bind reply has no session. */
+    ca_set(CA_TOKEN, "POST", "/api/lounge/pairing/get_lounge_token_batch", 200,
+           "{\"screens\":[{\"screenId\":\"scr-1\",\"loungeToken\":\"lt-1\"}]}");
+    ca_set(CA_BIND, "POST", "/api/lounge/bc/bind", 200, "[[0,[\"noop\"]]]");
+    ca_reqs_target = stub_requests() + 2;
+    TEST_ASSERT(ca_lounge_run(ca_after_reqs) && !strcmp(s_lounge_token, "lt-1") && !s_lounge_sid[0], "no session");
+    TEST_ASSERT(ca_last_has("POST /api/lounge/bc/bind?device=LOUNGE_SCREEN&id=") &&
+                ca_last_has("&loungeIdToken=lt-1&VER=8&RID=1&") && ca_last_has("X-YouTube-LoungeId-Token: lt-1") &&
+                ca_last_has("count=0"), "bind request");
+
+    /* A session: SID and gsessionid kept. The channel itself needs TLS (not in this build). */
+    ca_set(CA_BIND, "POST", "/api/lounge/bc/bind", 200,
+           "120\n[[0,[\"c\",\"SID-77\",\"\",8]],[1,[\"S\",\"GS-88\"]]]");
+    TEST_ASSERT(ca_lounge_run(ca_bound), "bound");
+    TEST_ASSERT(!strcmp(s_lounge_sid, "SID-77") && !strcmp(s_lounge_gsid, "GS-88") && s_lounge_aid == 0, "session ids");
+    TEST_ASSERT(ca_last_has("RID=2&"), "rid counts up");
+
+    ca_lounge_reset();
+    TEST_PASS();
+}
+
+/* The DIAL server thread on a real socket: it binds the first free port. */
+static void cast_dial_server(void)
+{
+    TEST_START("Cast: DIAL server thread answers over TCP");
+    pthread_t th;
+    s_dial_port = 18765;
+    s_running = 1;
+    TEST_ASSERT(pthread_create(&th, NULL, dial_thread, NULL) == 0, "thread");
+    for (int t = 0; t < 200 && s_dial_fd < 0; t++) usleep(10 * 1000);
+    int port = s_dial_port;
+    int ok = s_dial_fd >= 0;
+
+    char resp[8192] = "";
+    if (ok) {
+        int c = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (c >= 0 && connect(c, (struct sockaddr *)&a, sizeof a) == 0) {
+            const char *req = "GET /ssdp/device-desc.xml HTTP/1.1\r\nHost: x\r\n\r\n";
+            (void)write(c, req, strlen(req));
+            size_t n = 0;
+            struct pollfd pfd = { c, POLLIN, 0 };
+            while (n < sizeof resp - 1 && poll(&pfd, 1, 2000) == 1) {
+                ssize_t r = read(c, resp + n, sizeof resp - 1 - n);
+                if (r <= 0) break;
+                n += (size_t)r;
+            }
+            resp[n] = 0;
+        }
+        if (c >= 0) close(c);
+    }
+    s_running = 0;
+    pthread_join(th, NULL);
+    TEST_ASSERT(ok && port >= 18765, "listening");
+    TEST_ASSERT(!strncmp(resp, "HTTP/1.1 200", 12) && strstr(resp, "<friendlyName>") != NULL, "device description");
+    TEST_ASSERT(s_dial_fd == -1, "socket closed on stop");
+    s_dial_port = EVO_CAST_DEFAULT_PORT;
+    TEST_PASS();
+}
+
+static void cast_youtube_net(void)
+{
+    ca_set(CA_PLAYER, "POST", "/youtubei/v1/player", 200,
+           "{\"playabilityStatus\":{\"status\":\"OK\"},\"videoDetails\":{\"title\":\"Clip\"},"
+           "\"streamingData\":{\"hlsManifestUrl\":\"http://h/yt.m3u8\"}}");
+    ca_set(CA_SCREEN, "GET", "/api/lounge/pairing/generate_screen_id", 200, "scr");
+    ca_set(CA_TOKEN, "POST", "/api/lounge/pairing/get_lounge_token_batch", 200, "{}");
+    ca_set(CA_BIND, "POST", "/api/lounge/bc/bind", 200, "[]");
+    ca_set(CA_PAIR, "POST", "/api/lounge/pairing/register_pairing_code", 200, "OK");
+    ca_set(CA_ANY, NULL, "/*", 404, "no");
+    ca_port = stub_start(ca_routes, 6);
+    if (ca_port <= 0) {
+        TEST_START("Cast net: stub server");
+        TEST_FAIL("could not start the stub server");
+        return;
+    }
+    cast_device_id();
+    cast_resolve_youtube();
+    cast_pairing();
+    cast_lounge_loop();
+    cast_dial_server();
+    evo_cast_receiver_set_direct_stream(NULL, NULL);
+    remove(evo_data_path("cast_device_id.txt"));
+    stub_stop();
+    ca_port = 0;
+}
+
 void test_cov_cast(void)
 {
     cast_parsing();
@@ -522,6 +824,7 @@ void test_cov_cast(void)
     cast_dial();
     cast_lounge();
     cast_innertube();
+    cast_youtube_net();
     evo_cast_receiver_set_callbacks(NULL, NULL, NULL);
     evo_cast_receiver_set_app_running(0);
 }

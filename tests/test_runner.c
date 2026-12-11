@@ -71,9 +71,11 @@ double media_duration_sec = 0.0;
 double resume_base_offset_seconds = 0.0;
 long long now_ms(void) { return 0; }
 double prospero_media_clock_seconds(void) { return 0.0; }
+/* The last toast, "CATEGORY|message", for tests that check what the user is told. */
+char g_test_last_toast[256] = {0};
 void toast(const char *category, const char *msg) {
-    (void)category;
-    (void)msg;
+    snprintf(g_test_last_toast, sizeof g_test_last_toast, "%s|%s",
+             category ? category : "", msg ? msg : "");
 }
 
 void evo_boot_log(const char *fmt, ...) {
@@ -1453,6 +1455,21 @@ extern void test_cov_net(void);         /* tests/test_cov_net.c: evo_net against
 extern void test_cov_cast(void);        /* tests/test_cov_cast.c: DIAL routes, Lounge chunks, YouTube MPD */
 extern void test_cov_emby(void);        /* tests/test_cov_emby.c: Emby and Jellyfin against a stub server */
 extern void test_cov_stremio_account(void); /* tests/test_cov_stremio_account.c: link code, pulls, progress */
+extern void test_cov_iptv(void);        /* tests/test_cov_iptv.c: playlist fetch, guides, cache, pins */
+extern void test_cov_bundle(void);      /* tests/test_cov_bundle.c: SHA-256, manifest rules, bundle fetch */
+extern void test_cov_mgr(void);         /* tests/test_cov_mgr.c: provider registry, resolver chain, Nuvio */
+extern void test_cov_osubs(void);       /* tests/test_cov_osubs.c: online subtitles list and downloads */
+extern void test_cov_netstore(void);    /* tests/test_cov_netstore.cpp: fake FTP server, listings, SMB errors */
+extern void test_cov_settings(void);    /* tests/test_cov_settings.cpp: setting labels, clamps, cast name/port */
+extern void test_cov_smbio(void);       /* tests/test_cov_smbio.c: smb:// URL parser */
+extern void test_cov_pp(void);          /* tests/test_cov_pp.c: presentation clock and frame hand-off */
+extern void test_cov_leftovers(void);   /* tests/test_cov_leftovers.c: recent list, readdir, direct memory */
+extern void test_cov_offhost(void);     /* tests/test_cov_offhost.cpp: audio clock, HDMI sink, browser logic */
+extern void test_cov_subtitle(void);    /* tests/test_cov_subtitle.c: SRT, sidecars, embedded tracks, auto-sync */
+extern void test_cov_websub(void);      /* tests/test_cov_websub.c: subtitle site search, downloads, record */
+extern void test_cov_files(void);       /* tests/test_cov_files.cpp: file browser, copy / move / delete */
+extern void run_ntfs_tests(void);       /* tests/test_ntfs.cpp: NTFS reader on output/ntfs images (skips without) */
+extern void test_cov_small(void);      /* tests/test_cov_small.cpp: page engine, cursor, input, perf, speaker cal, crash note */
 
 /* ==========================================================================
  * Main Test Runner Entrypoint
@@ -1509,6 +1526,24 @@ int main(void)
     test_cov_cast();
     test_cov_emby();
     test_cov_stremio_account();
+    test_cov_iptv();
+    test_cov_bundle();
+    test_cov_mgr();
+    test_cov_osubs();
+    test_cov_netstore();
+    test_cov_settings();
+    test_cov_smbio();
+    test_cov_pp();
+    test_cov_leftovers();
+    test_cov_offhost();
+    test_cov_subtitle();
+    test_cov_websub();
+    test_cov_files();
+    test_cov_small();
+    /* Last: it leaves its ntfs:// volumes mounted, which the file browser
+     * would list as drives. It used to run from a static constructor, before
+     * gcov's own start-up, so none of its lines counted. */
+    run_ntfs_tests();
 
     printf("\n----------------------------------------------------------------------\n");
     printf("  Results: %d/%d passed (%d failed)\n",

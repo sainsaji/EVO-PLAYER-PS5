@@ -55,15 +55,17 @@ extern "C" {
  * Minimal stubs for subsystem hooks triggered by SettingsService
  * ------------------------------------------------------------------------ */
 extern "C" {
-    int prospero_secondary_position = 0;
-    int prospero_secondary_color = 0;
-    int prospero_secondary_face = 2;
-    int prospero_secondary_background = 0;
-    int prospero_subtitle_style = 0;
-    int prospero_subtitle_face = 2;        /* #231 */
-    int prospero_subtitle_color = 0;
-    int prospero_subtitle_lift = 0;
-    int prospero_subtitle_background = 0;
+    /* The subtitle style globals come from the real evo_subtitle.c, built
+     * through tests/test_cov_subtitle.c. */
+    extern int prospero_secondary_position;
+    extern int prospero_secondary_color;
+    extern int prospero_secondary_face;
+    extern int prospero_secondary_background;
+    extern int prospero_subtitle_style;
+    extern int prospero_subtitle_face;        /* #231 */
+    extern int prospero_subtitle_color;
+    extern int prospero_subtitle_lift;
+    extern int prospero_subtitle_background;
 
     void evo_feedback_set_sound(int enabled) { (void)enabled; }
     void evo_feedback_set_lightbar(int enabled) { (void)enabled; }

@@ -197,8 +197,3 @@ extern "C" void run_ntfs_tests(void)
     test_ntfs_readdir_dispatch();
     test_ntfs_not_ntfs();
 }
-
-__attribute__((constructor)) static void auto_run_ntfs_tests(void)
-{
-    run_ntfs_tests();
-}

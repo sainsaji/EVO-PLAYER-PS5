@@ -557,6 +557,93 @@ static void jellyfin_flow(int port)
     TEST_PASS();
 }
 
+/* The provider table's view of both servers: every vtable slot reaches the
+ * shared client for its own server (provider_emby.c / provider_jellyfin.c). */
+static void vtables(int port)
+{
+    char src[64];
+    const evo_provider_t *e = evo_provider_find("emby");
+    const evo_provider_t *j = evo_provider_find("jellyfin");
+
+    TEST_START("Emby/Jellyfin: provider vtables reach their client");
+    TEST_ASSERT(e && j && e->init && j->init, "both in the table");
+
+    snprintf(src, sizeof src, "http://127.0.0.1:%d/emby", port);
+    TEST_ASSERT(e->set_source(src) == 0 && !strcmp(e->get_source(), src) &&
+                !strcmp(e->web_ui_url(), src) && e->is_configured(), "emby source");
+    e->sign_out();
+    TEST_ASSERT(e->needs_sign_in() && !e->is_signed_in(), "emby signed out");
+    reset();
+    TEST_ASSERT(e->suggest_user(on_name, NULL) == 0 && pump() && !strcmp(s_msg, "alice"), "emby users");
+    reset();
+    TEST_ASSERT(e->sign_in("alice", "pw", on_auth, NULL) == 0 && pump() && s_ok && e->is_signed_in(), "emby sign-in");
+    TEST_ASSERT(last_has("POST /emby/Users/AuthenticateByName "), "emby auth path");
+    TEST_ASSERT(e->init() == 0 && e->is_signed_in(), "emby init reloads the saved session");
+    e->shutdown();
+
+    reset();
+    TEST_ASSERT(e->list_catalog(NULL, 0, on_items, NULL) == 0 && pump() && s_ok && s_count > 0, "emby catalog");
+    reset();
+    TEST_ASSERT(e->search("x", 0, on_items, NULL) == 0 && pump() && s_ok, "emby search");
+    TEST_ASSERT(last_has("GET /emby/Users/u1/Items?") && last_has("SearchTerm=x"), "emby search request");
+    reset();
+    TEST_ASSERT(e->resolve("i:m1", on_resolve, NULL) == 0 && pump() && s_ok && s_count > 0, "emby resolve");
+    e->stream_chosen("i:m1", &s_ch[0]);
+    int before = stub_requests();
+    e->report_progress("i:m1", 60, 7200, EVO_PROVIDER_PLAY_UPDATE);
+    for (int t = 0; t < 400 && stub_requests() == before; t++) { evo_net_poll(); usleep(5 * 1000); }
+    TEST_ASSERT(stub_requests() > before && last_has("POST /emby/Sessions/Playing/Progress "), "emby progress");
+    reset();
+    TEST_ASSERT(e->item_action("i:m1", "played", on_done_cb, NULL) == 0 && pump() && s_ok, "emby action");
+    reset();
+    TEST_ASSERT(e->segments("i:ep1", on_segs, NULL) == 0 && pump() && s_ok && s_count == 2, "emby segments");
+    reset();
+    TEST_ASSERT(e->next_item("i:ep1", on_next, NULL) == 0 && pump() && s_ok, "emby next");
+    reset();
+    TEST_ASSERT(e->panel("i:m1", "details", on_rows, NULL) == 0 && pump() && s_ok, "emby panel");
+    e->sign_out();
+    TEST_ASSERT(!e->is_signed_in(), "emby sign out");
+
+    snprintf(src, sizeof src, "http://127.0.0.1:%d", port);
+    TEST_ASSERT(j->set_source(src) == 0 && !strcmp(j->get_source(), src) && j->is_configured(), "jellyfin source");
+    reset();
+    TEST_ASSERT(j->suggest_user(on_name, NULL) == 0 && pump() && !s_msg[0], "jellyfin users");
+    reset();
+    TEST_ASSERT(j->sign_in("carol", "pw", on_auth, NULL) == 0 && pump() && !s_ok, "jellyfin password refused");
+    reset();
+    TEST_ASSERT(j->qc_start(on_qc_code, NULL) == 0 && pump() && s_ok && !strcmp(s_msg, "123456"), "jellyfin code");
+    reset();
+    TEST_ASSERT(j->qc_poll(on_qc, NULL) == 0 && pump() && s_state == 1 && j->is_signed_in() && !j->needs_sign_in(), "jellyfin quick connect");
+    TEST_ASSERT(j->init() == 0 && j->is_signed_in(), "jellyfin init");
+    j->shutdown();
+    reset();
+    TEST_ASSERT(j->segments("i:j1", on_segs, NULL) == 0 && pump() && s_ok && s_count == 3, "jellyfin segments");
+    reset();
+    TEST_ASSERT(j->item_action("i:j1", "fav", on_done_cb, NULL) == 0 && pump() && s_ok &&
+                last_has("POST /UserFavoriteItems/j1?userId=uj "), "jellyfin action");
+    /* Paths the stub does not serve: each call still reaches the client and answers. */
+    reset();
+    TEST_ASSERT(j->list_catalog(NULL, 0, on_items, NULL) == 0 && pump(), "jellyfin catalog");
+    reset();
+    TEST_ASSERT(j->search("x", 0, on_items, NULL) == 0 && pump() && last_has("SearchTerm=x"), "jellyfin search");
+    reset();
+    /* PlaybackInfo 404: no sources, so the direct stream URL is offered. */
+    TEST_ASSERT(j->resolve("i:j1", on_resolve, NULL) == 0 && pump() && s_ok && s_count == 1 &&
+                strstr(s_ch[0].url, "/Videos/j1/stream") != NULL, "jellyfin resolve falls back to direct stream");
+    j->stream_chosen("i:j1", NULL);
+    before = stub_requests();
+    j->report_progress("i:j1", 5, 100, EVO_PROVIDER_PLAY_STOP);
+    for (int t = 0; t < 400 && stub_requests() == before; t++) { evo_net_poll(); usleep(5 * 1000); }
+    TEST_ASSERT(stub_requests() > before && last_has("POST /Sessions/Playing/Stopped "), "jellyfin stop report");
+    reset();
+    TEST_ASSERT(j->next_item("i:j1", on_next, NULL) == 0 && pump() && !s_ok, "jellyfin next (404)");
+    reset();
+    TEST_ASSERT(j->panel("i:j1", "details", on_rows, NULL) == 0 && pump(), "jellyfin panel");
+    j->sign_out();
+    TEST_ASSERT(!j->is_signed_in(), "jellyfin sign out");
+    TEST_PASS();
+}
+
 void test_cov_emby(void)
 {
     int port;
@@ -613,6 +700,7 @@ void test_cov_emby(void)
     emby_catalog();
     emby_items_and_play();
     jellyfin_flow(port);
+    vtables(port);
 
     evo_net_shutdown();
     stub_stop();

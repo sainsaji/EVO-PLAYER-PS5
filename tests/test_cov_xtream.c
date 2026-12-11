@@ -286,10 +286,331 @@ static void xt_accounts(void)
     TEST_PASS();
 }
 
+/* ---- network paths through the local stub -------------------------------- */
+/*
+ * The panel's API is one path, /player_api.php, with the action in the query,
+ * and the stub matches on the path alone. So the API route's body is swapped
+ * before each request (the stub reads it when it answers).
+ */
+
+#include "test_http_stub.h"
+#include "evo_net.h"
+#include "evo_data_path.h"
+#include <unistd.h>
+
+static char xn_api[8192], xn_guide[1024], xn_404[128];
+static stub_route xn_routes[3];
+static int xn_port;
+
+static void xn_api_body(int status, const char *json)
+{
+    snprintf(xn_api, sizeof xn_api,
+             "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n\r\n%s",
+             status, strlen(json), json);
+}
+
+static int xn_done, xn_ok, xn_count, xn_more;
+static evo_provider_item_t xn_items[8];
+static evo_provider_row_t xn_rows[16];
+static evo_stream_choice_t xn_ch[2];
+static char xn_msg[96];
+
+static void xn_reset(void) { xn_done = xn_ok = xn_count = xn_more = 0; xn_msg[0] = 0; }
+
+static void xn_items_cb(int ok, const evo_provider_item_t *items, int count, int has_more, void *ud)
+{
+    (void)ud;
+    xn_done++; xn_ok = ok; xn_count = count; xn_more = has_more;
+    for (int i = 0; items && i < count && i < 8; ++i) xn_items[i] = items[i];
+}
+
+static void xn_rows_cb(int ok, const evo_provider_row_t *rows, int n, void *ud)
+{
+    (void)ud;
+    xn_done++; xn_ok = ok; xn_count = n;
+    for (int i = 0; rows && i < n && i < 16; ++i) xn_rows[i] = rows[i];
+}
+
+static void xn_resolve_cb(int ok, const evo_stream_choice_t *ch, int count, void *ud)
+{
+    (void)ud;
+    xn_done++; xn_ok = ok; xn_count = count;
+    for (int i = 0; ch && i < count && i < 2; ++i) xn_ch[i] = ch[i];
+}
+
+static void xn_auth_cb(int ok, const char *msg, void *ud)
+{
+    (void)ud;
+    xn_done++; xn_ok = ok;
+    snprintf(xn_msg, sizeof xn_msg, "%s", msg ? msg : "");
+}
+
+static int xn_pump(int want)
+{
+    for (int t = 0; t < 600 && xn_done < want; t++) {
+        evo_net_poll();
+        if (xn_done < want) usleep(5 * 1000);
+    }
+    return xn_done >= want;
+}
+
+static void xn_pump_guide(void)
+{
+    for (int t = 0; t < 600 && xtream_epg_state() == XT_EPG_LOADING; t++) {
+        evo_net_poll();
+        usleep(5 * 1000);
+    }
+}
+
+static int xn_last_has(const char *needle)
+{
+    static char req[8192];
+    stub_last_request(req, sizeof req);
+    return strstr(req, needle) != NULL;
+}
+
+static void xn_signin(void)
+{
+    char src[96];
+    TEST_START("Xtream net: sign-in, config file, guide");
+    snprintf(src, sizeof src, "127.0.0.1:%d:me:pw", xn_port);
+    TEST_ASSERT(xtream_provider_set_source(src) == 0 && g_cfg.port == xn_port, "server set");
+
+    xn_api_body(200, "{\"user_info\":{\"auth\":1,\"status\":\"Active\",\"exp_date\":\"1700000000\"}}");
+    xn_reset();
+    TEST_ASSERT(xtream_provider_auth((evo_provider_auth_cb)xn_auth_cb, NULL) == 0, "auth queued");
+    TEST_ASSERT(xn_pump(1) && xn_ok == 1 && !strcmp(xn_msg, "Account active"), "active");
+    TEST_ASSERT(xn_last_has("GET /player_api.php?username=me&password=pw "), "sign-in url");
+    xn_pump_guide();
+    TEST_ASSERT(xtream_epg_state() == XT_EPG_FAILED && xn_last_has("GET /xmltv.php?username=me&password=pw "),
+                "panel guide asked for (the stub has none)");
+
+    /* The sign-in saved the account; init reads it back. */
+    char host[64];
+    snprintf(host, sizeof host, "%s", g_cfg.host);
+    memset(&g_cfg, 0, sizeof g_cfg);
+    TEST_ASSERT(xtream_provider_init() == 0, "init");
+    TEST_ASSERT(!strcmp(g_cfg.host, host) && g_cfg.port == xn_port && !strcmp(g_cfg.username, "me") &&
+                !strcmp(g_cfg.password, "pw") && !strcmp(g_cfg.exp_date, "1700000000") &&
+                !strcmp(g_cfg.status, "Active") && !strcmp(g_cfg.stream_format, "m3u8"), "config round trip");
+    TEST_ASSERT(xtream_get_config() == &g_cfg && xtream_provider_ui_bundle_url() == NULL, "accessors");
+
+    /* An own guide address replaces the panel's, and is saved. */
+    char guide[96];
+    snprintf(guide, sizeof guide, "http://127.0.0.1:%d/guide.xml", xn_port);
+    xtream_set_xmltv(guide);
+    xn_pump_guide();
+    TEST_ASSERT(!strcmp(xtream_get_xmltv(), guide), "guide address");
+    TEST_ASSERT(xtream_epg_state() == XT_EPG_OK || xtream_epg_state() == XT_EPG_EMPTY, "own guide loaded");
+    TEST_ASSERT(xn_last_has("GET /guide.xml "), "own guide asked for");
+    memset(&g_cfg, 0, sizeof g_cfg);
+    xtream_init();
+    TEST_ASSERT(!strcmp(g_cfg.xmltv_url, guide), "guide address saved");
+
+    xn_api_body(401, "{}");
+    xn_reset();
+    TEST_ASSERT(xtream_connect_async(xn_auth_cb, NULL) == 0 && xn_pump(1) && xn_ok == 0 &&
+                !strcmp(xn_msg, "Connection to Xtream server failed"), "401");
+    TEST_PASS();
+}
+
+static void xn_catalog(void)
+{
+    TEST_START("Xtream net: catalog levels and their API actions");
+    xn_reset();
+    TEST_ASSERT(xtream_list_catalog(NULL, 0, xn_items_cb, NULL) == 0 && xn_done && xn_count == 3, "root");
+    TEST_ASSERT(!strcmp(xn_items[0].id, "live") && !strcmp(xn_items[1].id, "vod") && !strcmp(xn_items[2].id, "series"), "root ids");
+
+    static const struct { const char *parent, *action, *body, *first_id; int count; } lv[] = {
+        { "live", "action=get_live_categories", "[{\"category_id\":\"1\",\"category_name\":\"News\"}]", "live_cat:1", 1 },
+        { "live_cat:1", "action=get_live_streams&category_id=1", "[{\"stream_id\":11,\"name\":\"N24\"}]", "live_stream:11", 1 },
+        { "vod", "action=get_vod_categories", "[{\"category_id\":\"2\",\"category_name\":\"Films\"}]", "vod_cat:2", 1 },
+        { "vod_cat:2", "action=get_vod_streams&category_id=2",
+          "[{\"stream_id\":21,\"name\":\"Heat\",\"container_extension\":\"mkv\"}]", "vod_stream:21:mkv", 1 },
+        { "series", "action=get_series_categories", "[{\"category_id\":\"3\",\"category_name\":\"Drama\"}]", "series_cat:3", 1 },
+        { "series_cat:3", "action=get_series&category_id=3", "[{\"series_id\":31,\"name\":\"Show\"}]", "series_show:31", 1 },
+        { "series_show:31", "action=get_series_info&series_id=31",
+          "{\"seasons\":[{\"season_number\":1},{\"season_number\":2}],\"episodes\":{\"1\":[{\"id\":41}],\"2\":[{\"id\":42}]}}",
+          "series_season:31:1", 2 },
+        { "series_season:31:2", "action=get_series_info&series_id=31",
+          "{\"seasons\":[{\"season_number\":1},{\"season_number\":2}],\"episodes\":{\"1\":[{\"id\":41}],\"2\":[{\"id\":42}]}}",
+          "series_ep:42:mp4", 1 },
+        { "series_season:31", "action=get_series_info&series_id=31",
+          "{\"episodes\":{\"1\":[{\"id\":43}]}}", "series_ep:43:mp4", 1 },
+    };
+    for (size_t i = 0; i < sizeof lv / sizeof lv[0]; ++i) {
+        char want[160];
+        xn_api_body(200, lv[i].body);
+        xn_reset();
+        TEST_ASSERT(xtream_list_catalog(lv[i].parent, 0, xn_items_cb, NULL) == 0, lv[i].parent);
+        TEST_ASSERT(xn_pump(1) && xn_ok && xn_count == lv[i].count, lv[i].parent);
+        TEST_ASSERT(!strcmp(xn_items[0].id, lv[i].first_id), lv[i].first_id);
+        snprintf(want, sizeof want, "password=pw&%s ", lv[i].action);
+        TEST_ASSERT(xn_last_has(want), lv[i].action);
+    }
+
+    xn_reset();
+    TEST_ASSERT(xtream_list_catalog("weird", 0, xn_items_cb, NULL) == -1 && xn_done && !xn_ok, "unknown parent");
+    TEST_PASS();
+}
+
+static void xn_resolve(void)
+{
+    TEST_START("Xtream net: stream URLs for live, movies, episodes");
+    char want[192];
+    xtream_set_stream_format("m3u8");
+    xn_reset();
+    TEST_ASSERT(xtream_resolve("live_stream:11", xn_resolve_cb, NULL) == 0 && xn_ok && xn_count == 2, "live");
+    snprintf(want, sizeof want, "http://127.0.0.1:%d/live/me/pw/11.m3u8", xn_port);
+    TEST_ASSERT(!strcmp(xn_ch[0].url, want) && xn_ch[0].is_live && !strcmp(xn_ch[1].container, "ts"), "HLS first");
+    xtream_set_stream_format("ts");
+    xn_reset();
+    xtream_resolve("live_stream:11", xn_resolve_cb, NULL);
+    TEST_ASSERT(!strcmp(xn_ch[0].container, "ts") && !strcmp(xn_ch[0].label, "MPEG-TS (Raw Stream)"), "TS first");
+
+    xn_reset();
+    TEST_ASSERT(xtream_resolve("vod_stream:21:mkv", xn_resolve_cb, NULL) == 0 && xn_count == 1, "movie");
+    snprintf(want, sizeof want, "http://127.0.0.1:%d/movie/me/pw/21.mkv", xn_port);
+    TEST_ASSERT(!strcmp(xn_ch[0].url, want) && !xn_ch[0].is_live, "movie url");
+    xtream_resolve("vod_stream:22", xn_resolve_cb, NULL);
+    TEST_ASSERT(strstr(xn_ch[0].url, "/movie/me/pw/22.mp4") != NULL, "movie default ext");
+    xtream_resolve("series_ep:42:avi", xn_resolve_cb, NULL);
+    TEST_ASSERT(strstr(xn_ch[0].url, "/series/me/pw/42.avi") && !strcmp(xn_ch[0].label, "Direct (Series)"), "episode");
+    xtream_resolve("series_ep:43", xn_resolve_cb, NULL);
+    TEST_ASSERT(strstr(xn_ch[0].url, "/series/me/pw/43.mp4") != NULL, "episode default ext");
+    TEST_ASSERT(xtream_resolve("other:1", xn_resolve_cb, NULL) == -1 && xtream_resolve(NULL, xn_resolve_cb, NULL) == -1, "unknown");
+
+    /* Default port and https leave the port out. */
+    int port = g_cfg.port;
+    g_cfg.port = 443; g_cfg.use_https = true;
+    xtream_resolve("vod_stream:21:mkv", xn_resolve_cb, NULL);
+    TEST_ASSERT(!strcmp(xn_ch[0].url, "https://127.0.0.1/movie/me/pw/21.mkv"), "https default port");
+    g_cfg.port = port; g_cfg.use_https = false;
+    TEST_PASS();
+}
+
+static void xn_search(void)
+{
+    TEST_START("Xtream net: search index from the three lists");
+    /* One body serves all three lists: each list reads its own id key. */
+    xn_api_body(200,
+        "[{\"stream_id\":1,\"name\":\"News 24\",\"stream_icon\":\"http://i/n.png\"},"
+        " {\"series_id\":5,\"name\":\"News Show\",\"cover\":\"http://i/c.jpg\"},"
+        " {\"stream_id\":2,\"name\":\"Film\",\"container_extension\":\"mkv\"}]");
+    xn_reset();
+    TEST_ASSERT(xtream_search("old query", 0, xn_items_cb, NULL) == 0, "first query waits");
+    TEST_ASSERT(xtream_search("NEWS", 0, xn_items_cb, NULL) == 0, "newer query");
+    TEST_ASSERT(xn_done == 1 && xn_ok == 1 && xn_count == 0, "older query answered empty");
+    TEST_ASSERT(xn_pump(2) && xn_ok && xn_count == 3, "three hits");
+    TEST_ASSERT(!strcmp(xn_items[0].id, "live_stream:1") && xn_items[0].is_live &&
+                !strcmp(xn_items[0].art_url, "http://i/n.png"), "live hit first");
+    TEST_ASSERT(!strcmp(xn_items[1].id, "vod_stream:1:mp4") && !strcmp(xn_items[1].subtitle, "Movie"), "movie hit");
+    TEST_ASSERT(!strcmp(xn_items[2].id, "series_show:5") && xn_items[2].is_folder &&
+                !strcmp(xn_items[2].art_url, "http://i/c.jpg"), "series hit");
+    TEST_ASSERT(xn_last_has("action=get_series "), "series list last");
+
+    /* Ready: answered from memory, no request. */
+    int before = stub_requests();
+    xn_reset();
+    TEST_ASSERT(xtream_search("film", 0, xn_items_cb, NULL) == 0 && xn_done && xn_count == 2 &&
+                !strcmp(xn_items[1].id, "vod_stream:2:mkv"), "from the index");
+    xtream_search("film", 1, xn_items_cb, NULL);
+    TEST_ASSERT(xn_count == 0 && xn_more == 0, "page 2 empty");
+    TEST_ASSERT(stub_requests() == before, "no request");
+
+    xn_reset();
+    TEST_ASSERT(xtream_search("", 0, xn_items_cb, NULL) == -1 && xn_done && !xn_ok, "empty query");
+
+    /* A new account drops the index; failing lists answer the search with ok=0. */
+    xtream_set_server(NULL, 0, NULL, NULL, false);
+    xn_api_body(500, "{}");
+    xn_reset();
+    TEST_ASSERT(xtream_search("news", 0, xn_items_cb, NULL) == 0 && xn_pump(1) && !xn_ok, "all lists failed");
+    xn_api_body(200, "{\"not\":\"a list\"}");
+    xtream_provider_shutdown();
+    xn_reset();
+    TEST_ASSERT(xtream_search("news", 0, xn_items_cb, NULL) == 0 && xn_pump(1) && !xn_ok, "lists unreadable");
+    TEST_PASS();
+}
+
+static void xn_panel(void)
+{
+    TEST_START("Xtream net: details panel for movies and series");
+    xn_api_body(200,
+        "{\"info\":{\"rating\":\"0\",\"rating_5based\":4.2,\"genre\":\"Crime\",\"director\":\"M. Mann\","
+        "\"cast\":\" Al Pacino, Robert De Niro ,, Val Kilmer\"}}");
+    xn_reset();
+    TEST_ASSERT(xtream_panel("vod_stream:21:mkv", "details", xn_rows_cb, NULL) == 0 && xn_pump(1), "movie panel");
+    TEST_ASSERT(xn_ok && xn_count == 6, "rows");
+    TEST_ASSERT(!strcmp(xn_rows[0].title, "Rating") && !strcmp(xn_rows[0].detail, "8.4/10"), "5-based rating doubled");
+    TEST_ASSERT(!strcmp(xn_rows[1].detail, "Crime") && !strcmp(xn_rows[2].detail, "M. Mann"), "genre, director");
+    TEST_ASSERT(!strcmp(xn_rows[3].title, "Al Pacino") && !strcmp(xn_rows[4].title, "Robert De Niro") &&
+                !strcmp(xn_rows[5].title, "Val Kilmer") && !strcmp(xn_rows[5].group, "cast"), "cast split and trimmed");
+    TEST_ASSERT(xn_last_has("action=get_vod_info&vod_id=21 "), "vod info request");
+
+    xn_api_body(200, "{\"rating\":7,\"actors\":\"Solo\"}");
+    xn_reset();
+    TEST_ASSERT(xtream_panel("series_season:31:2", "details", xn_rows_cb, NULL) == 0 && xn_pump(1), "series panel");
+    TEST_ASSERT(xn_count == 2 && !strcmp(xn_rows[0].detail, "7.0/10") && !strcmp(xn_rows[1].title, "Solo"), "top-level info");
+    TEST_ASSERT(xn_last_has("action=get_series_info&series_id=31 "), "series info request");
+
+    static const char *const ids[] = { "vod:21", "series_show:31", "series:31:x" };
+    for (int i = 0; i < 3; ++i) {
+        xn_reset();
+        TEST_ASSERT(xtream_panel(ids[i], "details", xn_rows_cb, NULL) == 0 && xn_pump(1) && xn_ok, ids[i]);
+    }
+
+    xn_api_body(200, "{}");
+    xn_reset();
+    TEST_ASSERT(xtream_panel("vod:21", "details", xn_rows_cb, NULL) == 0 && xn_pump(1) && !xn_ok && xn_count == 0, "no rows");
+    xn_api_body(200, "nope");
+    xn_reset();
+    TEST_ASSERT(xtream_panel("vod:21", "details", xn_rows_cb, NULL) == 0 && xn_pump(1) && !xn_ok, "bad json");
+    xn_api_body(404, "{}");
+    xn_reset();
+    TEST_ASSERT(xtream_panel("vod:21", "details", xn_rows_cb, NULL) == 0 && xn_pump(1) && !xn_ok, "http error");
+
+    TEST_ASSERT(xtream_panel("live_stream:1", "details", xn_rows_cb, NULL) == -1, "live has no panel");
+    TEST_ASSERT(xtream_panel("vod:21", "cast", xn_rows_cb, NULL) == -1, "only details");
+    TEST_ASSERT(xtream_panel("vod:", "details", xn_rows_cb, NULL) == -1, "empty id");
+    TEST_PASS();
+}
+
+static void xt_net(void)
+{
+    snprintf(xn_guide, sizeof xn_guide,
+             "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %zu\r\n\r\n%s",
+             strlen("<tv><channel id=\"n24\"/></tv>"), "<tv><channel id=\"n24\"/></tv>");
+    snprintf(xn_404, sizeof xn_404, "HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n");
+    xn_api_body(200, "{}");
+    xn_routes[0] = (stub_route){ "GET", "/player_api.php", xn_api, 0, 0 };
+    xn_routes[1] = (stub_route){ "GET", "/guide.xml", xn_guide, 0, 0 };
+    xn_routes[2] = (stub_route){ NULL, "/*", xn_404, 0, 0 };
+    xn_port = stub_start(xn_routes, 3);
+    if (xn_port <= 0) {
+        TEST_START("Xtream net: stub server");
+        TEST_FAIL("could not start the stub server");
+        return;
+    }
+    xn_signin();
+    xn_catalog();
+    xn_resolve();
+    xn_search();
+    xn_panel();
+
+    xtream_provider_sign_out();
+    xtream_epg_load(NULL, NULL);
+    remove(evo_data_path(XTREAM_CONF));
+    evo_net_shutdown();
+    stub_stop();
+    xn_port = 0;
+}
+
 void test_cov_xtream(void)
 {
     xt_signin();
     xt_lists();
     xt_series_info();
     xt_accounts();
+    xt_net();
 }
