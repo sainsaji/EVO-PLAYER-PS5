@@ -318,13 +318,13 @@ void draw_ai_network(DrawList &list, const Context &ctx, const Rect &box, const 
     ui::text(list, fonts.semibold, "DETAIL", a.x, a.top + 16.0f, 16, p.text_muted, Align::left, 2.0f);
     const float base1 = a.top + 105.0f;
     list.line(a.x, base1 + 1.0f, a.x + a.w, base1 + 1.0f, 1.0f, kWhite.with_alpha(0.08f));
-    constexpr int kBars = 5;
-    const float h1[kBars] = {25.0f, 45.0f, 65.0f, 85.0f, 80.0f};
+    constexpr int kBars = 6;
+    const float h1[kBars] = {25.0f, 45.0f, 65.0f, 85.0f, 80.0f, 90.0f};
 
     ui::text(list, fonts.semibold, "GPU COST", a.x, a.top + 135.0f, 16, p.text_muted, Align::left, 2.0f);
     const float base2 = a.top + 215.0f;
     list.line(a.x, base2 + 1.0f, a.x + a.w, base2 + 1.0f, 1.0f, kWhite.with_alpha(0.08f));
-    const float h2[kBars] = {14.0f, 30.0f, 55.0f, 85.0f, 65.0f};
+    const float h2[kBars] = {14.0f, 30.0f, 55.0f, 85.0f, 65.0f, 100.0f};
 
     const float col_w = a.w / static_cast<float>(kBars);
     for (int i = 0; i < kBars; ++i)

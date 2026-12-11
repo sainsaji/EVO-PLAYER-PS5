@@ -348,6 +348,9 @@ typedef struct evo_agc_device {
         int          downgrade_notice; /* -1, or the mode just capped to */
         int          net_pref;         /* EVO_AGC_UPNET_* from Settings */
         int          net_cap;          /* largest network GPU time allows: 0 S, 1 M, 2 UL */
+        int          restore_req;      /* AI RESTORE from Settings */
+        int          restore_cap;      /* 0 once GPU time dropped it for the session */
+        int          restore_on;       /* the last plan ran it */
         const char  *label;            /* what the last frame used */
         /* Scratch surfaces, in two blocks of EVO_AGC_UP_SLOT_BYTES slots
          * allocated on first use: [0] the 5 every mode needs, [1] the 8 more
@@ -356,7 +359,15 @@ typedef struct evo_agc_device {
         int64_t      mem_offset[2];
         uint8_t     *mem_base[2];
         /* The last plan, so a change of source or mode is logged once. */
-        int          last_key[6];
+        int          last_key[7];
+        /* The network's result still in the scratch slots: for which source
+         * frame, plan and picture settings. A redraw of the same frame (the
+         * other scanout buffer, a subtitle or OSD frame over it) then runs
+         * only the final pass. See agc_upscale_run. */
+        int          net_valid;
+        int64_t      net_pts;
+        int          net_key[14];
+        uint32_t     reused;           /* final-pass-only runs, for the us= log */
         /* This frame carried upscale passes; frame_end times its GPU work. */
         int          this_frame;
         uint32_t     window_frames;
@@ -1121,6 +1132,7 @@ int evo_agc_runtime_init(int width, int height, int hdr)
     g_agc_dev.up.cap = EVO_AGC_UPSCALE_AI;
     g_agc_dev.up.downgrade_notice = -1;
     g_agc_dev.up.net_cap = 2;
+    g_agc_dev.up.restore_cap = 1;
     g_agc_dev.up.label = "Off";
     g_agc_dev.up.mem_offset[0] = g_agc_dev.up.mem_offset[1] = -1;
 
@@ -1383,6 +1395,22 @@ int evo_agc_runtime_init(int width, int height, int hdr)
         {EVO_AGC_PIPE_UP_FX_P0 + 11, &upscale_fsrcnnx8_p11_metadata, "upscale_fsrcnnx8_p11"},
         {EVO_AGC_PIPE_UP_FX_P0 + 12, &upscale_fsrcnnx8_p12_metadata, "upscale_fsrcnnx8_p12"},
         {EVO_AGC_PIPE_UP_FX_FINAL,   &upscale_fsrcnnx_final_metadata, "upscale_fsrcnnx_final"},
+        /* AI RESTORE: Anime4K Restore CNN M */
+        {EVO_AGC_PIPE_UP_RST_CONV0 + 0, &upscale_rst_m_conv0_metadata, "upscale_rst_m_conv0"},
+        {EVO_AGC_PIPE_UP_RST_CONV0 + 1, &upscale_rst_m_conv1_metadata, "upscale_rst_m_conv1"},
+        {EVO_AGC_PIPE_UP_RST_CONV0 + 2, &upscale_rst_m_conv2_metadata, "upscale_rst_m_conv2"},
+        {EVO_AGC_PIPE_UP_RST_CONV0 + 3, &upscale_rst_m_conv3_metadata, "upscale_rst_m_conv3"},
+        {EVO_AGC_PIPE_UP_RST_CONV0 + 4, &upscale_rst_m_conv4_metadata, "upscale_rst_m_conv4"},
+        {EVO_AGC_PIPE_UP_RST_CONV0 + 5, &upscale_rst_m_conv5_metadata, "upscale_rst_m_conv5"},
+        {EVO_AGC_PIPE_UP_RST_CONV0 + 6, &upscale_rst_m_conv6_metadata, "upscale_rst_m_conv6"},
+        {EVO_AGC_PIPE_UP_RST_ACC0 + 0, &upscale_rst_m_acc0_metadata, "upscale_rst_m_acc0"},
+        {EVO_AGC_PIPE_UP_RST_ACC0 + 1, &upscale_rst_m_acc1_metadata, "upscale_rst_m_acc1"},
+        {EVO_AGC_PIPE_UP_RST_ACC0 + 2, &upscale_rst_m_acc2_metadata, "upscale_rst_m_acc2"},
+        {EVO_AGC_PIPE_UP_RST_ACC0 + 3, &upscale_rst_m_acc3_metadata, "upscale_rst_m_acc3"},
+        {EVO_AGC_PIPE_UP_RST_ACC0 + 4, &upscale_rst_m_acc4_metadata, "upscale_rst_m_acc4"},
+        {EVO_AGC_PIPE_UP_RST_ACC0 + 5, &upscale_rst_m_acc5_metadata, "upscale_rst_m_acc5"},
+        {EVO_AGC_PIPE_UP_RST_ACC0 + 6, &upscale_rst_m_acc6_metadata, "upscale_rst_m_acc6"},
+        {EVO_AGC_PIPE_UP_RST_FINAL, &upscale_rst_final_metadata, "upscale_rst_final"},
         /* #105 frame interpolation (motion smoothing) */
         {EVO_AGC_PIPE_INTERP_PYR,    &interp_pyr_metadata,    "interp_pyr"},
         {EVO_AGC_PIPE_INTERP_ME,     &interp_me_metadata,     "interp_me"},
@@ -3340,7 +3368,17 @@ enum {
     UP_SLOT_INTERP_A = 7,   UP_SLOT_INTERP_B = 8,
     UP_SLOT_INTERP_MV0 = 9, UP_SLOT_INTERP_MV1 = 10,
     UP_SLOT_INTERP_PYR = 11,
+    /* AI RESTORE's output (the restored source, RGBA16F), read by the AI
+     * network in place of L0. S and M leave block 0's slot 5 free; UL fills
+     * slots 1-12, so it uses slot 13 in block 1 (smoothing, the other user of
+     * block 1, already steps UL down to Large). */
+    UP_SLOT_R = 5, UP_SLOT_R_UL = 13,
 };
+_Static_assert(UP_SLOT_R < EVO_AGC_UP_SURFACES && UP_SLOT_R > UP_SLOT_A0 + 1,
+               "AI RESTORE's slot must be a block 0 slot S and M leave free");
+_Static_assert(UP_SLOT_R_UL >= UP_SLOT_UL_A + 6 &&
+               UP_SLOT_R_UL < EVO_AGC_UP_SURFACES + EVO_AGC_UP_EXT_SURFACES,
+               "AI RESTORE's UL slot must be a block 1 slot past UL's accumulators");
 _Static_assert(UP_SLOT_INTERP_A >= EVO_AGC_UP_SURFACES,
                "#105 interpolation surfaces must sit past block 0, which the upscalers use");
 _Static_assert(UP_SLOT_INTERP_PYR < EVO_AGC_UP_SURFACES + EVO_AGC_UP_EXT_SURFACES,
@@ -3371,6 +3409,7 @@ typedef struct {
     uint32_t src_w, src_h;
     int      x0, y0, x1, y1;              /* visible image rect on the scanout */
     float    uv[4];                       /* source UV origin + extent shown there */
+    int      restore;                     /* AI: Anime4K Restore M into the R slot first */
 } agc_up_plan_t;
 
 /* current_layer_target while a scratch surface is bound, so the next
@@ -3447,6 +3486,7 @@ static int agc_upscale_alloc(int blk)
 /* Called from shutdown after the GPU drain. */
 static void agc_upscale_release(void)
 {
+    g_agc_dev.up.net_valid = 0;
     for (int blk = 0; blk < 2; ++blk) {
         const size_t bytes = (size_t)(blk ? EVO_AGC_UP_EXT_SURFACES : EVO_AGC_UP_SURFACES) *
                              EVO_AGC_UP_SLOT_BYTES;
@@ -3658,6 +3698,7 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
         mode = g_agc_dev.up.cap;
     const char *reason = NULL;
     int net = 0;
+    int restore = 0;
 
     const float W = (float)g_agc_dev.width, H = (float)g_agc_dev.height;
     const float img_w = sx * W, img_h = sy * H;
@@ -3741,12 +3782,25 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
     } else {
         static const char *const k_net_label[] = { "AI (Standard)", "AI (Large)", "AI (Maximum)",
                                                    "AI (Live action)" };
-        g_agc_dev.up.label = mode != EVO_AGC_UPSCALE_AI ? "Sharp" : k_net_label[net];
+        static const char *const k_net_rst_label[] = { "AI (Standard) + Restore",
+                                                       "AI (Large) + Restore",
+                                                       "AI (Maximum) + Restore" };
+        /* Restore is an Anime4K stage: Live action (FSRCNNX) fills block 0
+         * slots 1-6, R included, and is made for real footage. */
+        restore = mode == EVO_AGC_UPSCALE_AI && net < 3 && g_agc_dev.up.restore_req &&
+                  g_agc_dev.up.restore_cap &&
+                  up_pipes_valid(EVO_AGC_PIPE_UP_RST_CONV0, EVO_AGC_UP_M_CONVS) &&
+                  up_pipes_valid(EVO_AGC_PIPE_UP_RST_ACC0, EVO_AGC_UP_M_CONVS) &&
+                  up_pipes_valid(EVO_AGC_PIPE_UP_RST_FINAL, 1) &&
+                  (net < 2 || agc_upscale_alloc(1) == 0);
+        g_agc_dev.up.label = mode != EVO_AGC_UPSCALE_AI ? "Sharp"
+                           : restore ? k_net_rst_label[net] : k_net_label[net];
     }
+    g_agc_dev.up.restore_on = restore;
 
     /* Log a change of plan once, not per frame. */
-    const int key[6] = { g_agc_dev.up.requested, mode, net, (int)src_w, (int)src_h,
-                         x1 - x0 };
+    const int key[7] = { g_agc_dev.up.requested, mode, net, (int)src_w, (int)src_h,
+                         x1 - x0, restore };
     if (memcmp(key, g_agc_dev.up.last_key, sizeof(key)) != 0) {
         memcpy(g_agc_dev.up.last_key, key, sizeof(key));
         if (g_agc_dev.up.requested != EVO_AGC_UPSCALE_OFF) {
@@ -3756,7 +3810,7 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
                              k_up_mode_name[g_agc_dev.up.requested], reason,
                              src_w, src_h, (int)img_w, (int)img_h, ten_bit);
             else
-                evo_boot_log("agc upscale: mode=%s net=%s src=%ux%u -> rect=%d,%d %dx%d "
+                evo_boot_log("agc upscale: mode=%s net=%s%s src=%ux%u -> rect=%d,%d %dx%d "
                              "(image %dx%d, %.2fx) cap=%s",
                              k_up_mode_name[mode],
                              mode != EVO_AGC_UPSCALE_AI ? "fsr1"
@@ -3764,6 +3818,7 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
                                                ? "fsrcnnx (wait barrier)"
                                                : "fsrcnnx (plain barrier)")
                              : net == 2 ? "anime4k-UL" : net ? "anime4k-M" : "anime4k-S",
+                             restore ? " + restore-M" : "",
                              src_w, src_h, x0, y0, x1 - x0, y1 - y0,
                              (int)img_w, (int)img_h, (double)ratio,
                              k_up_mode_name[g_agc_dev.up.cap]);
@@ -3774,6 +3829,7 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
 
     pl->mode = mode;
     pl->net = net;
+    pl->restore = restore;
     pl->src_w = src_w;
     pl->src_h = src_h;
     pl->x0 = x0; pl->y0 = y0; pl->x1 = x1; pl->y1 = y1;
@@ -3789,7 +3845,7 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
  * ends the network produces 3 textures - the residual for R, G and B - and is
  * run as accumulate passes for each layer it reads (2..6), per output. */
 static int agc_upscale_run_ul(const agc_up_plan_t *pl, const agc_up_tex_t *l0_tex,
-                              const agc_up_surface_t *scan)
+                              const agc_up_surface_t *scan, int reuse)
 {
     static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     enum { W = EVO_AGC_UP_UL_WIDTH };
@@ -3803,7 +3859,13 @@ static int agc_upscale_run_ul(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
 
     agc_up_tex_t cur[W + 1], acc[W];
     int have_acc = 0, pass = 0, apass = 0, rc = 0;
-    for (int layer = 0; layer < EVO_AGC_UP_UL_LAYERS && rc == 0; ++layer) {
+    if (reuse) {
+        /* The accumulators the last full run ended in. */
+        const int aset = (EVO_AGC_UP_UL_LAYERS - 1 - EVO_AGC_UP_UL_FED_FIRST) & 1;
+        for (int j = 0; j < W; ++j)
+            acc[j] = up_tex(&a[aset][j], 0);
+    }
+    for (int layer = 0; !reuse && layer < EVO_AGC_UP_UL_LAYERS && rc == 0; ++layer) {
         const int set = layer & 1;
         agc_up_tex_t in[W];
         for (int j = 0; j < W; ++j)
@@ -3847,9 +3909,12 @@ static int agc_upscale_run_ul(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
  *
  * /mnt/usb0/evo_fx_plain_barrier forces the old barrier, so the same frame
  * can be compared with and without the wait.
+ *
+ * reuse: a redraw of the frame the network last ran on (agc_upscale_run).
+ * SUBCONV1 in slot 1 still holds its output, so only the final pass runs.
  */
 static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_tex,
-                              const agc_up_surface_t *scan)
+                              const agc_up_surface_t *scan, int reuse)
 {
     static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     const int s_plain = agc_fx_plain_barrier();
@@ -3876,7 +3941,7 @@ static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
     };
     g_agc_dev.up.strong_bar = !s_plain;
     int rc = 0;
-    for (int p = 0; p < EVO_AGC_UP_FX_PASSES && rc == 0; ++p) {
+    for (int p = 0; !reuse && p < EVO_AGC_UP_FX_PASSES && rc == 0; ++p) {
         agc_up_tex_t in[3];
         for (int j = 0; j < k_pass[p].n; ++j)
             in[j] = k_pass[p].in[j] ? up_tex(&s[k_pass[p].in[j]], 0) : *l0_tex;
@@ -3892,8 +3957,22 @@ static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
     return rc;
 }
 
-/* Everything after the YUV pass has filled L0. */
-static int agc_upscale_run(const agc_up_plan_t *pl)
+/* Read by the redraw cache below; defined with the deep-black and HDR code. */
+static int g_deep_black_mode;
+static int g_hdr_peak_nits;
+static int g_hdr_map_mode;
+
+/* Everything after the YUV pass has filled L0.
+ *
+ * pts_us is the source frame (INT64_MIN: unknown, never reuse). The same
+ * frame is drawn more than once - into the other scanout buffer, and on every
+ * refresh while a subtitle or the OSD is over it, because that clears the
+ * buffer - and the network's output for it is still in the scratch slots. So
+ * a redraw of the frame it last ran on, with the same plan and picture
+ * settings, runs only the final pass. Measured on a PS5 Pro, 960x540 -> 4K,
+ * AI Maximum: 56 network runs a second on a 6 fps file with PGS subtitles
+ * shown a third of the time, where once per source frame is enough. */
+static int agc_upscale_run(const agc_up_plan_t *pl, int64_t pts_us)
 {
     static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     const uint32_t sw = pl->src_w, sh = pl->src_h;
@@ -3903,13 +3982,58 @@ static int agc_upscale_run(const agc_up_plan_t *pl)
     agc_up_surface_t scan;
     memset(&scan, 0, sizeof(scan));
     scan.scanout = 1;
-    const agc_up_tex_t l0_tex = up_tex(&l0, 1);
+    agc_up_tex_t l0_tex = up_tex(&l0, 1);
     int rc = 0;
+
+    int key[14];
+    key[0] = pl->mode; key[1] = pl->net; key[2] = 0;   /* no 10-bit upscale path on main yet */
+    key[3] = (int)sw; key[4] = (int)sh;
+    key[5] = pl->x0; key[6] = pl->y0; key[7] = pl->x1; key[8] = pl->y1;
+    key[9] = g_deep_black_mode; key[10] = g_hdr_peak_nits; key[11] = g_hdr_map_mode;
+    float uvsum = pl->uv[0] + 3.0f * pl->uv[1] + 7.0f * pl->uv[2] + 13.0f * pl->uv[3];
+    memcpy(&key[12], &uvsum, sizeof(int));
+    key[13] = pl->restore;
+    const int reuse = pts_us != INT64_MIN && g_agc_dev.up.net_valid &&
+                      g_agc_dev.up.net_pts == pts_us &&
+                      memcmp(key, g_agc_dev.up.net_key, sizeof(key)) == 0;
+    /* Invalid until this run's passes are recorded; set again below. */
+    g_agc_dev.up.net_valid = 0;
+
+    /* AI RESTORE: Anime4K Restore M at the source size, L0 -> R, through
+     * Upscale M's slots (free until the upscale network runs). The network
+     * and its final pass then read R where they read L0. */
+    if (pl->restore) {
+        agc_up_surface_t r = up_surface(pl->net == 2 ? UP_SLOT_R_UL : UP_SLOT_R, sw, sh, 1);
+        if (!reuse) {
+            agc_up_surface_t rf[2] = { up_surface(UP_SLOT_F0, sw, sh, 1),
+                                       up_surface(UP_SLOT_F0 + 1, sw, sh, 1) };
+            agc_up_surface_t ra[2] = { up_surface(UP_SLOT_A0, sw, sh, 1),
+                                       up_surface(UP_SLOT_A0 + 1, sw, sh, 1) };
+            agc_up_tex_t in = up_tex(&l0, 0), acc = {0};
+            for (int i = 0; i < EVO_AGC_UP_M_CONVS && rc == 0; ++i) {
+                rc |= agc_up_pass(EVO_AGC_PIPE_UP_RST_CONV0 + i, &rf[i & 1], 0, 0,
+                                  (int)sw, (int)sh, full, &in, 1);
+                in = up_tex(&rf[i & 1], 0);
+                const agc_up_tex_t acc_in[2] = { in, acc };
+                rc |= agc_up_pass(EVO_AGC_PIPE_UP_RST_ACC0 + i, &ra[i & 1], 0, 0,
+                                  (int)sw, (int)sh, full, acc_in, i ? 2 : 1);
+                acc = up_tex(&ra[i & 1], 0);
+            }
+            const agc_up_tex_t fin[2] = { up_tex(&l0, 0), acc };
+            if (rc == 0)
+                rc |= agc_up_pass(EVO_AGC_PIPE_UP_RST_FINAL, &r, 0, 0, (int)sw, (int)sh,
+                                  full, fin, 2);
+        }
+        l0_tex = up_tex(&r, 1);
+        if (rc)
+            goto done;
+    }
 
     if (pl->mode == EVO_AGC_UPSCALE_SHARP) {
         agc_up_surface_t e = up_surface(UP_SLOT_E, (uint32_t)vw, (uint32_t)vh, 0);
         const agc_up_tex_t e_tex = up_tex(&e, 0);
-        rc = agc_up_pass(EVO_AGC_PIPE_UP_EASU, &e, 0, 0, vw, vh, pl->uv, &l0_tex, 1);
+        if (!reuse)
+            rc = agc_up_pass(EVO_AGC_PIPE_UP_EASU, &e, 0, 0, vw, vh, pl->uv, &l0_tex, 1);
         if (rc == 0)
             rc = agc_up_pass(EVO_AGC_PIPE_UP_RCAS, &scan, pl->x0, pl->y0, vw, vh, full, &e_tex, 1);
     } else {
@@ -3919,14 +4043,18 @@ static int agc_upscale_run(const agc_up_plan_t *pl)
                                   up_surface(UP_SLOT_A0 + 1, sw, sh, 1) };
         agc_up_tex_t in = l0_tex, residual;
         if (pl->net == 2) {
-            rc = agc_upscale_run_ul(pl, &l0_tex, &scan);
+            rc = agc_upscale_run_ul(pl, &l0_tex, &scan, reuse);
             goto done;
         }
         if (pl->net == 3) {
-            rc = agc_upscale_run_fx(pl, &l0_tex, &scan);
+            rc = agc_upscale_run_fx(pl, &l0_tex, &scan, reuse);
             goto done;
         }
-        if (!pl->net) {
+        if (reuse) {
+            /* Where the last full run left its residual. */
+            residual = !pl->net ? up_tex(&f[(EVO_AGC_UP_S_CONVS - 1) & 1], 0)
+                                : up_tex(&a[(EVO_AGC_UP_M_CONVS - 1) & 1], 0);
+        } else if (!pl->net) {
             for (int i = 0; i < EVO_AGC_UP_S_CONVS && rc == 0; ++i) {
                 rc |= agc_up_pass(EVO_AGC_PIPE_UP_S_CONV0 + i, &f[i & 1], 0, 0,
                                   (int)sw, (int)sh, full, &in, 1);
@@ -3956,6 +4084,13 @@ done:
     agc_up_restore_scanout();
     if (rc == 0) {
         g_agc_dev.up.this_frame = 1;
+        if (pts_us != INT64_MIN) {
+            g_agc_dev.up.net_valid = 1;
+            g_agc_dev.up.net_pts = pts_us;
+            memcpy(g_agc_dev.up.net_key, key, sizeof(key));
+        }
+        if (reuse)
+            g_agc_dev.up.reused++;
     } else {
         static int s_fail_log = 4;
         if (s_fail_log > 0) {
@@ -3977,11 +4112,12 @@ static void agc_upscale_note_gpu_time(uint64_t us)
     if (++g_agc_dev.up.window_frames < EVO_AGC_UP_WINDOW)
         return;
     const uint64_t avg = g_agc_dev.up.window_us / g_agc_dev.up.window_frames;
-    evo_boot_log("agc upscale us=%llu n=%u mode=%s budget_us=%u (frame GPU submit->retire, 100 us grain)",
-                 (unsigned long long)avg, g_agc_dev.up.window_frames,
+    evo_boot_log("agc upscale us=%llu n=%u reused=%u mode=%s budget_us=%u (frame GPU submit->retire, 100 us grain)",
+                 (unsigned long long)avg, g_agc_dev.up.window_frames, g_agc_dev.up.reused,
                  g_agc_dev.up.label, EVO_AGC_UP_BUDGET_US);
     g_agc_dev.up.window_us = 0;
     g_agc_dev.up.window_frames = 0;
+    g_agc_dev.up.reused = 0;
 
     if (avg <= EVO_AGC_UP_BUDGET_US) {
         g_agc_dev.up.over_budget_windows = 0;
@@ -3990,6 +4126,14 @@ static void agc_upscale_note_gpu_time(uint64_t us)
     if (++g_agc_dev.up.over_budget_windows < 2)
         return;
     g_agc_dev.up.over_budget_windows = 0;
+    /* AI RESTORE goes first: the picture keeps its network size. */
+    if (g_agc_dev.up.last_key[1] == EVO_AGC_UPSCALE_AI && g_agc_dev.up.restore_on) {
+        g_agc_dev.up.restore_cap = 0;
+        g_agc_dev.up.downgrade_notice = EVO_AGC_UPSCALE_AI;
+        evo_boot_log("agc upscale: over budget (us=%llu > %u) - AI RESTORE off "
+                     "for this session", (unsigned long long)avg, EVO_AGC_UP_BUDGET_US);
+        return;
+    }
     /* A big network steps down one size before AI gives way to Sharp. */
     /* FSRCNNX (net 3) has no smaller size: it goes straight to Sharp below. */
     if (g_agc_dev.up.last_key[1] == EVO_AGC_UPSCALE_AI && g_agc_dev.up.last_key[2] > 0 &&
@@ -4049,6 +4193,7 @@ void evo_agc_upscale_set_mode(int mode)
     g_agc_dev.up.requested = mode;
     g_agc_dev.up.cap = EVO_AGC_UPSCALE_AI;
     g_agc_dev.up.net_cap = 2;
+    g_agc_dev.up.restore_cap = 1;
     g_agc_dev.up.over_budget_windows = 0;
     g_agc_dev.up.window_frames = 0;
     g_agc_dev.up.window_us = 0;
@@ -4062,6 +4207,19 @@ void evo_agc_upscale_set_network(int pref)
         return;
     g_agc_dev.up.net_pref = pref;
     g_agc_dev.up.net_cap = 2;
+    g_agc_dev.up.restore_cap = 1;
+    g_agc_dev.up.over_budget_windows = 0;
+    g_agc_dev.up.window_frames = 0;
+    g_agc_dev.up.window_us = 0;
+}
+
+void evo_agc_upscale_set_restore(int on)
+{
+    on = on ? 1 : 0;
+    if (on == g_agc_dev.up.restore_req)
+        return;
+    g_agc_dev.up.restore_req = on;
+    g_agc_dev.up.restore_cap = 1;
     g_agc_dev.up.over_budget_windows = 0;
     g_agc_dev.up.window_frames = 0;
     g_agc_dev.up.window_us = 0;
@@ -4443,7 +4601,7 @@ static int agc_interp_run_warp(const agc_interp_plan_t *ipl, const agc_up_plan_t
                                 (int)sw, (int)sh, full, params, tex_warp, 3);
         if (rc == 0) {
             evo_agc_flush_color_target();
-            rc = agc_upscale_run(upl);
+            rc = agc_upscale_run(upl, INT64_MIN);
         }
     } else {
         agc_up_surface_t scan;
@@ -4473,7 +4631,7 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
                                 (int)sw, (int)sh, full, params, tex3, 3);
         if (rc == 0) {
             evo_agc_flush_color_target();
-            rc = agc_upscale_run(upl);
+            rc = agc_upscale_run(upl, INT64_MIN);
         }
     } else {
         agc_up_surface_t scan;
@@ -4913,7 +5071,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                 return -1;
         }
     } else if (upscale) {
-        if (agc_upscale_run(&up_plan) != 0)
+        if (agc_upscale_run(&up_plan, pts_us) != 0)
             return -1;
     }
 
