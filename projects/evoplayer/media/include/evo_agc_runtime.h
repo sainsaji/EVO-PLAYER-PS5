@@ -153,8 +153,9 @@ void evo_agc_runtime_note_ui_drawn(void);
 /* Whether the backbuffer about to be drawn already holds this video PTS. With
  * two scanout buffers, presenting without redrawing the quad shows the picture
  * from two presents ago; the render loop uses this to redraw a frame that is
- * slower than the panel into both buffers. Stamp with note_video_pts after the
- * blit, before the present. */
+ * slower than the panel into both buffers. A buffer still marked with UI
+ * pixels (note_ui_drawn) is stale too: frame_begin clears it before use.
+ * Stamp with note_video_pts after the blit, before the present. */
 int  evo_agc_runtime_video_slot_stale(int64_t pts_us);
 void evo_agc_runtime_note_video_pts(int64_t pts_us);
 

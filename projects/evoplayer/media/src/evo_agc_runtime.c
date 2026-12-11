@@ -2485,6 +2485,15 @@ int evo_agc_runtime_video_slot_stale(int64_t pts_us)
 {
     if (!g_agc_dev.initialized)
         return 0;
+    /* A buffer that still carries UI pixels (a subtitle line, the OSD, a
+     * toast) does not hold this frame either, even when its quad has the
+     * right PTS: frame_begin clears it to black before anything is drawn.
+     * Counting it as fresh let the steady present (#280) flip it with no
+     * blit after that clear, so the refresh after a subtitle line, the OSD or
+     * a toast went away was a whole black frame - every few seconds in a
+     * subtitled film. Stale makes the loop redraw the quad into it instead. */
+    if (g_agc_dev.is_player_mode && g_agc_dev.ui_dirty[g_agc_dev.active_backbuffer])
+        return 1;
     return g_agc_dev.video_pts[g_agc_dev.active_backbuffer] != pts_us;
 }
 
