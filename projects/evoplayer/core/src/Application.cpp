@@ -80,6 +80,7 @@ extern "C" int perf_render_fps;
  * live beside the class that implements them. */
 #include "evo_rmlui_provider.h"
 #include "pp_playback.h"
+#include "pp_pal_vrr.h"
 #include "evo_playback.h"
 #include "evo_adec.h"
 #include "evo_hw.h"
@@ -1253,6 +1254,11 @@ PaceTrace g_pace;
 int Application::run() {
     PS5_PadData padData;
     uint32_t lastButtons = 0;
+    FILE* palVrrFlag = std::fopen("/mnt/usb0/evo_vrr_pal", "r");
+    const bool experimentalPalVrr = palVrrFlag != nullptr;
+    if (palVrrFlag) std::fclose(palVrrFlag);
+    int64_t palVrrNext = 0;
+    bool palVrrPacing = false;
 
     m_appFsm.postEvent(ApplicationEvent::StartLoop);
     evo_bt("Application: entering frame loop");
@@ -1864,6 +1870,31 @@ int Application::run() {
                 s_asked = want;
                 s_wait_frames = 0;
             }
+        }
+
+        /* Optional PS5MC-inspired pacing. The refresh readback is a 120 Hz
+         * prerequisite, not proof of VRR: the user opts in on a VRR TV. */
+        const int64_t palPeriod = experimentalPalVrr && !m_softClose && isPlayer &&
+            rrMode == RefreshRateMode::Always && evo_agc_runtime_get_refresh_rate() == 13 &&
+            m_settingsService && m_settingsService->getMotionSmoothing() == MotionSmoothing::Off &&
+            m_playbackController && m_playbackController->isActive() &&
+            !m_playbackController->isMusicMode() && !m_playbackController->isPaused() &&
+            !m_playbackController->isScrubbing() && !evo_pb_is_paused() &&
+            !g_pp_pb.seek_discarding && s_upcmp.state == 0 && !evo_sweep_active() &&
+            !evo_agc_runtime_mode_switch_pending()
+            ? pp_pal_vrr_period_us(evo_pb_video_fps()) : 0;
+        if ((palPeriod > 0) != palVrrPacing) {
+            palVrrPacing = palPeriod > 0;
+            EVO_LOGI("refresh", "experimental PAL pacing %s, period %lld us",
+                     palVrrPacing ? "on" : "off", static_cast<long long>(palPeriod));
+        }
+        if (palPeriod > 0) {
+            const auto now = std::chrono::duration_cast<std::chrono::microseconds>(
+                PaceTrace::clk::now().time_since_epoch()).count();
+            const int64_t wait = pp_pal_vrr_wait_us(&palVrrNext, now, palPeriod);
+            if (wait > 0) usleep(static_cast<useconds_t>(wait));
+        } else {
+            palVrrNext = 0;
         }
 
         bool hasAnim = evo::animation::AnimationManager::getInstance().hasActiveAnimations();
