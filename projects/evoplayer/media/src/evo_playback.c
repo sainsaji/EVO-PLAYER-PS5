@@ -20,6 +20,7 @@
 #include <libavformat/avformat.h>
 #include <libavutil/frame.h>
 #include <libavutil/mathematics.h>
+#include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 
@@ -181,6 +182,7 @@ static uint8_t *video_sw420_buf[VIDEO_ROTATE_BUFFERS] = {0};
 static size_t   video_sw420_slot_bytes = 0;
 static int      video_sw420_index = 0;
 static int      video_sw420_w = 0, video_sw420_h = 0, video_sw420_fmt = -1;
+static int      video_sw420_full_range = 0;
 static struct SwsContext *video_sw420_sws = NULL;
 
 static int present_pp_frame(const pp_frame *pf);
@@ -350,10 +352,10 @@ static int convert_frame_via_sws(AVFrame *frame)
 
 
 /*
- * Exotic pixel format -> planar 4:2:0 the renderer can actually show.
+ * Software conversion to limited-range planar 4:2:0 for the renderer.
  *
- * evo_vdec_receive() returns 2 for anything pp_map_avframe does not recognise:
- * the frame decoded fine, it just is not one of YUV420P / NV12 / YUV420P10LE.
+ * evo_vdec_receive() returns 2 for exotic formats and full-range SDR:
+ * the frame decoded fine but cannot be sent directly to the renderer.
  * That used to fall through to convert_frame_via_sws(), which writes RGBA into
  * video_frame_pixels - a buffer nothing has read since the CPU presentation
  * path was removed in GL-4/GL-6. So those files decoded at full speed, the
@@ -363,6 +365,34 @@ static int convert_frame_via_sws(AVFrame *frame)
  * 10-bit sources stay 10-bit (PP_FRAME_YUV420P10); only chroma resolution is
  * lost, which beats showing nothing.
  */
+static struct SwsContext *make_sw420_scaler(const AVFrame *frame,
+                                           enum AVPixelFormat dst_fmt,
+                                           int full_range)
+{
+    const int w = frame->width, h = frame->height;
+    if (!full_range)
+        return sws_getContext(w, h, frame->format, w, h, dst_fmt,
+                              SWS_BILINEAR, NULL, NULL, NULL);
+
+    /* Set the range before init so swscale cannot select its unscaled
+     * copy shortcut for equal input and output formats. */
+    struct SwsContext *sws = sws_alloc_context();
+    if (!sws) return NULL;
+    if (av_opt_set_int(sws, "srcw", w, 0) < 0 ||
+        av_opt_set_int(sws, "srch", h, 0) < 0 ||
+        av_opt_set_int(sws, "dstw", w, 0) < 0 ||
+        av_opt_set_int(sws, "dsth", h, 0) < 0 ||
+        av_opt_set_int(sws, "src_format", frame->format, 0) < 0 ||
+        av_opt_set_int(sws, "dst_format", dst_fmt, 0) < 0 ||
+        av_opt_set_int(sws, "src_range", 1, 0) < 0 ||
+        av_opt_set_int(sws, "sws_flags", SWS_BILINEAR, 0) < 0 ||
+        sws_init_context(sws, NULL, NULL) < 0) {
+        sws_freeContext(sws);
+        return NULL;
+    }
+    return sws;
+}
+
 static int convert_frame_to_pp420(AVFrame *frame, pp_frame *out)
 {
     if (!frame || !out || frame->width <= 0 || frame->height <= 0)
@@ -402,24 +432,26 @@ static int convert_frame_to_pp420(AVFrame *frame, pp_frame *out)
         video_sw420_index = 0;
     }
 
+    const int full_range = frame->color_range == AVCOL_RANGE_JPEG && desc &&
+                           (desc->flags & AV_PIX_FMT_FLAG_RGB) == 0 &&
+                           out->color_trc != AVCOL_TRC_SMPTE2084 &&
+                           out->color_trc != AVCOL_TRC_ARIB_STD_B67;
     if (!video_sw420_sws || video_sw420_w != w || video_sw420_h != h ||
-        video_sw420_fmt != frame->format) {
-        if (video_sw420_sws)
-            sws_freeContext(video_sw420_sws);
-        video_sw420_sws = sws_getContext(w, h, (enum AVPixelFormat)frame->format,
-                                         w, h, dst_fmt,
-                                         SWS_BILINEAR, NULL, NULL, NULL);
+        video_sw420_fmt != frame->format || video_sw420_full_range != full_range) {
+        sws_freeContext(video_sw420_sws);
+        video_sw420_sws = make_sw420_scaler(frame, dst_fmt, full_range);
         if (!video_sw420_sws)
             return 0;
         video_sw420_w = w;
         video_sw420_h = h;
         video_sw420_fmt = frame->format;
+        video_sw420_full_range = full_range;
         {
             const char *sn = av_get_pix_fmt_name((enum AVPixelFormat)frame->format);
             const char *dn = av_get_pix_fmt_name(dst_fmt);
             char d[96];
-            snprintf(d, sizeof d, "%s -> %s (not a native format)",
-                     sn ? sn : "?", dn ? dn : "?");
+            snprintf(d, sizeof d, "%s -> %s%s", sn ? sn : "?", dn ? dn : "?",
+                     full_range || frame->format == AV_PIX_FMT_YUVJ420P ? " (full to limited range)" : "");
             pp_stage_bc("SWSCALE_420", d);
         }
     }
