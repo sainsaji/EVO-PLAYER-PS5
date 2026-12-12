@@ -719,6 +719,7 @@ void Application::shutdown() {
 
 namespace {
 
+bool g_web_starting = false;  /* UI thread only */
 #if defined(EVO_APP_MODULE)
 /*
  * #101: a page in the system browser handed a stream over (evo_webui.c).
@@ -731,7 +732,6 @@ PlaybackSource g_web_src;
 pthread_t g_web_thread;
 std::atomic<bool> g_web_done{false};
 std::atomic<bool> g_web_ok{false};
-bool g_web_starting = false;  /* UI thread only */
 
 void* web_start_worker(void*) {
     IPlaybackController* pb = Application::getInstance().getPlaybackController();
