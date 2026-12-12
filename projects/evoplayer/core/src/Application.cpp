@@ -719,6 +719,7 @@ void Application::shutdown() {
 
 namespace {
 
+bool g_web_starting = false;  /* UI thread only */
 #if defined(EVO_APP_MODULE)
 /*
  * #101: a page in the system browser handed a stream over (evo_webui.c).
@@ -862,10 +863,12 @@ void webui_playback_pump() {
             return;
         }
         phase = 1;
+        g_web_starting = true;
     } else if (phase == 1) {
         if (!g_web_done)
             return;
         pthread_join(g_web_thread, nullptr);
+        g_web_starting = false;
         EVO_LOGI("web", "startPlaybackSource -> %s", g_web_ok ? "ok" : "failed");
         evo_boot_log_flush();
         if (!g_web_ok) {
@@ -1754,6 +1757,12 @@ int Application::run() {
         prospero_subtitle_autosync_pump();
         pollPlaybackStart();   /* #215 */
         m_screenManager->update(frameDeltaMs);
+        // Provider updates also continue under playback dialogs. Wait for any
+        // open worker that can run while those dialogs are visible.
+        if (!g_astart.running && !g_web_starting && m_playbackController &&
+            m_screenManager->isPlaybackScreen(m_screenManager->getCurrentScreenId()) &&
+            m_playbackController->isActive())
+            m_playbackController->reportProviderProgress();
         if (m_castService) {
             m_castService->update(frameDeltaMs);
         }

@@ -769,7 +769,7 @@ void PlaybackController::stopPlayback() {
     }
     m_currentFilePath.clear();
     m_source = PlaybackSource{};
-    m_lastProgressReport = 0.0;
+    m_lastProgressReportMs = 0;
 
     video_decode_ready = 0;
     video_decode_done = 0;
@@ -874,7 +874,7 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
     m_source = source;
     m_source.url = filePath;
     m_currentFilePath = filePath;
-    m_lastProgressReport = 0.0;
+    m_lastProgressReportMs = 0;
 
     /*
      * current_media_path is read by the subtitle sidecar scan, the demuxer and
@@ -1809,6 +1809,8 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
 
     /* Let the provider know a session started, if it tracks them. */
     if (m_source.isProvider()) {
+        evo_provider_set_paused(0);
+        m_lastProgressReportMs = evo_log_mono_ms();
         const evo_provider_t* prov = evo_provider_find(m_source.provider.c_str());
         if (prov && (prov->caps & EVO_PROVIDER_CAP_PROGRESS) && prov->report_progress)
             prov->report_progress(m_source.item_id.c_str(), 0,
@@ -2137,34 +2139,33 @@ void PlaybackController::applyViewMode() {
     pp_playback_set_output(&g_pp_pb, DisplayWidth, DisplayHeight, aspect);
 }
 
+void PlaybackController::reportProviderProgress() {
+    if (!m_source.isProvider() || m_source.is_live || isScrubbing()) return;
+
+    const bool paused = isPaused();
+    const bool pauseChanged = paused != (evo_provider_is_paused() != 0);
+    const long long now = evo_log_mono_ms();
+    if (!pauseChanged && now - m_lastProgressReportMs < 10000)
+        return;
+
+    const evo_provider_t* provider = evo_provider_find(m_source.provider.c_str());
+    if (!provider || !(provider->caps & EVO_PROVIDER_CAP_PROGRESS) || !provider->report_progress)
+        return;
+
+    // The provider callbacks queue their HTTP requests without waiting for a response.
+    m_lastProgressReportMs = now;
+    evo_provider_set_paused(paused ? 1 : 0);
+    provider->report_progress(m_source.item_id.c_str(),
+                              static_cast<int64_t>(getPositionSeconds()),
+                              static_cast<int64_t>(m_durationSeconds),
+                              EVO_PROVIDER_PLAY_UPDATE);
+}
+
 void PlaybackController::saveResumePosition() {
     if (m_currentFilePath.empty()) return;
 
+    reportProviderProgress();
     double pos = getPositionSeconds();
-
-    /*
-     * #90 scope 15: tell the provider where we are, before the local
-     * bookkeeping. Rate-limited to roughly every ten seconds: this function is
-     * the periodic tick (Bridge.cpp's save_resume_position), and Emby's
-     * /Sessions/Playing/Progress on every call would be one request per tick
-     * for a value that has moved by a second.
-     */
-    if (m_source.isProvider()) {
-        const evo_provider_t* p = evo_provider_find(m_source.provider.c_str());
-        if (p && (p->caps & EVO_PROVIDER_CAP_PROGRESS) && p->report_progress) {
-            double now = static_cast<double>(GetCurrentTimeMs()) / 1000.0;
-            const bool paused = isPaused();
-            const bool pauseChanged = paused != (evo_provider_is_paused() != 0);
-            evo_provider_set_paused(paused ? 1 : 0);
-            if (pauseChanged || m_lastProgressReport <= 0.0 || now - m_lastProgressReport >= 10.0) {
-                m_lastProgressReport = now;
-                p->report_progress(m_source.item_id.c_str(),
-                                   static_cast<int64_t>(pos),
-                                   static_cast<int64_t>(m_durationSeconds),
-                                   EVO_PROVIDER_PLAY_UPDATE);
-            }
-        }
-    }
 
     /*
      * A live stream has no position worth keeping. Writing one would make the
