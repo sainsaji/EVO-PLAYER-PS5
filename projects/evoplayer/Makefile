@@ -126,6 +126,7 @@ MEDIA_SRCS := \
     media/src/evo_dovi.c \
     media/src/evo_adec_native.c \
     media/src/evo_vdec_native.c \
+    media/src/evo_hevc_au.c \
     media/src/evo_sweep.c \
     media/src/evo_speaker_cal.c \
     media/src/evo_playback.c \
