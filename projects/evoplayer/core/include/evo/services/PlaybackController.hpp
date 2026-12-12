@@ -2,6 +2,7 @@
 #define EVO_PLAYBACK_CONTROLLER_HPP
 
 #include "evo/interfaces/IPlaybackController.hpp"
+#include <atomic>
 #include "evo/fsm/StateMachine.hpp"
 #include <string>
 #include <vector>
@@ -32,6 +33,7 @@ public:
                              double resumeOffset = 0.0) override;
     const std::string& getDisplayTitle() const override { return m_source.title; }
     const PlaybackSource& getSource() const override { return m_source; }
+    Upscaler getAutoUpscaler() const { return m_autoUpscaler.load(std::memory_order_relaxed); }
     bool isLiveSource() const override { return m_source.is_live; }
     void stopPlayback() override;
 
@@ -98,6 +100,7 @@ private:
     /* #90: who this came from and what to call it. For a local file only
      * `url` is set and it equals m_currentFilePath. */
     PlaybackSource m_source;
+    std::atomic<Upscaler> m_autoUpscaler{Upscaler::Sharp};
     /* The stream-io context for the open format, so reconnect/timeout live in
      * one place for local and network alike (evo_stream_io.c). */
     ::evo_stream_io_ctx *m_streamIo = nullptr;

@@ -33,6 +33,7 @@
 #include "pp_playback.h"
 #include "evo_audio_gain.h"
 #include "evo_langpref.h"
+#include "evo_anime_detect.h"
 #include "evo_stremio_account.h"
 #include "provider_stremio.h"
 #include "evo_online_subs.h"
@@ -1278,6 +1279,23 @@ static void test_audio_volume_boost(void)
 /* ==========================================================================
  * Preferred language: tag normalisation and track ranking
  * ========================================================================== */
+static void test_anime_detection(void)
+{
+    TEST_START("Upscaling AUTO: source classification");
+    TEST_ASSERT(evo_content_is_anime("addons", "e:anime:kitsu:123", NULL, NULL),
+                "Anime provider id");
+    TEST_ASSERT(evo_content_is_anime(NULL, NULL, "/mnt/usb0/Anime/Show.mkv", NULL),
+                "Anime directory");
+    TEST_ASSERT(evo_content_is_anime(NULL, NULL, NULL, "[Group] Show - 05 [09ABCDEF]"),
+                "Fansub title");
+    TEST_ASSERT(!evo_content_is_anime("addons", "m:movie:tt123", "https://example.test/Film.mkv?x=/anime/", "Film"),
+                "A signed URL's query cannot classify the video");
+    TEST_ASSERT(!evo_content_is_anime("addons", "normal:123", "https://anime/Film.mkv", NULL),
+                "A host name and a partial catalogue id are not anime hints");
+    TEST_ASSERT(!evo_content_is_anime(NULL, NULL, NULL, NULL), "Unknown stays Sharp");
+    TEST_PASS();
+}
+
 static void test_language_preference(void)
 {
     TEST_START("Language preference: normalise + rank");
@@ -1512,6 +1530,7 @@ int main(void)
     test_smb_url_parsing();
     test_smb_recent_and_favorites();
     test_smb_attach_credentials();
+    test_anime_detection();
     test_language_preference();
     test_online_subtitles_registry();
     test_stremio_account_helpers();

@@ -102,6 +102,7 @@ UI_SRCS := \
     ui/src/qrcodegen.c
 
 MEDIA_SRCS := \
+    media/src/evo_anime_detect.c \
     media/src/prospero_thumbnail.c \
     media/src/evo_textreader.c \
     media/src/evo_direct_mem.c \

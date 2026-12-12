@@ -761,6 +761,7 @@ int main(int argc, char **argv)
         {"settings_pv_surround", 3, [&] { clear_focus(); fill_settings_pv_fixture(sp, "surround"); }},
         {"settings_pv_deep_blacks", 3, [&] { clear_focus(); fill_settings_pv_fixture(sp, "deep_blacks"); }},
         {"settings_pv_upscaling", 3, [&] { clear_focus(); fill_settings_pv_fixture(sp, "upscaling"); }},
+        {"settings_pv_upscaling_auto", 3, [&] { clear_focus(); fill_settings_pv_fixture(sp, "upscaling_auto"); }},
         {"settings_pv_resume", 3, [&] { clear_focus(); fill_settings_pv_extra_fixture(sp, "resume"); }},
         {"settings_pv_resume_off", 3, [&] { clear_focus(); fill_settings_pv_extra_fixture(sp, "resume_off"); }},
         {"settings_pv_decoder", 3, [&] { clear_focus(); fill_settings_pv_extra_fixture(sp, "decoder"); }},

@@ -44,6 +44,7 @@ const char* SettingsService::getUpscalerName(Upscaler upscaler) const {
     switch (upscaler) {
         case Upscaler::Sharp: return "SHARP";
         case Upscaler::AI:    return "AI";
+        case Upscaler::Auto:  return "AUTO";
         case Upscaler::Off:
         default:              return "OFF";
     }
@@ -529,7 +530,7 @@ bool SettingsService::loadSettings() {
     if (readCount >= 12) {
         m_decoderPreference = static_cast<DecoderPreference>(rawDecoderPref);
     }
-    if (readCount >= 14 && rawUpscaler >= 0 && rawUpscaler <= 2) {
+    if (readCount >= 14 && rawUpscaler >= 0 && rawUpscaler <= static_cast<int>(Upscaler::Auto)) {
         m_upscaler = static_cast<Upscaler>(rawUpscaler);
     }
     if (readCount >= 15 && rawAiNetwork >= 0 && rawAiNetwork <= static_cast<int>(AiNetwork::Live)) {

@@ -202,6 +202,9 @@ extern "C" void test_settings_save_load_roundtrip(void)
     TEST_ASSERT(svc2.getKeyboardType() == 0, "KeyboardType round-trip mismatch");
     TEST_ASSERT(svc2.getVideoDecoderPreference() == evo::DecoderPreference::NativeHardware, "VideoDecoderPreference round-trip mismatch");
     TEST_ASSERT(svc2.getUpscaler() == evo::Upscaler::Off, "Upscaler round-trip mismatch (saved Off lost to the Sharp default)");
+    svc1.setUpscaler(evo::Upscaler::Auto);
+    TEST_ASSERT(svc1.saveSettings(), "Save AUTO upscaling");
+    TEST_ASSERT(svc2.loadSettings() && svc2.getUpscaler() == evo::Upscaler::Auto, "AUTO upscaling round-trip");
     TEST_ASSERT(svc2.getAiNetwork() == evo::AiNetwork::Standard, "AiNetwork round-trip mismatch");
     TEST_ASSERT(svc2.getRefreshRateMode() == evo::RefreshRateMode::Always, "RefreshRateMode round-trip mismatch");
     TEST_ASSERT(svc2.getHdrOutputMode() == evo::HdrOutputMode::Off, "HdrOutputMode round-trip mismatch");

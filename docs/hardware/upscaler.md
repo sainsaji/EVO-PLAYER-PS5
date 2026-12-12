@@ -143,6 +143,14 @@ and slots 7-12 (block 1) for two sets of three accumulators.
   (`16_16_16_16_FLOAT`). **Neither has been on hardware.** If AI mode draws
   garbage while Sharp is right, look here first.
 
+## Automatic upscaling
+
+Upscaling **Auto** selects AI at playback open for recognized anime and Sharp
+otherwise. The detector checks anime catalogue identifiers, anime directories
+and familiar fansub naming patterns. An unrecognized title can still be played
+with AI by selecting it explicitly. The **AI Network** setting still chooses
+the network whenever AI runs.
+
 ## Scope guards and fallbacks
 
 Each of these is logged once per change of source or plan, never per frame:
