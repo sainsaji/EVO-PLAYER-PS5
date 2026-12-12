@@ -25,6 +25,7 @@
 #include "pp_playback.h"   /* g_pp_pb.seek_discarding - the LOADING badge */
 #include "evo_parallel_io.h"
 #include "prospero_thumbnail.h"
+#include "evo_readdir.h"   /* opendir fails EPERM in the app sandbox */
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -280,10 +281,10 @@ bool is_after(const EpisodeId& a, const EpisodeId& b)
 
 bool list_directory(const std::string& dir, std::vector<std::string>& names)
 {
-    DIR* d = opendir(dir.c_str());
+    evo_dir_t* d = evo_opendir(dir.c_str());
     if (!d) return false;
-    while (const dirent* e = readdir(d)) names.push_back(e->d_name);
-    closedir(d);
+    while (const dirent* e = evo_readdir(d)) names.push_back(e->d_name);
+    evo_closedir(d);
     return true;
 }
 
