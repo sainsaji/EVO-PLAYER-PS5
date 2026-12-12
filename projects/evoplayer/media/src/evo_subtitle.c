@@ -31,6 +31,7 @@
 #include "evo_boot_log.h"
 #include "evo_audio_out.h"   /* audio_handle, audio_clock_seconds */
 #include "evo_subsync.h"     /* #102 auto-sync worker */
+#include "evo_subtitle_sidecar.h"
 
 #ifndef SCREEN_PLAYER
 #define SCREEN_PLAYER 2
@@ -2383,9 +2384,9 @@ int prospero_subtitle_load_for_media(
     int best_rank = -1;
 
     /* rank a sidecar candidate's suffix (".srt" / ".en.srt" / ".en.2.srt") */
-    #define SUFFIX_RANK(rest_, rl_) ({                                          \
+    #define SUFFIX_RANK(rest_) ({                                          \
         int _r = 1;                                                             \
-        if (strcmp((rest_), ".srt") == 0 || strcmp((rest_), ".SRT") == 0)       \
+        if (strcasecmp((rest_), ".srt") == 0)       \
             _r = 10;                                                            \
         else if ((rest_)[0] == '.') {                                           \
             char tag[16];                                                       \
@@ -2416,15 +2417,9 @@ int prospero_subtitle_load_for_media(
                 struct dirent *e;
                 while ((e = evo_readdir(d)) != NULL) {
                     const char *name = e->d_name;
-                    size_t nl = strlen(name);
-                    if (strncmp(name, stem, strlen(stem)) != 0) continue;
-                    if (nl <= strlen(stem) + 4) continue;
-                    const char *rest = name + strlen(stem);
-                    size_t rl = strlen(rest);
-                    if (strcmp(rest, ".srt") != 0 && strcmp(rest, ".SRT") != 0 &&
-                        !(rl > 4 && strcasecmp(rest + rl - 4, ".srt") == 0))
-                        continue;
-                    int r = SUFFIX_RANK(rest, rl);
+                    const char *suffix = evo_srt_sidecar_suffix(name, stem);
+                    if (!suffix) continue;
+                    int r = SUFFIX_RANK(suffix);
                     if (r > best_rank) {
                         best_rank = r;
                         snprintf(best_path, sizeof best_path, "%s%s", dir, name);
