@@ -581,12 +581,18 @@ struct AsyncStart {
     std::atomic<bool> ok{false};
     bool cancelled = false;
     bool spinner = false;
+    bool fromPlayer = false;
     long long startedMs = 0;
     std::string path;
     std::string name;
     double resume = 0.0;
 };
 AsyncStart g_astart;
+
+bool openingNextFile() {
+    return g_astart.running && g_astart.fromPlayer;
+}
+
 constexpr long long kAsyncSpinnerMs = 300;   /* a USB file is usually open before this */
 
 void* async_start_worker(void*) {
@@ -598,7 +604,10 @@ void* async_start_worker(void*) {
         EVO_LOGI("playback", "evo_slow_open: waiting 3 s before the open");
         usleep(3000000);
     }
-    g_astart.ok = pb && pb->startPlayback(g_astart.path, g_astart.resume);
+    const bool ok = pb && pb->startPlayback(g_astart.path, g_astart.resume);
+    if (!ok && pb && g_astart.fromPlayer)
+        pb->stopPlayback();
+    g_astart.ok = ok;
     g_astart.done = true;
     return nullptr;
 }
@@ -613,6 +622,7 @@ bool Application::startPlaybackAsync(const std::string& path, double resumeOffse
     g_astart.ok = false;
     g_astart.cancelled = false;
     g_astart.spinner = false;
+    g_astart.fromPlayer = m_screenManager && m_screenManager->getCurrentScreenId() == ScreenId::Player;
     g_astart.startedMs = evo_log_mono_ms();
 
     pthread_attr_t attr;
@@ -622,7 +632,11 @@ bool Application::startPlaybackAsync(const std::string& path, double resumeOffse
     const int rc = pthread_create(&g_astart.thread, &attr, async_start_worker, nullptr);
     pthread_attr_destroy(&attr);
     if (rc != 0) {
-        /* No worker: open it here, as before #215, rather than not at all. */
+        if (g_astart.fromPlayer) {
+            EVO_LOGE("playback", "next file: open worker pthread_create rc=%d", rc);
+            return false;
+        }
+        /* Keep the fallback for files explicitly opened from the browser. */
         EVO_LOGE("playback", "open worker pthread_create rc=%d - opening on the UI thread", rc);
         if (!m_playbackController->startPlayback(path, resumeOffset)) return false;
         if (m_screenManager) m_screenManager->navigateTo(ScreenId::Player);
@@ -651,9 +665,12 @@ void Application::pollPlaybackStart() {
              g_astart.cancelled ? " (cancelled)" : "");
     /* A failure's toast() already replaced the spinner; only a spinner still up goes. */
     if (g_astart.spinner && toast_is_sticky()) toast_dismiss();
-    if (!g_astart.ok) return;
-    if (g_astart.cancelled) {
-        if (m_playbackController) m_playbackController->stopPlayback();
+    if (g_astart.cancelled || !g_astart.ok) {
+        if (g_astart.ok && m_playbackController)
+            m_playbackController->stopPlayback();
+        if (g_astart.fromPlayer && m_screenManager &&
+            m_screenManager->getCurrentScreenId() == ScreenId::Player)
+            m_screenManager->returnFromPlayback();
         return;
     }
     if (m_screenManager) m_screenManager->navigateTo(ScreenId::Player);
@@ -1396,7 +1413,7 @@ int Application::run() {
              * It shows only on calm screens, so it never covers playback or a
              * provider, and comes back when the user returns to one. */
             if (evo_updater_take_new_flag()) g_upd_card_wanted = true;
-            if (g_upd_card_wanted && m_screenManager && !m_softClose) {
+            if (g_upd_card_wanted && m_screenManager && !m_softClose && !openingNextFile()) {
                 bool calm = false;
                 switch (m_screenManager->getCurrentScreenId()) {
                 case ScreenId::MainMenu:
@@ -1428,10 +1445,12 @@ int Application::run() {
                 }
             }
         }
-        evo_usb_remote_poll();
-        evo_phone_remote_poll();   /* #238: commands from the phone remote page */
-        evo_webui_pump();   /* #101: the system browser, when a web UI is open */
-        webui_playback_pump();
+        if (!openingNextFile()) {
+            evo_usb_remote_poll();
+            evo_phone_remote_poll();   /* #238: commands from the phone remote page */
+            evo_webui_pump();   /* #101: the system browser, when a web UI is open */
+            webui_playback_pump();
+        }
 
         /* Non-blocking: wakes the log writer thread. This was a blocking
          * fflush+fsync to the USB stick the movie streams from, once a
@@ -1649,7 +1668,7 @@ int Application::run() {
             /* #150: on the player, R3 opens the chapter list for a file that
              * has chapters; L3 stays the screenshot there. */
             bool r3IsChapters = false;
-            if ((pressed & PadButtons::R3) && m_screenManager &&
+            if (!openingNextFile() && (pressed & PadButtons::R3) && m_screenManager &&
                 m_screenManager->getCurrentScreenId() == ScreenId::Player && m_mediaMetadataService &&
                 m_mediaMetadataService->getChapterCount() > 0)
                 r3IsChapters = true;
@@ -1684,7 +1703,7 @@ int Application::run() {
             /* #120: while the update card is up it has the focus, like a dialog:
              * Cross = update now, Circle = later. Every press is consumed so the
              * screen under it never sees one. */
-            if (g_upd_card_wanted && toast_is_sticky() && pressed) {
+            if (!g_astart.running && g_upd_card_wanted && toast_is_sticky() && pressed) {
                 if (pressed & PadButtons::Cross) {
                     g_upd_card_wanted = false;
                     toast_dismiss();
@@ -1767,10 +1786,32 @@ int Application::run() {
         }
         g_pace.mark(1);   /* input */
         evo::animation::AnimationManager::getInstance().update(frameDeltaMs);
-        /* #102: a finished subtitle auto-sync is applied on this thread. */
-        prospero_subtitle_autosync_pump();
         pollPlaybackStart();   /* #215 */
-        m_screenManager->update(frameDeltaMs);
+        if (!openingNextFile()) {
+            /* #102: a finished subtitle auto-sync is applied on this thread. */
+            prospero_subtitle_autosync_pump();
+            m_screenManager->update(frameDeltaMs);
+        }
+
+        static int64_t s_last_pts = -1;
+        if (openingNextFile()) {
+            /* A screen update may have queued the next file this frame. The
+             * worker owns the old and new playback state until it is joined.
+             * Render only the toast and keep the current video output mode. */
+            s_last_pts = -1;
+            g_pace.stop();
+            if (evo_toast_visible()) {
+                evo_rmlui_set_active(1);
+                evo_agc_runtime_frame_begin();
+                draw_prospero_toast(m_uiScratch);
+                evo_agc_runtime_note_ui_drawn();
+                evo_agc_runtime_present();
+                evo_rmlui_end_frame();
+            } else {
+                usleep(8000);
+            }
+            continue;
+        }
         if (m_castService) {
             m_castService->update(frameDeltaMs);
         }
@@ -1926,7 +1967,6 @@ int Application::run() {
         g_pace.mark(3);   /* decide: player mode, 120 Hz, HDR10, uiActive */
         // 4. Video Quad blit & Screen rendering
         bool swap = false;
-        static int64_t s_last_pts = -1;
         if (!isPlayer) {
             s_last_pts = -1;
             g_pace.stop();

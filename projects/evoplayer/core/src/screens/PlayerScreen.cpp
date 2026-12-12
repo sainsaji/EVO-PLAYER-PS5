@@ -693,9 +693,12 @@ bool start_next_file(P& playback, const PlaybackSource& src)
     g_folder.doneFor = cur;   /* once per file, whether or not there is a next one */
     std::string path, name;
     if (!next_file(src, cur, true, &path, &name)) return false;
+    if (!Application::getInstance().startPlaybackAsync(path, 0.0, name)) {
+        toast("UP NEXT", "Could not start opening the next file");
+        return false;
+    }
     evo_boot_log("up next: %s", name.c_str());
-    toast("UP NEXT", name.c_str());
-    return playback->startPlayback(path, 0.0);
+    return true;
 }
 
 void start_next_episode(const PlaybackSource& src)
@@ -1195,6 +1198,8 @@ void PlayerScreen::update(double deltaMs) {
 
     /* #219: the skip button, or the automatic skip, for any file with intro / credits marks. */
     skip_tick(playback, playback->getSource(), now);
+    if (Application::getInstance().isPlaybackStarting())
+        return;
 
     /* "Up next": a media server's next episode, or (#267) the next file in the folder. */
     {
