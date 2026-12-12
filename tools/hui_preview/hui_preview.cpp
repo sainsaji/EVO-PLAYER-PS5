@@ -509,6 +509,9 @@ int main(int argc, char **argv)
         bp.cursor_index = -1;
         bp.sidebar_focused = bp.filter_focused = 0;
         bp.action_menu_open = bp.transfer_modal_open = 0;
+        bp.server_setup_busy = bp.server_setup_error = 0;
+        bp.server_setup_shares = bp.server_setup_back = 0;
+        bp.action_menu_count = 0;
     };
     const Fixture fixtures[] = {
         {"home", 0, [&] { clear_focus(); launch.hero_focused = 1; }},
@@ -820,6 +823,41 @@ int main(int argc, char **argv)
         {"browser_sources", 2, [&] { clear_focus(); bp.sidebar_focused = 1; bp.sidebar_index = 3; }},
         {"browser_menu", 2, [&] { clear_focus(); bp.rows[3].is_focused = 1; bp.cursor_index = 3;
                                    bp.action_menu_open = 1; bp.action_menu_focused = 3; }},
+        {"browser_server_testing", 2, [&] {
+             clear_focus();
+             bp.action_menu_open = bp.server_setup_busy = 1;
+             bp.action_menu_focused = 0;
+             bp.action_menu_target = "Media NAS";
+             bp.action_menu_eyebrow = "TESTING  •  STEP 3 OF 4";
+             bp.action_target_sub = "Checking the address and login...";
+             bp.action_menu_count = 1;
+             bp.action_menu_items[0] = {"Cancel", "Stop checking this server", "../icons/btn_circle.png", 0, 0};
+         }},
+        {"browser_server_error", 2, [&] {
+             clear_focus();
+             bp.action_menu_open = bp.server_setup_error = bp.server_setup_back = 1;
+             bp.action_menu_focused = 0;
+             bp.action_menu_target = "Media NAS";
+             bp.action_menu_eyebrow = "SERVER ADDRESS";
+             bp.action_target_sub = "CAN'T REACH SERVER: The server did not answer at the specified address. "
+                                    "Check the name and port, and make sure the server is on the same network.";
+             bp.action_menu_count = 1;
+             bp.action_menu_items[0] = {"Edit address", "Check the server address and try again",
+                                        "../icons/icon_keyboard.png", 0, 0};
+         }},
+        {"browser_server_shares", 2, [&] {
+             clear_focus();
+             bp.action_menu_open = bp.server_setup_shares = bp.server_setup_back = 1;
+             bp.action_menu_target = "Media NAS";
+             bp.action_menu_eyebrow = "CHOOSE SHARES  •  STEP 4 OF 4";
+             bp.action_target_sub = "4 of 10 selected   |   Showing 5-10 of 10";
+             bp.action_menu_count = 7;
+             bp.action_menu_focused = 6;
+             static const char* const names[] = {"Archives", "Films", "Home videos", "Music", "Shows", "Travel"};
+             for (int i = 0; i < 6; ++i)
+                 bp.action_menu_items[i] = {names[i], "Shown in the browser", "../icons/icon_folder.png", 0, 2};
+             bp.action_menu_items[6] = {"Done", "", nullptr, 0, 0};
+         }},
         {"browser_transfer", 2, [&] { clear_focus(); bp.rows[3].is_focused = 1; bp.cursor_index = 3;
                                        bp.transfer_modal_open = 1; }},
         {"browser_network", 2, [&] {
