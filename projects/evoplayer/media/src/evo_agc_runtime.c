@@ -1,4 +1,5 @@
 #include "evo_agc_runtime.h"
+#include "pp_video_geometry.h"
 #include "evo_agc_shader_header.h"
 #include "evo_agc_pipes.h"
 #include "evo_boot_log.h"
@@ -4487,22 +4488,6 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
     return rc;
 }
 
-/* The Off quad's NDC half-extents for Fit (0) / Fill (1) / Stretch (2). */
-static void agc_video_scale(int disp_w, int disp_h, int view_mode, float *sx, float *sy)
-{
-    *sx = 1.0f;
-    *sy = 1.0f;
-    if (view_mode != 2 && disp_w > 0 && disp_h > 0 && g_agc_dev.width > 0 && g_agc_dev.height > 0) {
-        float va = (float)disp_w / (float)disp_h;
-        float sa = (float)g_agc_dev.width / (float)g_agc_dev.height;
-        if (view_mode == 0) { /* FIT (letterbox) */
-            if (va > sa) *sy = sa / va; else *sx = va / sa;
-        } else {               /* FILL (crop overflow) */
-            if (va > sa) *sx = va / sa; else *sy = sa / va;
-        }
-    }
-}
-
 /* ---- HDR peak mapping ------------------------------------------------- */
 static int g_hdr_peak_nits = 0;        /* the panel peak, 0 = off */
 static int g_hdr_static_peak_nits = 0; /* the open stream's MaxCLL / mastering peak */
@@ -4534,7 +4519,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                       const uint8_t *u,  int u_pitch,
                       const uint8_t *v,  int v_pitch,
                       int coded_w, int coded_h,
-                      int disp_w, int disp_h,
+                      int disp_w, int disp_h, float sample_aspect,
                       int view_mode, int ten_bit, int color_trc,
                       int is_direct, int64_t pts_us, const void *dovi)
 {
@@ -4635,7 +4620,8 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
     evo_agc_runtime_set_blend(EVO_AGC_BLEND_NONE);
 
     float sx, sy;
-    agc_video_scale(disp_w, disp_h, view_mode, &sx, &sy);
+    pp_video_quad_scale(disp_w, disp_h, sample_aspect, g_agc_dev.width,
+                        g_agc_dev.height, view_mode, &sx, &sy);
 
     const uint32_t src_w = (disp_w > 0 && disp_w <= coded_w) ? (uint32_t)disp_w : (uint32_t)coded_w;
     const uint32_t src_h = (disp_h > 0 && disp_h <= coded_h) ? (uint32_t)disp_h : (uint32_t)coded_h;

@@ -82,6 +82,7 @@ typedef struct pp_playback {
     int      gl_ready;
     int      gl_ten_bit;        /* GL-5 (#81): planar source is 16-bit (yuv420p10le) */
     int      gl_color_trc;
+    float    gl_sample_aspect;
     const void *gl_dovi;        /* pp_frame.dovi, borrowed like the planes */
     uint32_t gl_dovi_size;
 
@@ -101,6 +102,7 @@ typedef struct pp_playback {
     int      hold_planar;
     int      hold_ten_bit;
     int      hold_color_trc;
+    float    hold_sample_aspect;
     void    *hold_dovi;         /* own copy of gl_dovi, or NULL */
     uint32_t hold_dovi_cap;
     int      hold_has_dovi;
@@ -153,6 +155,7 @@ typedef struct pp_video_frame {
     int      held;               /* 1 = the frozen mid-seek snapshot    */
     int      ten_bit;            /* GL-5 (#81): planar 16-bit (yuv420p10le), sample as GL_R16 */
     int      color_trc;
+    float    sample_aspect;
     const void *dovi;            /* evo_dovi_params for Dolby Vision P5, else NULL */
 } pp_video_frame;
 

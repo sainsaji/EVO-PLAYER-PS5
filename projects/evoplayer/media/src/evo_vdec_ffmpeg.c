@@ -38,6 +38,8 @@
 struct evo_vdec {
     evo_vdec_backend backend;
     int              codec_id;   /* AVCodecID — backend-independent, for the UI */
+    float            stream_sample_aspect;
+    float            codec_sample_aspect;
     AVCodecContext  *ctx;
     AVFrame         *frames[FFMPEG_FRAME_RING]; /* ring for receive; planes borrowed until slot recycled */
     int              frame_idx;
@@ -257,6 +259,11 @@ static void ffmpeg_apply_tuning(AVCodecContext *ctx, const evo_vdec_open_params 
         ctx->skip_idct = (enum AVDiscard)p->skip_idct;
 }
 
+static float sample_aspect_value(AVRational sar)
+{
+    return sar.num > 0 && sar.den > 0 ? (float)av_q2d(sar) : 0.0f;
+}
+
 evo_vdec *evo_vdec_open(const evo_vdec_open_params *p, evo_vdec_backend *chosen)
 {
     if (chosen)
@@ -265,6 +272,8 @@ evo_vdec *evo_vdec_open(const evo_vdec_open_params *p, evo_vdec_backend *chosen)
     if (!p)
         return NULL;
     int wanted_native = (p->backend == EVO_VDEC_BACKEND_NATIVE);
+    const AVCodecParameters *par = p->avctx_params;
+    const float codec_sample_aspect = par ? sample_aspect_value(par->sample_aspect_ratio) : 0.0f;
 
     /* Native first, if asked. Any failure falls through to FFmpeg — the seam
      * contract is "never NULL when FFmpeg could have opened". */
@@ -276,6 +285,8 @@ evo_vdec *evo_vdec_open(const evo_vdec_open_params *p, evo_vdec_backend *chosen)
                 v->backend  = EVO_VDEC_BACKEND_NATIVE;
                 v->codec_id = p->codec_id;
                 v->nat = nat;
+                v->stream_sample_aspect = p->stream_sample_aspect;
+                v->codec_sample_aspect = codec_sample_aspect;
                 if (chosen)
                     *chosen = EVO_VDEC_BACKEND_NATIVE;
                 g_last_open_result = EVO_VDEC_OPEN_OK;
@@ -300,6 +311,8 @@ evo_vdec *evo_vdec_open(const evo_vdec_open_params *p, evo_vdec_backend *chosen)
         return NULL;
     v->backend  = EVO_VDEC_BACKEND_FFMPEG;
     v->codec_id = p->codec_id;
+    v->stream_sample_aspect = p->stream_sample_aspect;
+    v->codec_sample_aspect = codec_sample_aspect;
 
     v->ctx = avcodec_alloc_context3(dec);
     for (int i = 0; i < FFMPEG_FRAME_RING; i++) {
@@ -402,6 +415,13 @@ int evo_vdec_receive(evo_vdec *v, pp_frame *out)
     int r = vdec_receive_inner(v, out);
     vdec_note(v, vdec_now_us() - t0, r > 0);
     if (r > 0) {
+        /* Prefer explicit container geometry. A software frame can carry its
+         * own ratio when the container left it unspecified. */
+        out->sample_aspect = v->stream_sample_aspect;
+        if (!out->sample_aspect && v->backend == EVO_VDEC_BACKEND_FFMPEG)
+            out->sample_aspect = sample_aspect_value(v->frames[v->frame_idx]->sample_aspect_ratio);
+        if (!out->sample_aspect)
+            out->sample_aspect = v->codec_sample_aspect;
         v->stats.frames_out++;
         if (r == 2)
             v->stats.frames_sw_mapped++;
