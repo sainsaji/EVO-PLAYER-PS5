@@ -36,6 +36,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/time.h>
+#include <sys/stat.h>
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -811,16 +812,60 @@ static int     s_sub_stream;
 static double *s_cs, *s_ce;
 static int     s_n;
 
+typedef struct {
+    char path[sizeof s_path];
+    int audio_stream, sub_stream, cue_count;
+    uint64_t cue_hash;
+    struct stat file;
+    int valid;
+} ss_cache_key;
+
+static ss_cache_key s_job_key;
+static ss_cache_key s_cached_key;                    /* under s_mx */
+static evo_subsync_result_t s_cached_result;         /* under s_mx */
+
+static int ss_same_file_version(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
+           a->st_mtime == b->st_mtime && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+           a->st_ctime == b->st_ctime && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+static uint64_t ss_hash_cue_times(const double *times, size_t count, uint64_t hash)
+{
+    const unsigned char *bytes = (const unsigned char *)times;
+    for (size_t i = 0; i < count * sizeof(*times); i++) {
+        hash ^= bytes[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+static int ss_cache_matches(const ss_cache_key *a, const ss_cache_key *b)
+{
+    return a->valid && b->valid && a->audio_stream == b->audio_stream &&
+           a->sub_stream == b->sub_stream && a->cue_count == b->cue_count &&
+           a->cue_hash == b->cue_hash && strcmp(a->path, b->path) == 0 &&
+           ss_same_file_version(&a->file, &b->file);
+}
+
 static void *ss_worker(void *arg)
 {
     (void)arg;
     evo_subsync_result_t r;
     evo_subsync_analyse(s_path, s_stream, s_sub_stream, s_cs, s_ce, s_n,
                         &s_cancel, &s_progress, &r);
+    struct stat after;
+    const int cacheable = r.status == EVO_SUBSYNC_OK && s_job_key.valid &&
+                          stat(s_path, &after) == 0 && ss_same_file_version(&s_job_key.file, &after);
     pthread_mutex_lock(&s_mx);
     if (!s_cancel) {
         s_result = r;
         s_have_result = 1;
+        if (cacheable) {
+            s_cached_key = s_job_key;
+            s_cached_result = r;
+        }
     }
     pthread_mutex_unlock(&s_mx);
     s_running = 0;
@@ -844,12 +889,35 @@ int evo_subsync_start(const char *media_path, int audio_stream,
 {
     if (s_running) return 0;
     ss_reap();
-    if (!evo_subsync_path_supported(media_path))
+    if (!evo_subsync_path_supported(media_path) || strlen(media_path) >= sizeof s_path)
+        return 0;
+    if (sub_stream < 0 && (!cue_start || !cue_end || cue_count < SS_MIN_CUES))
         return 0;
 
+    snprintf(s_job_key.path, sizeof s_job_key.path, "%s", media_path);
+    s_job_key.audio_stream = audio_stream;
+    s_job_key.sub_stream = sub_stream;
+    s_job_key.cue_count = sub_stream < 0 ? cue_count : 0;
+    s_job_key.valid = stat(media_path, &s_job_key.file) == 0 && S_ISREG(s_job_key.file.st_mode);
+    s_job_key.cue_hash = 0;
+    if (s_job_key.valid && sub_stream < 0) {
+        uint64_t hash = ss_hash_cue_times(cue_start, (size_t)cue_count, UINT64_C(14695981039346656037));
+        s_job_key.cue_hash = ss_hash_cue_times(cue_end, (size_t)cue_count, hash);
+    }
+    pthread_mutex_lock(&s_mx);
+    if (ss_cache_matches(&s_job_key, &s_cached_key)) {
+        s_result = s_cached_result;
+        s_result.elapsed_s = 0.0;
+        s_have_result = 1;
+        s_progress = 100;
+        pthread_mutex_unlock(&s_mx);
+        evo_log("subsync: reused the previous successful analysis");
+        return 1;
+    }
+    s_have_result = 0;
+    pthread_mutex_unlock(&s_mx);
+
     if (sub_stream < 0) {
-        if (!cue_start || !cue_end || cue_count < SS_MIN_CUES)
-            return 0;
         s_cs = (double *)malloc(sizeof(double) * (size_t)cue_count);
         s_ce = (double *)malloc(sizeof(double) * (size_t)cue_count);
         if (!s_cs || !s_ce) {
@@ -865,9 +933,6 @@ int evo_subsync_start(const char *media_path, int audio_stream,
     s_stream = audio_stream;
     s_sub_stream = sub_stream;
 
-    pthread_mutex_lock(&s_mx);
-    s_have_result = 0;
-    pthread_mutex_unlock(&s_mx);
     s_cancel = 0;
     s_progress = 0;
     s_running = 1;
