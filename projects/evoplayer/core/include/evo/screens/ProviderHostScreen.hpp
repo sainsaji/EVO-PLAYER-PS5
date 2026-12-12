@@ -53,6 +53,17 @@ public:
                              const char* title,
                              double resumeSeconds);
 
+    /*
+     * The folder the playing item was opened from, so the player can find the
+     * episode after it for a provider that has no next_item. Recorded when the
+     * user activates an item here; "" when it is not known (an item opened from
+     * Recent, say) or `item` is not the one recorded.
+     */
+    static std::string playParent(const std::string& provider, const std::string& item);
+    /* The player passes the folder on to the episode it starts, so the chain goes on. */
+    static void setPlayParent(const std::string& provider, const std::string& item,
+                              const std::string& parent);
+
     void setNavigatingToPlayer(bool b) { m_navigatingToPlayer = b; }
 
 private:

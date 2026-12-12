@@ -127,6 +127,12 @@ struct RecentProviderRequest {
 };
 RecentProviderRequest g_recentProviderRequest;
 
+/* The folder the item being played was activated in (see playParent). */
+struct PlayParent {
+    std::string provider, item, parent;
+};
+PlayParent g_playParent;
+
 /*
  * Where the picker is in its life. All of it runs on the main thread - the
  * resolver and the variants fetch both deliver from evo_net_poll() - so plain
@@ -445,6 +451,20 @@ bool ProviderHostScreen::launchRecent(const char* path,
         g_recentProviderRequest.active = false;
 
     return true;
+}
+
+std::string ProviderHostScreen::playParent(const std::string& provider, const std::string& item)
+{
+    return (g_playParent.provider == provider && g_playParent.item == item) ? g_playParent.parent
+                                                                            : std::string();
+}
+
+void ProviderHostScreen::setPlayParent(const std::string& provider, const std::string& item,
+                                       const std::string& parent)
+{
+    g_playParent.provider = provider;
+    g_playParent.item = item;
+    g_playParent.parent = parent;
 }
 
 void ProviderHostScreen::setPendingProvider(const std::string& id)
@@ -2778,6 +2798,13 @@ void ProviderHostScreen::startSelected()
     g_pending.is_live = sel.is_live;
     g_pending.resume_sec = sel.resume_sec;
     g_force_pick = sel.force_pick != 0;
+    {
+        /* Where this item sits: the player looks for the episode after it there. */
+        const char* level = evo_rmlui_provider_current_parent();
+        g_playParent.provider = sel.provider_id;
+        g_playParent.item = sel.item_id;
+        g_playParent.parent = (level && level[0]) ? level : "";
+    }
     g_resolve_finished = false;
 
     auto st = Application::getInstance().getSettingsService();
