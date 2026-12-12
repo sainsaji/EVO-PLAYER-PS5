@@ -1575,7 +1575,8 @@ void EvoRmlApp::UpdateBrowserState(const EvoBrowserState& state) {
         e->SetProperty("display", (state.at_root && state.sidebar_focused) ? "none" : "flex");
     }
     if (Rml::Element* e = el("footer-triangle-label")) {
-        e->SetInnerRML(state.footer_triangle_label.empty() ? "FAVORITE" : state.footer_triangle_label);
+        e->GetParentNode()->SetProperty("display", state.footer_triangle_label.empty() ? "none" : "flex");
+        e->SetInnerRML(state.footer_triangle_label);
     }
     if (Rml::Element* e = el("footer-options-label")) {
         e->SetInnerRML(state.footer_options_label.empty() ? "OPERATIONS" : state.footer_options_label);

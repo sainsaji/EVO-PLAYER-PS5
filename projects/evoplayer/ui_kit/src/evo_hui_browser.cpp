@@ -505,7 +505,7 @@ void BrowserScreen::draw(DrawList &list, const Context &ctx) const
 
     /* ---- hints ---- */
     {
-        ui::Hint hints[4];
+        ui::Hint hints[5];
         int n = 0;
         if (raw_.loading)
         {
@@ -522,6 +522,11 @@ void BrowserScreen::draw(DrawList &list, const Context &ctx) const
              * (BrowserScreen::handleInput); the old row showed Square as Options. */
             hints[n++] = {ui::Button::cross, "Open"};
             hints[n++] = {ui::Button::square, "Search"};
+            /* Triangle saves and unsaves the focused file or folder; the label
+             * says which way it will go (BrowserScreen fills it, and leaves it
+             * empty where a toggle is not possible - e.g. network folders). */
+            if (raw_.footer_triangle_label && raw_.footer_triangle_label[0])
+                hints[n++] = {ui::Button::triangle, raw_.footer_triangle_label};
             hints[n++] = {ui::Button::options, "Options"};
             hints[n++] = {ui::Button::circle, "Back"};   // at the root it steps to the source list
         }
