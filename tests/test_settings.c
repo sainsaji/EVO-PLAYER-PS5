@@ -144,6 +144,11 @@ extern "C" void test_settings_save_load_roundtrip(void)
     svc1.setSubtitleFontFace(2);
     svc1.setKeyboardType(0);
     svc1.setVideoDecoderPreference(evo::DecoderPreference::NativeHardware);
+    svc1.setStartScreen(3);
+    svc1.setHomeHeroEnabled(false);
+    svc1.setHomeRecentEnabled(false);
+    svc1.setHomeShortcut(0, evo::kShortcutNone);
+    svc1.setHomeShortcut(1, evo::kShortcutFirstProvider);
     svc1.setUpscaler(evo::Upscaler::Off);  // not the default (Sharp): a saved Off must survive (#111)
     svc1.setAiNetwork(evo::AiNetwork::Standard);
     svc1.setRefreshRateMode(evo::RefreshRateMode::Always);
@@ -232,6 +237,14 @@ extern "C" void test_settings_save_load_roundtrip(void)
     TEST_ASSERT(svc2.getSecondarySubtitleBackground() == 1, "SecondarySubtitleBackground round-trip mismatch");
     TEST_ASSERT(prospero_secondary_background == 1, "SecondarySubtitleBackground must push 1 (shadow)");
     TEST_ASSERT(svc2.getThemeName() == "CARBON", "ThemeName round-trip mismatch");
+    TEST_ASSERT(svc2.getStartScreen() == 3, "Start screen round-trip mismatch");
+    TEST_ASSERT(!svc2.isHomeHeroEnabled() && !svc2.isHomeRecentEnabled(), "Home rows round-trip mismatch");
+    TEST_ASSERT(svc2.getHomeShortcut(0) == evo::kShortcutNone &&
+                svc2.getHomeShortcut(1) == evo::kShortcutFirstProvider, "Home shortcut round-trip mismatch");
+    svc2.setStartScreen(evo::kStartScreenCount);
+    svc2.setHomeShortcut(0, -1);
+    TEST_ASSERT(svc2.getStartScreen() == 0 && svc2.getHomeShortcut(0) == evo::kShortcutProviders,
+                "Invalid Home selections fall back to their defaults");
     TEST_ASSERT(svc2.isCastNativePlayerEnabled() == false, "CastNativePlayerEnabled round-trip mismatch");
     TEST_ASSERT(evo_log_server_saved_port() == 9812, "Log server saved port round-trip mismatch");
 
@@ -467,6 +480,10 @@ extern "C" void test_settings_legacy_compat(void)
     TEST_ASSERT(svc45.getSecondarySubtitleSize() == 1, "Default SecondarySubtitleSize must be MEDIUM (1)");
     TEST_ASSERT(svc45.getSecondarySubtitleBackground() == 0, "Default SecondarySubtitleBackground must be BOX (0)");
     TEST_ASSERT(svc45.loadSettings(), "loadSettings failed on 45-line legacy configuration");
+    TEST_ASSERT(svc45.getStartScreen() == 0 && svc45.isHomeHeroEnabled() && svc45.isHomeRecentEnabled(),
+                "Legacy files keep the existing Home layout");
+    TEST_ASSERT(svc45.getHomeShortcut(0) == evo::kShortcutProviders &&
+                svc45.getHomeShortcut(1) == evo::kShortcutAbout, "Legacy files keep the existing shortcuts");
     TEST_ASSERT(svc45.isCastNativePlayerEnabled() == false, "45-line legacy castNativePlayer mismatch");
     TEST_ASSERT(svc45.getSecondarySubtitleSize() == 1, "Missing 46th line must keep default MEDIUM (1)");
     TEST_ASSERT(svc45.getSecondarySubtitleBackground() == 0, "Missing 47th line must keep default BOX (0)");

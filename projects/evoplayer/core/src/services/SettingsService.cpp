@@ -322,7 +322,7 @@ bool SettingsService::saveSettings() {
     }
 
     std::fprintf(file,
-        "%d\n%d\n%d\n%d\n%d\n%d\n%s\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n",
+        "%d\n%d\n%d\n%d\n%d\n%d\n%s\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n",
         0, // legacy dummy profile
         m_resumePlaybackEnabled ? 1 : 0,
         static_cast<int>(m_defaultViewMode),
@@ -370,7 +370,12 @@ bool SettingsService::saveSettings() {
         m_castNativePlayerEnabled ? 1 : 0,   // line 45 (play cast in EVO player instead of WebKit)
         m_secondarySubtitleSize,             // line 46 (secondary subtitle size: 0 small .. 3 extra large)
         m_secondarySubtitleBackground,       // line 47 (secondary subtitle background: 0 box .. 3 none)
-        m_autoPlayNext ? 1 : 0               // line 48 (#267 auto play next)
+        m_autoPlayNext ? 1 : 0,              // line 48 (#267 auto play next)
+        m_startScreen,                       // line 49
+        m_homeHero ? 1 : 0,                  // line 50
+        m_homeRecent ? 1 : 0,                // line 51
+        m_homeShortcut[0],                   // line 52
+        m_homeShortcut[1]                    // line 53
     );
 
     if (std::fclose(file) != 0)
@@ -434,9 +439,14 @@ bool SettingsService::loadSettings() {
     int rawSecondarySize = 1;
     int rawSecondaryBackground = 0;
     int rawAutoPlayNext = 1;
+    int rawStartScreen = 0;
+    int rawHomeHero = 1;
+    int rawHomeRecent = 1;
+    int rawShortcut1 = kShortcutProviders;
+    int rawShortcut2 = kShortcutAbout;
 
     int readCount = std::fscanf(file,
-        "%d\n%d\n%d\n%d\n%d\n%d\n%127[^\n]\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d",
+        "%d\n%d\n%d\n%d\n%d\n%d\n%127[^\n]\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d",
         &rawProfile,
         &rawResume,
         &rawViewMode,
@@ -484,7 +494,12 @@ bool SettingsService::loadSettings() {
         &rawCastNativePlayer,
         &rawSecondarySize,
         &rawSecondaryBackground,
-        &rawAutoPlayNext
+        &rawAutoPlayNext,
+        &rawStartScreen,
+        &rawHomeHero,
+        &rawHomeRecent,
+        &rawShortcut1,
+        &rawShortcut2
     );
 
     std::fclose(file);
@@ -568,7 +583,7 @@ bool SettingsService::loadSettings() {
     }
     /* An older file has no port line: the default stands, and the server may bind it. */
     evo_log_server_set_port(readCount >= 29 ? rawLogPort : evo_log_server_saved_port());   /* ignores out-of-range */
-    EVO_LOGI("settings", "loaded %d of 40 fields from %s", readCount, filePath);
+    EVO_LOGI("settings", "loaded %d of 53 fields from %s", readCount, filePath);
     if (readCount >= 31 && rawHdrPeak >= 0 && rawHdrPeak <= 5) {
         m_hdrPeak = static_cast<HdrPeak>(rawHdrPeak);
     }
@@ -598,6 +613,11 @@ bool SettingsService::loadSettings() {
     if (readCount >= 46 && rawSecondarySize >= 0 && rawSecondarySize <= 3) setSecondarySubtitleSize(rawSecondarySize);
     if (readCount >= 47 && rawSecondaryBackground >= 0 && rawSecondaryBackground <= 3) setSecondarySubtitleBackground(rawSecondaryBackground);
     if (readCount >= 48) m_autoPlayNext = (rawAutoPlayNext != 0);
+    setStartScreen(rawStartScreen);
+    m_homeHero = (rawHomeHero != 0);
+    m_homeRecent = (rawHomeRecent != 0);
+    setHomeShortcut(0, rawShortcut1);
+    setHomeShortcut(1, rawShortcut2);
 
     /* #233: Deep Blacks, Motion Smoothing and Match Video Rate moved to
      * Experimental, where everything starts off. A file from before that
@@ -622,6 +642,20 @@ bool SettingsService::loadSettings() {
     syncThemeToRmlUi();
     evo_feedback_refresh_lightbar();
     return true;
+}
+
+void SettingsService::setStartScreen(int index) {
+    m_startScreen = (index >= 0 && index < kStartScreenCount) ? index : 0;
+}
+
+int SettingsService::getHomeShortcut(int slot) const {
+    return (slot >= 0 && slot < 2) ? m_homeShortcut[slot] : kShortcutNone;
+}
+
+void SettingsService::setHomeShortcut(int slot, int index) {
+    if (slot < 0 || slot >= 2) return;
+    m_homeShortcut[slot] = (index >= 0 && index < kHomeShortcutCount) ? index
+                         : (slot == 0 ? kShortcutProviders : kShortcutAbout);
 }
 
 void SettingsService::syncThemeToRmlUi() {

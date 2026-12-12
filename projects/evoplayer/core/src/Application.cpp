@@ -13,6 +13,7 @@
 #include "evo/screens/DeveloperToolsScreen.hpp"
 #include "evo/screens/EmbyScreen.hpp"
 #include "evo/screens/ProviderHostScreen.hpp"
+#include "evo/HomePrefs.hpp"
 #include "evo/screens/ModalDialogScreen.hpp"
 #include "evo/screens/RecentFilesScreen.hpp"
 #include "evo/screens/FavoritesScreen.hpp"
@@ -527,6 +528,15 @@ bool Application::initScreens() {
     m_screenManager->registerScreen(std::make_unique<ModalDialogScreen>(ModalType::ExitConfirm));
     m_screenManager->registerScreen(std::make_unique<ModalDialogScreen>(ModalType::ResumePrompt));
     m_screenManager->navigateTo(ScreenId::MainMenu);
+    const int start = m_settingsService ? m_settingsService->getStartScreen() : 0;
+    if (start > 0 && start < kStartScreenCount) {
+        const char* id = kStartScreens[start].provider;
+        const evo_provider_t* provider = evo_provider_find(id);
+        if (provider && evo_provider_is_enabled(id) && provider->is_configured && provider->is_configured()) {
+            ProviderHostScreen::setPendingProvider(id);
+            m_screenManager->navigateTo(ScreenId::EmbyBrowse);
+        }
+    }
     return true;
 }
 

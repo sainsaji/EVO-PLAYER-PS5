@@ -208,6 +208,8 @@ class HomeScreen
     hui::gfx::Rect focus_rect() const;
     hui::gfx::Rect recent_rect(int index) const;
     hui::gfx::Rect library_rect(int index) const;
+    float recent_y() const;
+    float library_y() const;
     void draw_hero(hui::gfx::DrawList &list, const Context &ctx, const Hero &hero, float alpha,
                    float slide) const;
     std::uint32_t art_texture(const Context &ctx, const std::uint32_t *art, int w, int h,
@@ -219,6 +221,8 @@ class HomeScreen
     Hero hero_;
     Hero previous_hero_;
     bool hero_focused_ = false;
+    bool hero_hidden_ = false;
+    bool recent_hidden_ = false;
     int recent_total_ = 0;
     int recent_cursor_ = -1;
     std::vector<Tile> recent_;
