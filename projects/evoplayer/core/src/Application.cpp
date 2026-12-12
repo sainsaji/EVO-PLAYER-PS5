@@ -133,6 +133,17 @@ static_assert(offsetof(PS5_PadData, touchData.touch[1].x) == 68, "touch[1].x off
 
 int scePadReadState(int, PS5_PadData *);
 
+struct MediaRemoteSample {
+    uint32_t buttons;
+    uint8_t reserved[104];
+    uint8_t key;
+    uint8_t tail[11];
+};
+static_assert(sizeof(MediaRemoteSample) == 120);
+static_assert(offsetof(MediaRemoteSample, key) == 0x6c);
+int scePadRead(int, MediaRemoteSample *, int);
+int scePadClose(int);
+
 extern pp_playback g_pp_pb;
 extern int g_ps5_user_id;
 extern int g_ps5_video_out_hdr;
@@ -1253,6 +1264,11 @@ PaceTrace g_pace;
 int Application::run() {
     PS5_PadData padData;
     uint32_t lastButtons = 0;
+    uint32_t remoteHeld = 0;
+    uint8_t remoteKey = 0;
+    int mediaRemote = -1;
+    long long retryRemoteAt = 0;
+    bool remoteOverlay = false;
 
     m_appFsm.postEvent(ApplicationEvent::StartLoop);
     evo_bt("Application: entering frame loop");
@@ -1273,6 +1289,13 @@ int Application::run() {
         }
         if (m_softClose) {
             if (m_softCloseFrames == 0) {
+                if (mediaRemote >= 0) {
+                    scePadClose(mediaRemote);
+                    mediaRemote = -1;
+                    retryRemoteAt = evo_log_mono_ms() + 5000;
+                    remoteHeld = 0;
+                    remoteKey = 0;
+                }
                 joinPlaybackStart();   /* #215: let a file still opening finish first */
                 if (m_playbackController)  m_playbackController->stopPlayback();
                 if (m_surroundTestService) m_surroundTestService->stop();
@@ -1489,7 +1512,63 @@ int Application::run() {
         uint32_t held = 0;
         bool hasInput = false;
 
-        if (m_padHandle >= 0 && scePadReadState(m_padHandle, &padData) == 0) {
+        if (!m_softClose && mediaRemote < 0 && evo_log_mono_ms() >= retryRemoteAt) {
+            constexpr int kMediaRemotePort = 16;
+            mediaRemote = scePadOpen(g_ps5_user_id, kMediaRemotePort, 0, nullptr);
+            if (mediaRemote < 0)
+                mediaRemote = scePadOpen(0xff, kMediaRemotePort, 0, nullptr);
+            retryRemoteAt = evo_log_mono_ms() + 5000;
+        }
+
+        uint32_t remotePressed = 0;
+        const bool remotePlayer = m_screenManager->getCurrentScreenId() == ScreenId::Player;
+        if (mediaRemote >= 0) {
+            MediaRemoteSample samples[16];
+            const int count = scePadRead(mediaRemote, samples, 16);
+            if (count < 0) {
+                scePadClose(mediaRemote);
+                mediaRemote = -1;
+                retryRemoteAt = evo_log_mono_ms() + 5000;
+                remoteHeld = 0;
+                remoteKey = 0;
+                remoteOverlay = false;
+            }
+            for (int i = 0; i < std::min(count, 16); ++i) {
+                const auto& sample = samples[i];
+                if (sample.buttons & 0x80000000u) {
+                    remoteOverlay = true;
+                    remoteHeld = remotePressed = 0;
+                    remoteKey = 0;
+                } else if (remoteOverlay) {
+                    remoteOverlay = sample.buttons != 0 || sample.key != 0;
+                } else {
+                    constexpr uint32_t kNavigation = PadButtons::Up | PadButtons::Right |
+                        PadButtons::Down | PadButtons::Left | PadButtons::Cross |
+                        PadButtons::Circle | PadButtons::Square | PadButtons::Options;
+                    uint32_t buttons = sample.buttons & kNavigation;
+                    switch (sample.key) {
+                    case 0x0d: buttons |= PadButtons::Cross; break;
+                    case 0x0f: buttons |= PadButtons::Circle; break;
+                    }
+                    remotePressed |= buttons & ~remoteHeld;
+                    remoteHeld = buttons;
+                    if (sample.key == 0x2d && remoteKey != 0x2d && remotePlayer)
+                        remotePressed |= PadButtons::MediaPlayPause;
+                    if (remotePlayer && sample.key != remoteKey) {
+                        if (sample.key == 0x17) remotePressed |= PadButtons::Left;
+                        if (sample.key == 0x18) remotePressed |= PadButtons::Right;
+                    }
+                    remoteKey = sample.key;
+                }
+            }
+        }
+
+        if (m_padHandle < 0 || scePadReadState(m_padHandle, &padData) != 0) {
+            padData = {};
+            padData.leftStick.x = padData.leftStick.y = 128;
+            padData.rightStick.x = padData.rightStick.y = 128;
+        }
+        {
             /*
              * Synthetic presses from the dev remote (`key <button>`), OR'd in
              * before anything reads the mask so they are indistinguishable
@@ -1500,7 +1579,11 @@ int Application::run() {
             padData.buttons |= evo_usb_remote_take_buttons();
             padData.buttons |= evo_phone_remote_take_buttons();   /* #238, every build */
 
-            pressed = padData.buttons & ~lastButtons;
+            const uint32_t extraPresses = remotePressed & ~padData.buttons;
+            padData.buttons |= remoteHeld;
+            if (remotePlayer && remoteKey == 0x17) padData.buttons |= PadButtons::Left;
+            if (remotePlayer && remoteKey == 0x18) padData.buttons |= PadButtons::Right;
+            pressed = (padData.buttons & ~lastButtons) | extraPresses;
             released = ~padData.buttons & lastButtons;
             held = padData.buttons;
             m_padButtons = padData.buttons;
@@ -2295,6 +2378,8 @@ int Application::run() {
         }
     }
 
+    if (mediaRemote >= 0)
+        scePadClose(mediaRemote);
     shutdown();
     return 0;
 }
