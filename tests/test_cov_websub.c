@@ -697,15 +697,14 @@ static void ws_record_and_sidecars(void)
     int n = evo_websub_sidecars(paths, disp, 8);
     int en = 0, en2 = 0, plain = 0, ography = 0;
     for (int i = 0; i < n; i++) {
-        if (!strcmp(disp[i], ".en")) en = 1;
-        if (!strcmp(disp[i], ".en.2")) en2 = 1;
+        if (!strcmp(disp[i], "en")) en = 1;
+        if (!strcmp(disp[i], "en.2")) en2 = 1;
         if (!strcmp(disp[i], "default")) plain = 1;
         if (!strcmp(disp[i], "ography")) ography = 1;
     }
     TEST_ASSERT(en && en2, "language sidecars listed");
-    /* BUG #336: Film.srt should be listed as "default" and Filmography.srt
-     * (another title) not at all; the same scan rule as the auto-load. */
-    TEST_ASSERT(n == 3 && !plain && ography, "Film.srt missing, Filmography.srt listed (bug #336)");
+    /* #313: Film.srt is listed as "default", Filmography.srt (another title) not at all. */
+    TEST_ASSERT(n == 3 && plain && !ography, "Film.srt listed, Filmography.srt not");
     TEST_ASSERT(evo_websub_sidecars(paths, disp, 1) == 1, "max respected");
     snprintf(current_media_path, 768, "%s", "smb://h/s/Film.mkv");
     TEST_ASSERT(evo_websub_sidecars(paths, disp, 8) == 0, "not a local file");

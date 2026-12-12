@@ -356,19 +356,17 @@ static void sb_sidecar(void)
     snprintf(body, sizeof body, cue, "french");  sb_write(SB_DIR "/m/Movie.fr.srt", body);
     snprintf(body, sizeof body, cue, "other");   sb_write(SB_DIR "/m/Moviegoer.srt", body);
 
-    /* BUG #336 (1): Movie.srt should win in Auto (rank 10 over .en's 5). The
-     * scan skips names no longer than "<stem>.srt" (nl <= stem + 4), so the
-     * exact sidecar is never seen while any other match exists. */
+    /* #313: the exact Movie.srt wins in Auto (rank 10 over .en's 5). */
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m/Movie.mkv") == 1, "auto: loads one");
-    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "english"), "auto: Movie.en.srt (bug #336)");
+    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "plain"), "auto: Movie.srt");
 
     evo_langpref_set_subtitle("fra");
     TEST_ASSERT(!strcmp(evo_langpref_subtitle(), "fra"), "preference set");
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m/Movie.mkv") == 1, "pref: loads one");
     /* BUG #336 (2): the preferred language should win (Movie.fr.srt). The scan
      * tests evo_lang_normalize() == 0, but it returns 1 for a known language,
-     * so the preference is never seen. */
-    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "english"), "pref: still English (bug #336)");
+     * so the preference is never seen and the plain Movie.srt keeps winning. */
+    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "plain"), "pref: still Movie.srt (bug #336)");
 
     mkdir(SB_DIR "/m2", 0755);
     snprintf(body, sizeof body, cue, "english"); sb_write(SB_DIR "/m2/Film.en.srt", body);
@@ -381,10 +379,8 @@ static void sb_sidecar(void)
 
     mkdir(SB_DIR "/m3", 0755);
     snprintf(body, sizeof body, cue, "aliens"); sb_write(SB_DIR "/m3/Aliens.srt", body);
-    /* BUG #336 (3): Alien.mkv has no subtitle, but Aliens.srt starts with
-     * "Alien" and ends in .srt, so the other film's subtitles load. */
-    TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m3/Alien.mkv") == 1 &&
-                !strcmp(prospero_subtitle_active_cue(1.5)->text, "aliens"), "another film's SRT (bug #336)");
+    /* #313: Aliens.srt belongs to another film, so Alien.mkv gets nothing. */
+    TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m3/Alien.mkv") == 0, "another film's SRT ignored");
 
     mkdir(SB_DIR "/m4", 0755);
     snprintf(body, sizeof body, cue, "show"); sb_write(SB_DIR "/m4/Show.srt", body);
