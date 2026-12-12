@@ -589,6 +589,8 @@ typedef struct {
     int count;
     evo_provider_item_t items[16];
     char resolved_url[256];
+    char resolved_headers[1024];
+    char fallback_headers[1024];
 } test_iptv_ctx_t;
 
 static void on_test_iptv_items(int ok, const evo_provider_item_t *items, int count, int has_more, void *ud)
@@ -609,6 +611,8 @@ static void on_test_iptv_resolve(int ok, const evo_stream_choice_t *choices, int
     test_iptv_ctx_t *ctx = (test_iptv_ctx_t *)ud;
     if (ok && choices && count > 0) {
         snprintf(ctx->resolved_url, sizeof(ctx->resolved_url), "%s", choices[0].url);
+        snprintf(ctx->resolved_headers, sizeof(ctx->resolved_headers), "%s", choices[0].headers);
+        snprintf(ctx->fallback_headers, sizeof(ctx->fallback_headers), "%s", count > 1 ? choices[1].headers : "");
     }
 }
 
@@ -628,8 +632,12 @@ static void test_iptv_provider_catalog_and_epg(void)
     TEST_ASSERT(f != NULL, "Failed to create test M3U file");
     fprintf(f, "#EXTM3U\n");
     fprintf(f, "#EXTINF:-1,20:00 | ATLETICO TORQUE X PENAROL\n");
-    fprintf(f, "http://stream.test/live/event1\n");
+    fprintf(f, "#EXTVLCOPT:http-user-agent=TV Test/1.0\r\n");
+    fprintf(f, "#EXTVLCOPT:http-referrer=https://guide.test/\n");
+    fprintf(f, "http://stream.test/live/event1.m3u8\n");
     fprintf(f, "#EXTINF:-1,24H ARCHIVE 81\n");
+    fprintf(f, "#EXTVLCOPT:http-user-agent=bad\001value\n");
+    fprintf(f, "#EXTVLCOPT:http-authorization=ignored\n");
     fprintf(f, "http://stream.test/live/24h1\n");
     fprintf(f, "#EXTINF:-1 tvg-id=\"br#gloob-hd\",GLOOB HD\n");
     fprintf(f, "http://stream.test/live/gloob\n");
@@ -683,6 +691,17 @@ static void test_iptv_provider_catalog_and_epg(void)
     p->resolve(ctx.items[ch_idx].id, on_test_iptv_resolve, &ctx);
     TEST_ASSERT(strlen(ctx.resolved_url) > 0, "Failed to resolve channel stream URL");
     TEST_ASSERT(strstr(ctx.resolved_url, "http://stream.test/live/") != NULL, "Resolved stream URL mismatch");
+    for (int i = 0; i < ctx.count && i < 16; i++) {
+        if (strstr(ctx.items[i].title, "ATLETICO TORQUE")) {
+            TEST_ASSERT(p->resolve(ctx.items[i].id, on_test_iptv_resolve, &ctx) == 0, "resolve stream with headers");
+            TEST_ASSERT(strcmp(ctx.resolved_headers, "User-Agent: TV Test/1.0\r\nReferer: https://guide.test/\r\n") == 0,
+                        "stream headers match playlist");
+            TEST_ASSERT(strcmp(ctx.resolved_headers, ctx.fallback_headers) == 0, "fallback needs same headers");
+        } else if (strstr(ctx.items[i].title, "24H ARCHIVE 81")) {
+            TEST_ASSERT(p->resolve(ctx.items[i].id, on_test_iptv_resolve, &ctx) == 0, "resolve stream without headers");
+            TEST_ASSERT(!ctx.resolved_headers[0] && !ctx.fallback_headers[0], "headers cannot leak to a different stream");
+        }
+    }
 
     /* Feed XMLTV EPG data and verify NOW title and subtitle updates */
     const char *sample_xmltv =

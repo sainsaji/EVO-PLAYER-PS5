@@ -83,6 +83,7 @@ typedef struct channel {
     char  *now;        /* heap or NULL - filled by the XMLTV pass */
     char  *next;       /* heap or NULL */
     char  *lang;       /* heap or NULL - detected language code e.g. "EN" */
+    char  *headers;    /* heap or NULL - per-channel HTTP headers */
 } channel_t;
 
 typedef struct group {
@@ -519,14 +520,19 @@ const char *provider_iptv_playlist_url(void) { return G.playlist_url; }
 /* Storage                                                                   */
 /* ------------------------------------------------------------------------- */
 
+static void free_channel(channel_t *c)
+{
+    free(c->name); free(c->url); free(c->group);
+    free(c->logo); free(c->tvg_id); free(c->epg_id);
+    free(c->now);  free(c->next);
+    free(c->lang);
+    free(c->headers);
+}
+
 static void free_channels(void)
 {
-    for (int i = 0; i < G.ch_count; ++i) {
-        free(G.ch[i].name); free(G.ch[i].url); free(G.ch[i].group);
-        free(G.ch[i].logo); free(G.ch[i].tvg_id); free(G.ch[i].epg_id);
-        free(G.ch[i].now);  free(G.ch[i].next);
-        free(G.ch[i].lang);
-    }
+    for (int i = 0; i < G.ch_count; ++i)
+        free_channel(&G.ch[i]);
     free(G.ch); G.ch = NULL; G.ch_count = G.ch_cap = 0;
     free(G.gr); G.gr = NULL; G.gr_count = G.gr_cap = 0;
     G.lang_count = 0;
@@ -720,6 +726,41 @@ static int looks_like_stream(const char *s)
     return 1;
 }
 
+static void copy_m3u_header(char *dst, size_t cap, const char *value)
+{
+    while (*value == ' ' || *value == '\t') value++;
+    const size_t len = strlen(value);
+    if (len >= cap) return;
+    for (size_t i = 0; i < len; i++) {
+        const unsigned char c = (unsigned char)value[i];
+        if (c < 32 || c == 127) return;
+    }
+    memcpy(dst, value, len + 1);
+}
+
+static int push_m3u_channel(channel_t *c, char *user_agent, char *referer)
+{
+    if (*user_agent || *referer) {
+        /* The two values are bounded to 479 bytes each, leaving room for
+         * both names and CRLF terminators in the provider's 1024-byte field. */
+        char headers[1024];
+        snprintf(headers, sizeof headers, "%s%s%s%s%s%s",
+                 *user_agent ? "User-Agent: " : "", user_agent, *user_agent ? "\r\n" : "",
+                 *referer ? "Referer: " : "", referer, *referer ? "\r\n" : "");
+        c->headers = dup_str(headers);
+        if (!c->headers) {
+            free_channel(c);
+            return -1;
+        }
+    }
+    user_agent[0] = referer[0] = 0;
+    if (!c->url || !c->name || !c->group || !c->logo || !c->tvg_id || push_channel(*c) != 0) {
+        free_channel(c);
+        return -1;
+    }
+    return 0;
+}
+
 static int parse_m3u(const char *body, size_t len)
 {
     free_channels();
@@ -732,6 +773,7 @@ static int parse_m3u(const char *body, size_t len)
     char *pend_name = NULL, *pend_group = NULL, *pend_logo = NULL, *pend_tvg = NULL, *pend_lang = NULL;
     char *extgrp = NULL;    /* #EXTGRP applies until the next one */
     int   armed = 0;
+    char user_agent[480] = {0}, referer[480] = {0};
     int   lineno = 0, first_bad = 0;
     const char *first_why = "";
 
@@ -764,7 +806,10 @@ static int parse_m3u(const char *body, size_t len)
         }
 
         if (strncmp(line, "#EXTINF", 7) == 0) {
-            if (armed) SKIP_ENTRY("#EXTINF with no address before the next one");
+            if (armed) {
+                SKIP_ENTRY("#EXTINF with no address before the next one");
+                user_agent[0] = referer[0] = 0;
+            }
             free(pend_name); free(pend_group); free(pend_logo); free(pend_tvg); free(pend_lang);
             pend_group = extinf_attr(line, "group-title");
             pend_logo  = extinf_attr(line, "tvg-logo");
@@ -792,6 +837,17 @@ static int parse_m3u(const char *body, size_t len)
             extgrp = c ? dup_str(c + 1) : NULL;
             if (extgrp) trim(extgrp);
 
+        } else if (strncasecmp(line, "#EXTVLCOPT:", sizeof "#EXTVLCOPT:" - 1) == 0) {
+            char *option = line + sizeof "#EXTVLCOPT:" - 1;
+            char *value = strchr(option, '=');
+            if (value) {
+                *value++ = 0;
+                if (strcasecmp(option, "http-user-agent") == 0)
+                    copy_m3u_header(user_agent, sizeof user_agent, value);
+                else if (strcasecmp(option, "http-referrer") == 0 ||
+                         strcasecmp(option, "http-referer") == 0)
+                    copy_m3u_header(referer, sizeof referer, value);
+            }
         } else if (line[0] == '#') {
             /* #EXTM3U: check if header provides XMLTV EPG URL */
             if (strncmp(line, "#EXTM3U", 7) == 0) {
@@ -823,15 +879,8 @@ static int parse_m3u(const char *body, size_t len)
             pend_name = pend_group = pend_logo = pend_tvg = pend_lang = NULL;
             armed = 0;
 
-            if (!c.url || !c.name || !c.group || !c.logo || !c.tvg_id) {
-                free(c.url); free(c.name); free(c.group);
-                free(c.logo); free(c.tvg_id); free(c.lang);
-                free(line);
-                goto oom;
-            }
-            if (!c.name[0]) { free(c.name); c.name = dup_str(c.url); }
-
-            if (push_channel(c) != 0) { free(line); goto oom; }
+            if (c.name && !c.name[0]) { free(c.name); c.name = dup_str(line); }
+            if (push_m3u_channel(&c, user_agent, referer) != 0) { free(line); goto oom; }
 
         } else {
             /*
@@ -848,13 +897,7 @@ static int parse_m3u(const char *body, size_t len)
             c.logo   = dup_str("");
             c.tvg_id = dup_str("");
             c.lang   = detect_channel_language(c.name, c.group, NULL);
-            if (!c.url || !c.name || !c.group || !c.logo || !c.tvg_id ||
-                push_channel(c) != 0) {
-                free(c.url); free(c.name); free(c.group);
-                free(c.logo); free(c.tvg_id); free(c.lang);
-                free(line);
-                goto oom;
-            }
+            if (push_m3u_channel(&c, user_agent, referer) != 0) { free(line); goto oom; }
         }
 
         free(line);
@@ -2170,6 +2213,12 @@ static int iptv_resolve(const char *item_id, evo_provider_resolve_cb cb, void *u
             choices[1].is_live = 1;
             count = 2;
         }
+    }
+
+    if (G.ch[i].headers && (strncasecmp(url, "http://", 7) == 0 ||
+                           strncasecmp(url, "https://", 8) == 0)) {
+        for (int j = 0; j < count; j++)
+            snprintf(choices[j].headers, sizeof choices[j].headers, "%s", G.ch[i].headers);
     }
 
     /* Synchronous, but delivered through callback per contract */
