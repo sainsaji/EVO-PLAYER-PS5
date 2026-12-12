@@ -92,6 +92,9 @@ int evo_websub_sidecars(char paths[][768], char names[][64], int max);
  * delete mode refuses to touch anything else. */
 int evo_websub_is_our_file(const char *path);
 
+/* 1 removed, 0 not recorded as an EVO download, -1 could not remove. */
+int evo_websub_delete_download(const char *path);
+
 /* OpenSubtitles API key, persisted at evo_data_path("opensubtitles.json").
  * Empty string = site disabled. The download endpoint also needs the
  * account's user token: the module logs in with the username/password below

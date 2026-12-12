@@ -16,6 +16,8 @@
 #include "evo_data_path.h"
 #include "evo_recent.h"
 #include "evo_favorites.h"
+#include "evo_websub.h"
+#include "evo_websub_store.h"
 
 extern int g_tests_run;
 extern int g_tests_passed;
@@ -288,6 +290,48 @@ static void test_favorites_roundtrip(void)
     if (ok) TEST_PASS(); else TEST_FAIL(why);
 }
 
+static void test_websub_delete(void)
+{
+    TEST_START("Web subtitles: delete only registered downloads");
+    char dir[64];
+    if (use_scratch_root(dir, sizeof dir) != 0) { TEST_FAIL("mkdtemp failed"); return; }
+    const char *const files[] = {"manual.srt", "download.srt", "websub_downloads.json", NULL};
+    char manual[128], downloaded[128], blocked[128], temp[128], db[768];
+    snprintf(manual, sizeof manual, "%s/manual.srt", dir);
+    snprintf(downloaded, sizeof downloaded, "%s/download.srt", dir);
+    snprintf(blocked, sizeof blocked, "%s/blocked.srt", dir);
+    snprintf(temp, sizeof temp, "%s/websub_downloads.json.tmp", dir);
+
+    TEST_ASSERT(write_file(manual, "manual") == 0 && write_file(downloaded, "download") == 0,
+                "create subtitle fixtures");
+    TEST_ASSERT(mkdir(blocked, 0700) == 0, "create a path that unlink cannot remove");
+    snprintf(db, sizeof db,
+             "{\"downloads\":{\"a\":\"%s\",\"alias\":\"%s\",\"b\":\"%s\"}}",
+             downloaded, downloaded, blocked);
+    TEST_ASSERT(write_file(evo_data_path("websub_downloads.json"), db) == 0, "write the registry");
+
+    TEST_ASSERT(evo_websub_db_delete(manual) == 0 && access(manual, F_OK) == 0,
+                "manually added subtitle under the data root must remain");
+    TEST_ASSERT(mkdir(temp, 0700) == 0, "block the registry update");
+    TEST_ASSERT(evo_websub_db_delete(downloaded) == -1 && access(downloaded, F_OK) == 0,
+                "failed registry update must preserve the file");
+    TEST_ASSERT(rmdir(temp) == 0, "unblock the registry update");
+    TEST_ASSERT(evo_websub_db_delete(downloaded) == 1 && access(downloaded, F_OK) != 0,
+                "registered download must be removed");
+    TEST_ASSERT(!evo_websub_is_our_file(downloaded), "all records for the removed path are gone");
+    TEST_ASSERT(write_file(downloaded, "replacement") == 0, "reuse the old filename");
+    TEST_ASSERT(evo_websub_db_delete(downloaded) == 0 && access(downloaded, F_OK) == 0,
+                "a replacement does not inherit download ownership");
+    TEST_ASSERT(evo_websub_db_delete(blocked) == -1 && evo_websub_is_our_file(blocked),
+                "failed unlink is reported and restores its registry record");
+    TEST_PASS();
+
+done:
+    rmdir(temp);
+    rmdir(blocked);
+    restore_root(dir, files);
+}
+
 void test_persistence_all(void)
 {
     test_data_path_join();
@@ -297,4 +341,5 @@ void test_persistence_all(void)
     test_recent_roundtrip();
     test_favorites_parse();
     test_favorites_roundtrip();
+    test_websub_delete();
 }

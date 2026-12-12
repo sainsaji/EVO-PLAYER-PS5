@@ -55,6 +55,7 @@ SRCS=(
     "${ADDONS}/src/addon_emby.c"
     "${ADDONS}/src/evo_net.c"
     "${ADDONS}/src/cJSON.c"
+    "${ADDONS}/src/evo_websub_store.c"
     "${PP}/src/pp_clock.c"
     "${PP}/src/pp_playback.c"
     "${REPO_ROOT}/tests/test_cov_pp.c"
