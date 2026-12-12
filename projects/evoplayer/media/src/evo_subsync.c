@@ -534,6 +534,36 @@ static ss_curve ss_curve_stats(const double *acc)
     r.sharp = (best - second) / sd;
     return r;
 }
+/* The outer windows can settle a constant offset without another media read.
+ * Require two decisive peaks that agree to 150 ms. Any ambiguity falls back
+ * to the normal three-window analysis. */
+static int ss_outer_windows_agree(const ss_window win[SS_WINDOWS], const double *cs,
+                                  const double *ce, int n, double duration, double *acc)
+{
+    if (!win[0].valid || !win[SS_WINDOWS - 1].valid)
+        return 0;
+    ss_cuevec cv;
+    if (ss_cuevec_build(&cv, cs, ce, n, 1.0, duration) < 0)
+        return 0;
+
+    ss_curve edges[2];
+    for (int i = 0; i < 2; i++) {
+        const ss_window *w = &win[i * (SS_WINDOWS - 1)];
+        const double end = w->start_s + (double)w->frames / SS_FPS;
+        if (ss_cues_near(cs, n, 1.0, w->start_s - SS_SEARCH_S, end + SS_SEARCH_S) < SS_MIN_CUES) {
+            free(cv.bits);
+            return 0;
+        }
+        memset(acc, 0, sizeof(double) * (2 * SS_SEARCH_F + 1));
+        ss_score_window(w, &cv, acc);
+        edges[i] = ss_curve_stats(acc);
+    }
+    free(cv.bits);
+    return edges[0].z >= SS_MIN_Z && edges[1].z >= SS_MIN_Z &&
+           edges[0].sharp >= SS_MIN_SHARP && edges[1].sharp >= SS_MIN_SHARP &&
+           abs(edges[0].peak_k - edges[1].peak_k) <= 15 * SS_FPS / 100;
+}
+
 /* ------------------------------------------------------------------------
  * Entry point
  * ---------------------------------------------------------------------- */
@@ -645,16 +675,28 @@ int evo_subsync_analyse(const char *media_path, int audio_stream,
         if (!win[i].bits) goto done;
     }
 
+    acc = (double *)malloc(sizeof(double) * (2 * SS_SEARCH_F + 1));
+    if (!acc) goto done;
+
+    /* With an external track the cue list is already complete. Read the
+     * outer windows first so a clear agreement can save the middle read. */
+    static const int external_order[SS_WINDOWS] = { 0, 2, 1 };
     c.io_t0 = ss_now_s();
-    for (int i = 0; i < SS_WINDOWS; i++) {
+    for (int step = 0; step < SS_WINDOWS; step++) {
+        const int i = c.sub_stream < 0 ? external_order[step] : step;
         double wt = ss_now_s();
-        if (ss_decode_window(&c, &win[i], i) < 0) goto done;
+        if (ss_decode_window(&c, &win[i], step) < 0) goto done;
         if (ss_cancelled(&c)) break;
         win[i].valid = win[i].speech_frames >= (int)(win[i].frames * SS_MIN_SPEECH);
         evo_log("subsync: window %d @%.0fs speech=%.1f%% %.1fs",
                 i, win[i].start_s,
                 100.0 * win[i].speech_frames / (win[i].frames ? win[i].frames : 1),
                 ss_now_s() - wt);
+        if (c.sub_stream < 0 && step == 1 &&
+            ss_outer_windows_agree(win, cs, ce, n, c.duration_s, acc)) {
+            evo_log("subsync: outer windows agree, skipping the middle read");
+            break;
+        }
     }
     if (ss_cancelled(&c)) {
         res->status = EVO_SUBSYNC_CANCELLED;
@@ -672,9 +714,6 @@ int evo_subsync_analyse(const char *media_path, int audio_stream,
             goto done;
         }
     }
-
-    acc = (double *)malloc(sizeof(double) * (2 * SS_SEARCH_F + 1));
-    if (!acc) goto done;
 
     /* Offset only for an embedded track: it is muxed with the video, and
      * checking a ratio would mean reading minutes more around each window
