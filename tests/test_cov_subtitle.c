@@ -396,43 +396,22 @@ static void sb_sidecar(void)
 
 static void sb_delete(void)
 {
-    TEST_START("Subtitles: unload and delete only EVO's own files");
+    TEST_START("Subtitles: unloading an external track leaves its file alone");
     sb_reset_state();
-    TEST_ASSERT(prospero_subtitle_external_delete() == 0, "nothing loaded");
+    prospero_subtitle_unload_external();          /* nothing loaded: no-op */
+    TEST_ASSERT(prospero_subtitle_external_path()[0] == 0, "nothing loaded");
     const char *srt = "1\n00:00:01,000 --> 00:00:02,000\nx\n";
-
-    if (!getenv("EVO_DATA_DIR_OVERRIDE")) {     /* the runner sets it; a lone run may not */
-        setenv("EVO_DATA_DIR_OVERRIDE", "/tmp/evo_test_data", 1);
-        evo_data_path_rebind();
-    }
-    char dl[512];
-    snprintf(dl, sizeof dl, "%s", evo_data_path("websub"));
-    mkdir(evo_data_path(""), 0755);
-    mkdir(dl, 0755);
-    snprintf(dl, sizeof dl, "%s", evo_data_path("websub/cov_dl.srt"));
-    sb_write(dl, srt);
-    TEST_ASSERT(prospero_subtitle_load_file_quiet(dl) == 1, "downloaded file loads");
-    prospero_subtitle_use_external = 1;
-    TEST_ASSERT(prospero_subtitle_external_delete() == 1 && access(dl, F_OK) != 0, "download deleted");
-    TEST_ASSERT(prospero_subtitle_count == 0 && !prospero_subtitle_enabled &&
-                !prospero_subtitle_use_external, "track off");
 
     mkdir(SB_DIR "/d", 0755);
     snprintf(current_media_path, 512, "%s", SB_DIR "/d/Film.mkv");
     sb_write(SB_DIR "/d/Film.en.srt", srt);
     TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/d/Film.en.srt") == 1, "sidecar loads");
-    TEST_ASSERT(prospero_subtitle_external_delete() == 1 && access(SB_DIR "/d/Film.en.srt", F_OK) != 0,
-                "<movie>.<lang>.srt deleted");
-    sb_write(SB_DIR "/d/Film.srt", srt);
-    prospero_subtitle_load_file_quiet(SB_DIR "/d/Film.srt");
-    TEST_ASSERT(prospero_subtitle_external_delete() == 1 && access(SB_DIR "/d/Film.srt", F_OK) != 0,
-                "<movie>.srt deleted");
-
-    sb_write(SB_DIR "/d/Notes.srt", srt);
-    prospero_subtitle_load_file_quiet(SB_DIR "/d/Notes.srt");
-    TEST_ASSERT(prospero_subtitle_external_delete() == 1 && access(SB_DIR "/d/Notes.srt", F_OK) == 0,
-                "a file the user picked is unloaded, not deleted");
-    TEST_ASSERT(prospero_subtitle_count == 0, "unloaded");
+    prospero_subtitle_use_external = 1;
+    prospero_subtitle_unload_external();
+    TEST_ASSERT(prospero_subtitle_count == 0 && !prospero_subtitle_enabled &&
+                !prospero_subtitle_use_external, "track off");
+    TEST_ASSERT(prospero_subtitle_external_path()[0] == 0, "path cleared");
+    TEST_ASSERT(access(SB_DIR "/d/Film.en.srt", F_OK) == 0, "file kept (deletion is the registry's job)");
     sb_reset_state();
     TEST_PASS();
 }

@@ -676,13 +676,13 @@ static void ws_record_and_sidecars(void)
     for (int i = 0; i < 205; i++) {
         snprintf(k, sizeof k, "SITE|u%d", i);
         snprintf(p, sizeof p, "/p/%d.srt", i);
-        websub_db_put(k, p);
+        evo_websub_db_put(k, p);
     }
-    TEST_ASSERT(!websub_db_get("SITE|u0", out, sizeof out) && !websub_db_get("SITE|u4", out, sizeof out), "oldest five gone");
-    TEST_ASSERT(websub_db_get("SITE|u5", out, sizeof out) && !strcmp(out, "/p/5.srt"), "sixth kept");
-    TEST_ASSERT(websub_db_get("SITE|u204", out, sizeof out), "newest kept");
-    websub_db_put("SITE|u5", "/p/new.srt");
-    TEST_ASSERT(websub_db_get("SITE|u5", out, sizeof out) && !strcmp(out, "/p/new.srt"), "replaced");
+    TEST_ASSERT(!evo_websub_db_get("SITE|u0", out, sizeof out) && !evo_websub_db_get("SITE|u4", out, sizeof out), "oldest five gone");
+    TEST_ASSERT(evo_websub_db_get("SITE|u5", out, sizeof out) && !strcmp(out, "/p/5.srt"), "sixth kept");
+    TEST_ASSERT(evo_websub_db_get("SITE|u204", out, sizeof out), "newest kept");
+    evo_websub_db_put("SITE|u5", "/p/new.srt");
+    TEST_ASSERT(evo_websub_db_get("SITE|u5", out, sizeof out) && !strcmp(out, "/p/new.srt"), "replaced");
     remove(evo_data_path("websub_downloads.json"));
 
     mkdir(WS_DIR "/s", 0755);
