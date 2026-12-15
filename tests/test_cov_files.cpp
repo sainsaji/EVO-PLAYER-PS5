@@ -390,21 +390,36 @@ static void ft_move_delete(void)
     TEST_ASSERT(!exists(FX "/m/src/a.txt") && readFile(FX "/m/dst/a (1).txt") == "a2" && readFile(FX "/m/dst/a.txt") == "a",
                 "kept both");
 
-    /* BUG #340: Skip keeps the file at the destination, so the source must
-     * stay too. The skipped copy counts as done and the source is deleted. */
+    /* #340: Skip keeps the file at the destination, so the source stays too. */
     writeFile(FX "/m/src/a.txt", "a3");
     t.setCollisionAction(CollisionAction::Skip);
     TEST_ASSERT(t.startMove(FX "/m/src/a.txt", FX "/m/dst") && waitDone(t), "move with skip");
-    TEST_ASSERT(readFile(FX "/m/dst/a.txt") == "a" && !exists(FX "/m/src/a.txt"),
-                "skipped file deleted from the source (bug #340)");
+    TEST_ASSERT(readFile(FX "/m/dst/a.txt") == "a" && readFile(FX "/m/src/a.txt") == "a3",
+                "skipped file kept at the source (#340)");
+
+    /* #340, folder: the skipped file and its folder stay, the copied one goes. */
+    mkdirs(FX "/m/sk/f");
+    mkdirs(FX "/m/skdst/sk/f");
+    writeFile(FX "/m/sk/f/old.txt", "src-old");
+    writeFile(FX "/m/sk/new.txt", "new");
+    writeFile(FX "/m/skdst/sk/f/old.txt", "dst-old");
+    TEST_ASSERT(t.startMove(FX "/m/sk", FX "/m/skdst") && waitDone(t) &&
+                t.getProgress().status == TransferStatus::Completed, "folder move with skip");
+    TEST_ASSERT(readFile(FX "/m/sk/f/old.txt") == "src-old" && !exists(FX "/m/sk/new.txt") &&
+                readFile(FX "/m/skdst/sk/new.txt") == "new" && readFile(FX "/m/skdst/sk/f/old.txt") == "dst-old",
+                "only the copied file left the source (#340)");
     t.setCollisionAction(CollisionAction::AutoRename);
 
-    /* BUG #339: moving a folder into its own subfolder. rename() refuses, the
-     * fallback copies dir into dir/in/dir, then deletes dir - and with it the
-     * copy. Should be refused before anything is touched. */
-    TEST_ASSERT(t.startMove(FX "/m/src/dir", FX "/m/src/dir/in") && waitDone(t), "move into itself");
-    TEST_ASSERT(t.getProgress().status == TransferStatus::Completed && !exists(FX "/m/src/dir"),
-                "folder and its copy both gone (bug #339)");
+    /* #339: a folder into itself or its own subfolder is refused before
+     * anything is touched (it used to copy dir into dir/in/dir and then
+     * delete dir, copy included). Case and a trailing slash do not hide it. */
+    TEST_ASSERT(!t.startMove(FX "/m/src/dir", FX "/m/src/dir/in"), "move into itself refused");
+    TEST_ASSERT(!t.startMove(FX "/m/src/dir", FX "/m/src/dir"), "move onto itself refused");
+    TEST_ASSERT(!t.startCopy(FX "/m/src/dir", FX "/m/src/DIR/in/"), "copy into itself refused");
+    TEST_ASSERT(readFile(FX "/m/src/dir/in/f.txt") == "f", "folder untouched (#339)");
+    TEST_ASSERT(transfer_dest_inside_source("/a/b", "/a/b/c") && transfer_dest_inside_source("/a/b/", "/a/b") &&
+                !transfer_dest_inside_source("/a/b", "/a/bc") && !transfer_dest_inside_source("/a/b", "/a") &&
+                !transfer_dest_inside_source("", "/a"), "inside check");
 
     /* Delete. */
     mkdirs(FX "/m/del/sub");

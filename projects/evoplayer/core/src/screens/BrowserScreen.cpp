@@ -716,6 +716,13 @@ void BrowserScreen::performAction(int actionIndex) {
                 evo_feedback(EVO_FB_BOUNDARY);
                 return;
             }
+            /* #339: the service refuses this too; here it gets a reason. */
+            const ClipboardItem& clip = transferService->getClipboard();
+            if (clip.isDirectory && transfer_dest_inside_source(clip.path, destDir)) {
+                toast("PASTE", "Can't paste a folder into itself");
+                evo_feedback(EVO_FB_ERROR);
+                return;
+            }
             m_actionMenuOpen = false;
             bool ok = transferService->startPaste(destDir);
             if (ok) {

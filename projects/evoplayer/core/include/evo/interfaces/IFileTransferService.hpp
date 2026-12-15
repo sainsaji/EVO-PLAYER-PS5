@@ -59,6 +59,30 @@ struct ClipboardItem {
     ClipboardAction action = ClipboardAction::None;
 };
 
+/*
+ * #339: is `dstDir` the folder `src` itself, or somewhere inside it? A copy or
+ * move there would copy the tree into itself, and a move then deletes the
+ * source with the copy in it. Compared without case (exFAT on USB ignores it)
+ * and without trailing slashes; a false "inside" only refuses a paste, a
+ * false "outside" loses files.
+ */
+inline bool transfer_dest_inside_source(const std::string& src, const std::string& dstDir) {
+    auto trim = [](const std::string& p) {
+        size_t n = p.size();
+        while (n > 1 && p[n - 1] == '/') --n;
+        return p.substr(0, n);
+    };
+    const std::string s = trim(src), d = trim(dstDir);
+    if (s.empty() || d.size() < s.size()) return false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        char a = s[i], b = d[i];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return d.size() == s.size() || d[s.size()] == '/' || s == "/";
+}
+
 class IFileTransferService {
 public:
     virtual ~IFileTransferService() = default;

@@ -74,6 +74,7 @@ private:
     bool scanTree(const std::string& rootPath, std::vector<FileEntry>& outEntries, uint64_t& outTotalBytes);
     bool ensureDirectory(const std::string& dirPath);
     bool recursiveDelete(const std::string& path);
+    void deleteMovedSources(const std::string& path);
     std::string resolveDestinationCollision(const std::string& dstPath, bool isDir);
 
     ClipboardItem m_clipboard;
@@ -101,6 +102,9 @@ private:
 
     // Directory creation cache (Ultracopier MkPath optimization)
     std::unordered_set<std::string> m_createdDirs;
+    /* #340: source files a copy skipped (CollisionAction::Skip). A move keeps
+     * them: the destination kept its own file, so the source is the only copy. */
+    std::unordered_set<std::string> m_skippedSources;
     std::string m_currentDestinationPartialFile;
 
     /*

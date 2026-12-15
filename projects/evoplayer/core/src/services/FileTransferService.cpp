@@ -117,6 +117,10 @@ bool FileTransferService::startCopy(const std::string& srcPath, const std::strin
 
     struct stat st;
     if (stat(srcPath.c_str(), &st) != 0) return false;
+    if (S_ISDIR(st.st_mode) && transfer_dest_inside_source(srcPath, dstDir)) {
+        EVO_LOGW("transfer", "startCopy: refused, '%s' is inside '%s' (#339)", dstDir.c_str(), srcPath.c_str());
+        return false;
+    }
 
     m_activeOp = FileOpType::Copy;
     m_activeSrc = srcPath;
@@ -153,6 +157,12 @@ bool FileTransferService::startMove(const std::string& srcPath, const std::strin
 
     struct stat st;
     if (stat(srcPath.c_str(), &st) != 0) return false;
+    /* #339: rename() refuses this, and the copy+delete fallback would copy
+     * the folder into itself and then delete it, copy included. */
+    if (S_ISDIR(st.st_mode) && transfer_dest_inside_source(srcPath, dstDir)) {
+        EVO_LOGW("transfer", "startMove: refused, '%s' is inside '%s' (#339)", dstDir.c_str(), srcPath.c_str());
+        return false;
+    }
 
     m_activeOp = FileOpType::Move;
     m_activeSrc = srcPath;
@@ -279,6 +289,7 @@ void FileTransferService::runTransfer() {
     m_lastSampleBytes = 0;
     m_smoothedSpeed = 0.0;
     m_createdDirs.clear();
+    m_skippedSources.clear();
 
     if (m_activeOp == FileOpType::Copy) {
         success = executeCopy(m_activeSrc, m_activeDst);
@@ -617,6 +628,7 @@ bool FileTransferService::copySingleFile(const std::string& src, const std::stri
     if (finalDst.empty()) {
         // Skipped - still count it so the bar and the ETA keep moving.
         accountBytes(fileSize);
+        m_skippedSources.insert(src);   /* #340: a move must keep it */
         return true;
     }
 
@@ -775,7 +787,38 @@ bool FileTransferService::executeMove(const std::string& src, const std::string&
     }
 
     // Copy was completely verified and succeeded: safely remove source
-    return recursiveDelete(src);
+    if (m_skippedSources.empty())
+        return recursiveDelete(src);
+
+    /* #340: some files were skipped, so their source is the only copy. */
+    EVO_LOGI("transfer", "executeMove: keeping %d skipped source file(s)",
+             static_cast<int>(m_skippedSources.size()));
+    deleteMovedSources(src);
+    return true;
+}
+
+/* #340: recursiveDelete, but a skipped file stays, and so does every folder
+ * that still holds one (rmdir refuses a folder that is not empty). */
+void FileTransferService::deleteMovedSources(const std::string& path) {
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return;
+
+    if (!S_ISDIR(st.st_mode)) {
+        if (m_skippedSources.find(path) == m_skippedSources.end())
+            unlink(path.c_str());
+        return;
+    }
+
+    evo_dir_t* dir = evo_opendir(path.c_str());
+    if (dir) {
+        struct dirent* de;
+        while ((de = evo_readdir(dir)) != nullptr) {
+            if (std::strcmp(de->d_name, ".") == 0 || std::strcmp(de->d_name, "..") == 0) continue;
+            deleteMovedSources(path + "/" + de->d_name);
+        }
+        evo_closedir(dir);
+    }
+    rmdir(path.c_str());
 }
 
 bool FileTransferService::recursiveDelete(const std::string& path) {
