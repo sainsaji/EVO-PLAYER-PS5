@@ -978,10 +978,34 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
         m_controlsLastUsedMs = NowMs();
     }
 
+    /* #238: a Rewind/Forward double tap on the PS5 Media Remote. */
+    if ((pressed & EVO_MEDIA_CHAPTER) && !playback->isLiveSource()) {
+        if (playback->isScrubbing()) playback->cancelScrub();
+        playback->jumpChapter((pressed & EVO_MEDIA_NEXT_CHAPTER) ? 1 : -1);
+        return true;
+    }
+
     // Scrub hold update
     playback->updateScrubHold(held);
 
-    if (pressed & PadButtons::Cross) {
+    /* #238: the remote's Play/Pause, Play and Pause keys are ignored
+     * mid-scrub; Play/Pause and Play at the end of a file play it again from
+     * the start; Play while playing and Pause while paused do nothing. The
+     * rest goes through the same toggle as Cross. */
+    if (pressed & EVO_MEDIA_PRESS_ONLY) {
+        if (!playback->isActive() || playback->isScrubbing()) return true;
+        if ((pressed & (EVO_MEDIA_PLAY_PAUSE | EVO_MEDIA_PLAY)) && evo_pb_is_eof() &&
+            !playback->isLiveSource()) {
+            playback->seekTo(0.0);
+            playback->setPaused(false);
+            return true;
+        }
+        const bool paused = playback->isPaused();
+        if ((pressed & EVO_MEDIA_PLAY) && !paused) return true;
+        if ((pressed & EVO_MEDIA_PAUSE) && paused) return true;
+    }
+
+    if (pressed & (PadButtons::Cross | EVO_MEDIA_PRESS_ONLY)) {
         uint64_t now = NowMs();
         if (now - m_lastPlayPauseToggleMs >= 150) {
             m_lastPlayPauseToggleMs = now;
