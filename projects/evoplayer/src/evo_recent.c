@@ -34,6 +34,38 @@ RecentFileEntry recent_files[MAX_RECENT_FILES];
 int             recent_file_count = 0;
 int             recent_selected   = 0;
 
+static void recent_sub_none(RecentSubtitle *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->track = RECENT_SUB_NONE;
+    s->scale = 1.0;
+}
+
+/* A tab or line break inside a saved text field would split the line. */
+static void recent_copy_field(char *dst, size_t size, const char *src)
+{
+    snprintf(dst, size, "%s", src ? src : "");
+    for (char *c = dst; *c; c++)
+        if (*c == '\t' || *c == '\r' || *c == '\n') *c = ' ';
+}
+
+/* Like strtok on one tab, but an empty field stays a field: the subtitle
+ * label and path are often empty and must not shift what follows. */
+static char *recent_next_field(char **cursor)
+{
+    char *start = *cursor;
+    if (!start) return NULL;
+    char *tab = strchr(start, '\t');
+    if (tab) {
+        *tab = '\0';
+        *cursor = tab + 1;
+    } else {
+        start[strcspn(start, "\r\n")] = '\0';
+        *cursor = NULL;
+    }
+    return start;
+}
+
 /* --------------------------------------------------------------------------
  * Implementation
  * -------------------------------------------------------------------------- */
@@ -41,8 +73,10 @@ int             recent_selected   = 0;
 void recent_clear(void)
 {
     memset(recent_files, 0, sizeof(recent_files));
-    for (int i = 0; i < MAX_RECENT_FILES; i++)
+    for (int i = 0; i < MAX_RECENT_FILES; i++) {
         recent_files[i].audio_stream = -1;
+        recent_sub_none(&recent_files[i].sub);
+    }
     recent_file_count = 0;
     recent_selected   = 0;
 }
@@ -81,6 +115,11 @@ void recent_add_or_update(const char *path, const char *title,
     } else {
         entry.audio_stream = -1;
     }
+    /* #343: the subtitle choice outlives every position update. */
+    if (existing >= 0)
+        entry.sub = recent_files[existing].sub;
+    else
+        recent_sub_none(&entry.sub);
 
     if (existing >= 0) {
         for (int i = existing; i > 0; i--)
@@ -119,13 +158,19 @@ void recent_save(void)
     if (!fp) return;
 
     for (int i = 0; i < recent_file_count; i++) {
-        fprintf(fp, "%s\t%s\t%.3f\t%.3f\t%lld\t%d\n",
+        const RecentSubtitle *s = &recent_files[i].sub;
+        char label[sizeof s->label], spath[sizeof s->path];
+        recent_copy_field(label, sizeof label, s->label);
+        recent_copy_field(spath, sizeof spath, s->path);
+        /* #343: track, delay, scale, label, path after the old six fields. */
+        fprintf(fp, "%s\t%s\t%.3f\t%.3f\t%lld\t%d\t%d\t%d\t%.6f\t%s\t%s\n",
                 recent_files[i].path,
                 recent_files[i].title,
                 recent_files[i].last_pos,
                 recent_files[i].duration,
                 recent_files[i].last_played,
-                recent_files[i].audio_stream);
+                recent_files[i].audio_stream,
+                s->track, s->delay_ms, s->scale, label, spath);
     }
 
     fclose(fp);
@@ -138,26 +183,44 @@ void recent_load(void)
     FILE *fp = fopen(RECENT_FILE_DB, "r");
     if (!fp) return;
 
-    char line[1024];
+    char line[2048];
     while (fgets(line, sizeof(line), fp) && recent_file_count < MAX_RECENT_FILES) {
         RecentFileEntry *e = &recent_files[recent_file_count];
         memset(e, 0, sizeof(*e));
+        recent_sub_none(&e->sub);
 
-        char *path        = strtok(line,  "\t");
-        char *title       = strtok(NULL,  "\t");
-        char *last_pos    = strtok(NULL,  "\t");
-        char *duration    = strtok(NULL,  "\t");
-        char *last_played = strtok(NULL,  "\t\r\n");
-        char *audio_stream= strtok(NULL,  "\t\r\n");
+        char *cursor = line;
+        char *path        = recent_next_field(&cursor);
+        char *title       = recent_next_field(&cursor);
+        char *last_pos    = recent_next_field(&cursor);
+        char *duration    = recent_next_field(&cursor);
+        char *last_played = recent_next_field(&cursor);
+        char *audio_stream= recent_next_field(&cursor);
+        char *sub_track   = recent_next_field(&cursor);
+        char *sub_delay   = recent_next_field(&cursor);
+        char *sub_scale   = recent_next_field(&cursor);
+        char *sub_label   = recent_next_field(&cursor);
+        char *sub_path    = recent_next_field(&cursor);
 
-        if (!path || !title) continue;
+        if (!path || !path[0] || !title) continue;
 
         evo_url_sanitize(path, e->path, sizeof(e->path));
-        evo_url_sanitize(title, e->title, sizeof(e->title));
+        evo_url_sanitize(title[0] ? title : path, e->title, sizeof(e->title));
         e->last_pos     = last_pos     ? atof(last_pos)     : 0.0;
         e->duration     = duration     ? atof(duration)     : 0.0;
         e->last_played  = last_played  ? atoll(last_played)  : 0;
-        e->audio_stream = audio_stream ? atoi(audio_stream) : -1;
+        e->audio_stream = audio_stream && audio_stream[0] ? atoi(audio_stream) : -1;
+
+        /* #343: a line from an older build has no subtitle fields. */
+        if (sub_track && sub_track[0]) {
+            e->sub.track = atoi(sub_track);
+            if (e->sub.track < RECENT_SUB_OFF) e->sub.track = RECENT_SUB_NONE;
+            e->sub.delay_ms = sub_delay ? atoi(sub_delay) : 0;
+            e->sub.scale = sub_scale && sub_scale[0] ? atof(sub_scale) : 1.0;
+            if (!(e->sub.scale > 0.5 && e->sub.scale < 2.0)) e->sub.scale = 1.0;
+            recent_copy_field(e->sub.label, sizeof e->sub.label, sub_label);
+            recent_copy_field(e->sub.path, sizeof e->sub.path, sub_path);
+        }
 
         recent_file_count++;
     }
@@ -281,4 +344,42 @@ int recent_lookup_audio(const char *path)
             return recent_files[i].audio_stream;
     }
     return -1;
+}
+
+static int recent_find(const char *path)
+{
+    if (!path || !path[0]) return -1;
+    char clean_path[512];
+    evo_url_sanitize(path, clean_path, sizeof(clean_path));
+    for (int i = 0; i < recent_file_count; i++) {
+        if (strcmp(recent_files[i].path, clean_path) == 0)
+            return i;
+    }
+    return -1;
+}
+
+void recent_set_subtitle(const char *path, const RecentSubtitle *sub)
+{
+    int i = recent_find(path);
+    if (i < 0) return;
+    RecentSubtitle *s = &recent_files[i].sub;
+    if (!sub || sub->track < RECENT_SUB_OFF) {
+        recent_sub_none(s);
+        return;
+    }
+    s->track = sub->track;
+    s->delay_ms = sub->delay_ms;
+    s->scale = sub->scale > 0.5 && sub->scale < 2.0 ? sub->scale : 1.0;
+    recent_copy_field(s->label, sizeof s->label, sub->label);
+    recent_copy_field(s->path, sizeof s->path, sub->path);
+}
+
+int recent_lookup_subtitle(const char *path, RecentSubtitle *out)
+{
+    int i = recent_find(path);
+    if (out) {
+        if (i >= 0) *out = recent_files[i].sub;
+        else recent_sub_none(out);
+    }
+    return i >= 0 && recent_files[i].sub.track != RECENT_SUB_NONE;
 }

@@ -86,6 +86,24 @@ public:
     bool switchVideoVariant(int streamIndex) override;
 
 private:
+    /* #343: the subtitle choice for one file, as the Recent DB keeps it. */
+    struct SubChoice {
+        int track = -2;          /* RECENT_SUB_* (evo_recent.h) or a stream index */
+        int delayMs = 0;
+        double scale = 1.0;
+        std::string path;        /* the external SRT, "" = what the scan loads */
+        std::string label;
+        bool operator==(const SubChoice& o) const {
+            return track == o.track && delayMs == o.delayMs && scale == o.scale &&
+                   path == o.path;
+        }
+    };
+    static SubChoice currentSubChoice();
+    std::string persistKey() const;
+    bool loadSubtitleChoice(SubChoice& out) const;
+    void restoreSubtitleChoice(const SubChoice* remembered, bool explicitRequest);
+    void saveSubtitleChoice(const std::string& key);
+
     void applyOnlineSubtitles();
     void initStateMachine();
     void applyViewMode();
@@ -132,6 +150,17 @@ private:
      * sources. -1 means EVO picks the best. */
     int m_pinnedVideoStream = -1;
     std::string m_pinnedVideoFor;
+
+    /* #343: the subtitle state right after this file opened (auto scan plus
+     * any restored choice), and whether the choice is the user's: restored
+     * from the Recent DB, or asked for by a track switch. A state that never
+     * moved off the auto scan is not remembered, so a later scan (new
+     * sidecar, changed SUBTITLE LANGUAGE) still gets its say. */
+    SubChoice m_subBaseline;
+    bool m_subPinned = false;
+    /* False from the start of an open until the baseline above is taken, so a
+     * resume tick in between does not store a half-set-up state. */
+    bool m_subReady = false;
 };
 
 } // namespace evo

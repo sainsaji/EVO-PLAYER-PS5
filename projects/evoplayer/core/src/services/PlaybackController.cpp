@@ -94,6 +94,7 @@ extern "C" {
 #include <pthread.h>
 #include <unistd.h>
 #include <sys/time.h>
+#include <sys/stat.h>
 
 int sceAudioOutInit(void);
 int sceAudioOutOpen(int userId, int type, int index, unsigned int len, unsigned int freq, unsigned int param);
@@ -826,6 +827,7 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
     }
 
     stopPlayback();
+    m_subReady = false;   /* #343: until this open's subtitle baseline is taken */
 
     /* A poster decode in flight may hold the resident decoder slot. */
     if (auto* cover = Application::getInstance().getCoverArtService())
@@ -1664,6 +1666,18 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
     }
 
     // Subtitle setup
+    /*
+     * #343: a track switch (picker, audio switch) asks for its stream through
+     * prospero_subtitle_requested_stream and wins. Otherwise the stream the
+     * user chose last time for this file is asked for the same way, before
+     * the embedded track is opened.
+     */
+    const bool subExplicit = prospero_subtitle_requested_stream != -2;
+    SubChoice subRemembered;
+    const bool haveSubRemembered = loadSubtitleChoice(subRemembered);
+    if (haveSubRemembered && !subExplicit && subRemembered.track >= 0)
+        prospero_subtitle_requested_stream = subRemembered.track;
+
     prospero_subtitle_clear();
     prospero_subtitle_load_for_media(filePath.c_str());
     /* A matching .srt next to the file is the track to show, when the user
@@ -1708,6 +1722,9 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
     prospero_embedded_subtitle_open(play_fmt);
     prospero_secondary_subtitle_open(play_fmt);   // #110: only if one was chosen for this file
     applyOnlineSubtitles();
+    restoreSubtitleChoice(haveSubRemembered ? &subRemembered : nullptr, subExplicit);
+    /* Used up: a stream number means nothing for the next file. */
+    prospero_subtitle_requested_stream = -2;
 
     /*
      * Apply the resume position. This has to be a real seek on play_fmt before
@@ -2182,19 +2199,12 @@ void PlaybackController::saveResumePosition() {
      * the opaque item id - which is exactly what resolve() takes, so a future
      * "resume from Recent" has everything it needs and nothing it should not.
      */
-    std::string persistKey = m_currentFilePath;
-    if (m_source.isProvider()) {
-        persistKey = "evo://" + m_source.provider + "/" + m_source.item_id;
-    } else {
-        char cleanPersist[512];
-        evo_url_sanitize(persistKey.c_str(), cleanPersist, sizeof(cleanPersist));
-        persistKey = cleanPersist;
-    }
+    const std::string key = persistKey();
 
     const char* resumeFile = evo_data_path("ps5_media_resume.txt");
     FILE* fp = std::fopen(resumeFile, "w");
     if (fp) {
-        std::fprintf(fp, "%s\n%.2f\n%d\n", persistKey.c_str(), pos, audio_stream_index);
+        std::fprintf(fp, "%s\n%.2f\n%d\n", key.c_str(), pos, audio_stream_index);
         std::fclose(fp);
     }
 
@@ -2215,9 +2225,142 @@ void PlaybackController::saveResumePosition() {
     } else if (auto metaService = Application::getInstance().getMediaMetadataService()) {
         metaService->cleanMediaTitle(m_currentFilePath, title, category);
     }
-    recent_add_or_update(persistKey.c_str(), title.c_str(),
+    recent_add_or_update(key.c_str(), title.c_str(),
                          pos, m_durationSeconds, audio_stream_index);
+    saveSubtitleChoice(key);
     recent_save();
+}
+
+/*
+ * What gets PERSISTED is never the URL (see saveResumePosition): a provider
+ * source is keyed by provider id + item id, a file by its sanitized path.
+ */
+std::string PlaybackController::persistKey() const {
+    if (m_source.isProvider())
+        return "evo://" + m_source.provider + "/" + m_source.item_id;
+    char clean[512];
+    evo_url_sanitize(m_currentFilePath.c_str(), clean, sizeof(clean));
+    return clean;
+}
+
+/* #343: the subtitle state as it is now, in the Recent DB's terms. */
+PlaybackController::SubChoice PlaybackController::currentSubChoice() {
+    SubChoice c;
+    if (!prospero_subtitle_enabled) {
+        c.track = RECENT_SUB_OFF;
+    } else if (prospero_subtitle_use_external && prospero_subtitle_count > 0) {
+        c.track = RECENT_SUB_EXTERNAL;
+        /* A media server's sidecar lands in one shared temp file that the next
+         * title overwrites; it is fetched again on every open anyway. */
+        const char* p = prospero_subtitle_external_path();
+        if (p && p[0] && std::strcmp(p, evo_data_path("ext_sub.srt")) != 0)
+            c.path = p;
+        c.label = prospero_subtitle_external_label;
+    } else if (prospero_embedded_subtitle_stream_index >= 0) {
+        c.track = prospero_embedded_subtitle_stream_index;
+    } else {
+        c.track = RECENT_SUB_NONE;
+    }
+    if (c.track != RECENT_SUB_OFF && c.track != RECENT_SUB_NONE) {
+        c.delayMs = prospero_subtitle_delay_ms;
+        if (c.track == RECENT_SUB_EXTERNAL)   /* ratios are measured for the SRT only */
+            c.scale = prospero_subtitle_time_scale;
+    }
+    return c;
+}
+
+bool PlaybackController::loadSubtitleChoice(SubChoice& out) const {
+    if (m_source.is_live || m_source.no_history || m_currentFilePath.empty())
+        return false;
+    RecentSubtitle rs;
+    if (!recent_lookup_subtitle(persistKey().c_str(), &rs))
+        return false;
+    out.track = rs.track;
+    out.delayMs = rs.delay_ms;
+    out.scale = rs.scale;
+    out.path = rs.path;
+    out.label = rs.label;
+    return true;
+}
+
+/*
+ * #343: put back the subtitle choice remembered for this file, after the auto
+ * scan has had its go. A remembered embedded stream was already asked for
+ * before the track opened; here the external SRT is reloaded, an "off" is
+ * honoured, and the delay / AUTO SYNC ratio go back on - but only onto the
+ * track they were measured for. Anything that no longer exists (sidecar
+ * deleted, stream gone) quietly leaves the auto choice in place.
+ */
+void PlaybackController::restoreSubtitleChoice(const SubChoice* rem, bool explicitRequest) {
+    bool applied = false;
+    if (rem) {
+        if (!explicitRequest && rem->track == RECENT_SUB_OFF) {
+            prospero_subtitle_enabled = 0;
+            applied = true;
+        } else if (!explicitRequest && rem->track == RECENT_SUB_EXTERNAL) {
+            const char* cur = prospero_subtitle_external_path();
+            if (!rem->path.empty() && !(cur && rem->path == cur)) {
+                struct stat st;
+                if (stat(rem->path.c_str(), &st) == 0 &&
+                    prospero_subtitle_load_file_quiet(rem->path.c_str()) > 0)
+                    std::snprintf(prospero_subtitle_external_label,
+                                  sizeof prospero_subtitle_external_label, "%s",
+                                  rem->label.c_str());
+            }
+            if (prospero_subtitle_count > 0)
+                prospero_subtitle_select_primary(-1);
+        }
+
+        bool match = false;
+        if (rem->track >= 0) {
+            match = prospero_embedded_subtitle_stream_index == rem->track &&
+                    (explicitRequest || prospero_subtitle_select_primary(rem->track));
+            if (!match && !explicitRequest && prospero_subtitle_count > 0) {
+                /* The stream is gone: the sidecar rule the open skipped for it. */
+                const ISettingsService* st = Application::getInstance().getSettingsService();
+                if (!st || st->isAutoSubtitlesEnabled())
+                    prospero_subtitle_select_primary(-1);
+            }
+        } else if (rem->track == RECENT_SUB_EXTERNAL) {
+            const char* cur = prospero_subtitle_external_path();
+            match = prospero_subtitle_use_external && prospero_subtitle_count > 0 &&
+                    (rem->path.empty() || (cur && rem->path == cur));
+        }
+        if (match) {
+            int delay = rem->delayMs;
+            if (delay < -PROSPERO_SUBTITLE_MAX_DELAY_MS) delay = -PROSPERO_SUBTITLE_MAX_DELAY_MS;
+            if (delay > PROSPERO_SUBTITLE_MAX_DELAY_MS) delay = PROSPERO_SUBTITLE_MAX_DELAY_MS;
+            prospero_subtitle_delay_ms = delay;
+            if (rem->track == RECENT_SUB_EXTERNAL)
+                prospero_subtitle_time_scale = rem->scale;
+            applied = true;
+        }
+        EVO_LOGI("subtitles", "remembered choice: track %d delay %d ms scale %.4f -> %s",
+                 rem->track, rem->delayMs, rem->scale, applied ? "restored" : "not usable");
+    }
+    m_subBaseline = currentSubChoice();
+    m_subPinned = applied || explicitRequest;
+    m_subReady = true;
+}
+
+/* #343: remember the choice once it is the user's (see m_subPinned). */
+void PlaybackController::saveSubtitleChoice(const std::string& key) {
+    if (!m_subReady)
+        return;
+    const SubChoice cur = currentSubChoice();
+    if (!m_subPinned && cur == m_subBaseline) {
+        recent_set_subtitle(key.c_str(), nullptr);
+        return;
+    }
+    m_subPinned = true;
+    RecentSubtitle rs;
+    std::memset(&rs, 0, sizeof rs);
+    rs.track = cur.track;
+    rs.delay_ms = cur.delayMs;
+    rs.scale = cur.scale;
+    std::snprintf(rs.path, sizeof rs.path, "%s", cur.path.c_str());
+    std::snprintf(rs.label, sizeof rs.label, "%s", cur.label.c_str());
+    recent_set_subtitle(key.c_str(), &rs);
 }
 
 double PlaybackController::loadResumePosition(const std::string& filePath) const {

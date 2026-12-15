@@ -216,6 +216,86 @@ static void test_recent_roundtrip(void)
     if (ok) TEST_PASS(); else TEST_FAIL(why);
 }
 
+/* #343: the subtitle choice rides with the entry, survives position updates
+ * and save/load, keeps empty label/path fields in place, and an old six-field
+ * line still loads with nothing remembered. */
+static void test_recent_subtitle(void)
+{
+    TEST_START("Recent: subtitle choice round-trip (#343)");
+    char dir[64];
+    int ok = 0;
+    const char *why = "";
+    if (use_scratch_root(dir, sizeof dir) != 0) { TEST_FAIL("mkdtemp failed"); return; }
+
+    do {
+        RecentSubtitle s;
+        recent_clear();
+        recent_add_or_update("/mnt/usb0/m.mkv", "M", 10.0, 100.0, 1);
+        recent_add_or_update("/mnt/usb0/e.mkv", "E", 5.0, 100.0, -1);
+        recent_add_or_update("/mnt/usb0/o.mkv", "O", 5.0, 100.0, -1);
+        if (recent_lookup_subtitle("/mnt/usb0/m.mkv", &s) || s.track != RECENT_SUB_NONE || s.scale != 1.0)
+            { why = "a new entry already remembers a subtitle"; break; }
+
+        memset(&s, 0, sizeof s);
+        s.track = RECENT_SUB_EXTERNAL;
+        s.delay_ms = -1500;
+        s.scale = 1.042709;
+        snprintf(s.path, sizeof s.path, "/mnt/usb0/m.it.srt");
+        snprintf(s.label, sizeof s.label, "Italiano\t- ONLINE");   /* tab must not split the line */
+        recent_set_subtitle("/mnt/usb0/m.mkv", &s);
+
+        memset(&s, 0, sizeof s);
+        s.track = 3;                    /* embedded, empty label and path */
+        s.delay_ms = 250;
+        s.scale = 1.0;
+        recent_set_subtitle("/mnt/usb0/e.mkv", &s);
+
+        memset(&s, 0, sizeof s);
+        s.track = RECENT_SUB_OFF;
+        s.scale = 1.0;
+        recent_set_subtitle("/mnt/usb0/o.mkv", &s);
+        recent_set_subtitle("/mnt/usb0/unknown.mkv", &s);   /* no entry: ignored */
+
+        /* A position update must not drop it. */
+        recent_add_or_update("/mnt/usb0/m.mkv", "M", 20.0, 100.0, -1);
+
+        recent_save();
+        recent_clear();
+        recent_load();
+        if (recent_file_count != 3) { why = "entry count changed"; break; }
+
+        if (!recent_lookup_subtitle("/mnt/usb0/m.mkv", &s)) { why = "external choice lost"; break; }
+        if (s.track != RECENT_SUB_EXTERNAL || s.delay_ms != -1500) { why = "external track/delay wrong"; break; }
+        if (s.scale < 1.0427 || s.scale > 1.0428) { why = "auto-sync scale wrong"; break; }
+        if (strcmp(s.path, "/mnt/usb0/m.it.srt") != 0) { why = "srt path wrong"; break; }
+        if (strcmp(s.label, "Italiano - ONLINE") != 0) { why = "label wrong"; break; }
+        if (recent_lookup("/mnt/usb0/m.mkv") != 20.0 || recent_lookup_audio("/mnt/usb0/m.mkv") != 1)
+            { why = "position/audio disturbed"; break; }
+
+        if (!recent_lookup_subtitle("/mnt/usb0/e.mkv", &s) || s.track != 3 || s.delay_ms != 250 ||
+            s.path[0] || s.label[0]) { why = "embedded choice with empty fields wrong"; break; }
+        if (!recent_lookup_subtitle("/mnt/usb0/o.mkv", &s) || s.track != RECENT_SUB_OFF)
+            { why = "off choice lost"; break; }
+        if (recent_lookup_subtitle("/mnt/usb0/unknown.mkv", &s)) { why = "unknown path remembered"; break; }
+
+        recent_set_subtitle("/mnt/usb0/e.mkv", NULL);
+        if (recent_lookup_subtitle("/mnt/usb0/e.mkv", &s)) { why = "forget did not forget"; break; }
+
+        /* An older build's file: six fields, nothing remembered. */
+        write_file(RECENT_FILE_DB, "/mnt/usb0/old.mkv\tOld\t1.000\t2.000\t3\t0\n");
+        recent_load();
+        if (recent_file_count != 1 || recent_lookup_audio("/mnt/usb0/old.mkv") != 0)
+            { why = "old format no longer loads"; break; }
+        if (recent_lookup_subtitle("/mnt/usb0/old.mkv", &s) || s.scale != 1.0)
+            { why = "old format line remembers a subtitle"; break; }
+        ok = 1;
+    } while (0);
+
+    recent_clear();
+    restore_root(dir, k_recent_files);
+    if (ok) TEST_PASS(); else TEST_FAIL(why);
+}
+
 static void test_favorites_parse(void)
 {
     TEST_START("Favorites: tolerant parse, reload, find, cap");
@@ -339,6 +419,7 @@ void test_persistence_all(void)
     test_data_mkdir();
     test_recent_parse();
     test_recent_roundtrip();
+    test_recent_subtitle();
     test_favorites_parse();
     test_favorites_roundtrip();
     test_websub_delete();

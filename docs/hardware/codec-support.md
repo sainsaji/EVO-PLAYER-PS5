@@ -96,7 +96,10 @@ embedded fonts through the kit's text path; Chinese, Japanese and Korean need
 `NotoSans{SC,JP,KR}-Regular.otf` in `/data/evoplayer/fonts/`
 ([../ui/hui-kit.md](../ui/hui-kit.md#text-in-every-script-128)). Two subtitle tracks
 can show at once, and Subtitle Picker → Auto-Sync aligns an external SRT to the audio
-(#102).
+(#102). The subtitle choice is remembered per file in the Recent DB (#343): the picked
+sidecar or ONLINE file, embedded track, or OFF, plus its delay and Auto-Sync ratio, come
+back on the next play. Only a choice that moved off the auto scan is stored, and one
+that no longer exists (sidecar deleted) falls back to the scan.
 
 ---
 
