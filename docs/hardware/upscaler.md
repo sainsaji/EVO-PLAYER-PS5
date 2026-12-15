@@ -46,7 +46,9 @@ upscaler off ("Off (HDR source)"), 10-bit SDR included.
 
 A redraw of the same source frame (the other scanout buffer, or every refresh
 while a subtitle or the OSD is over the picture) reuses the network's output
-and runs only the final pass, in every AI mode including Live action:
+and runs only the final pass, in every AI mode except Standard (it sometimes
+draws a corrupted patch, issue #293, which a reuse would freeze on a paused
+frame), Live action included:
 0.5-0.75 ms average instead of 2.5 ms with Maximum, 85-95 % of draws reused
 with subtitles on (`reused=` in the `agc upscale us=` line). See
 `agc_upscale_run`.

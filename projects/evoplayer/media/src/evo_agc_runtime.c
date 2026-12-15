@@ -3945,7 +3945,11 @@ static int agc_upscale_run(const agc_up_plan_t *pl, int64_t pts_us)
     key[9] = g_deep_black_mode; key[10] = g_hdr_peak_nits; key[11] = g_hdr_map_mode;
     float uvsum = pl->uv[0] + 3.0f * pl->uv[1] + 7.0f * pl->uv[2] + 13.0f * pl->uv[3];
     memcpy(&key[12], &uvsum, sizeof(int));
-    const int reuse = pts_us != INT64_MIN && g_agc_dev.up.net_valid &&
+    /* AI Standard (net 0) never reuses: it sometimes draws a corrupted patch
+     * (issue #293), which a reuse would hold on screen while paused. It is
+     * the cheapest network, so it simply runs again. */
+    const int reuse = !(pl->mode == EVO_AGC_UPSCALE_AI && pl->net == 0) &&
+                      pts_us != INT64_MIN && g_agc_dev.up.net_valid &&
                       g_agc_dev.up.net_pts == pts_us &&
                       memcmp(key, g_agc_dev.up.net_key, sizeof(key)) == 0;
     /* Invalid until this run's passes are recorded; set again below. */
