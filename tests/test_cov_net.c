@@ -9,12 +9,18 @@
  */
 #include "evo_net.h"
 #include "test_http_stub.h"
+#include "evo_hls_variants.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sys/socket.h>
 
 extern int g_tests_run;
 extern int g_tests_passed;
@@ -57,6 +63,9 @@ static stub_route s_routes[] = {
     { "GET",  "/drop",      "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndrop", 0, 1 },
     { "GET",  "/pic.jpg",   "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", 0, 0 },
     { "GET",  "/fail",      "HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n", 0, 0 },
+    { "GET",  "/live/master.m3u8",
+      "HTTP/1.1 200 OK\r\nContent-Length: 78\r\n\r\n"
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720\n720/index.m3u8\n", 0, 0 },
 };
 
 static char s_abs_resp[256];
@@ -329,6 +338,120 @@ out:
     evo_net_shutdown();
 }
 
+/* evo_hls_variants_fetch: the master playlist over the async queue. */
+typedef struct { int done, count; char first[64]; } hls_res;
+
+static void on_variants(int count, const evo_stream_choice_t *v, void *ud)
+{
+    hls_res *r = (hls_res *)ud;
+    r->count = count;
+    if (count > 0 && v) snprintf(r->first, sizeof r->first, "%s|%s", v[0].label, v[0].url);
+    r->done = 1;
+}
+
+static void net_hls_fetch(int port)
+{
+    char url[256];
+    hls_res r[2];
+    TEST_START("Net: HLS master fetched over the async queue");
+    memset(r, 0, sizeof r);
+    TEST_ASSERT(evo_net_init() == 0, "init");
+    TEST_ASSERT(evo_hls_variants_fetch(NULL, on_variants, &r[0]) == -1 &&
+                evo_hls_variants_fetch("", on_variants, &r[0]) == -1 &&
+                evo_hls_variants_fetch("http://h/m.m3u8", NULL, NULL) == -1, "bad args");
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/live/master.m3u8", port);
+    TEST_ASSERT(evo_hls_variants_fetch(url, on_variants, &r[0]) == 0, "queued");
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/missing", port);
+    TEST_ASSERT(evo_hls_variants_fetch(url, on_variants, &r[1]) == 0, "queued 404");
+    for (int t = 0; t < 500 && !(r[0].done && r[1].done); t++) {
+        evo_net_poll();
+        usleep(10 * 1000);
+    }
+    TEST_ASSERT(r[0].done && r[0].count == 1, "one variant");
+    snprintf(url, sizeof url, "720p|http://127.0.0.1:%d/live/720/index.m3u8", port);
+    TEST_ASSERT(strcmp(r[0].first, url) == 0, "label and resolved url");
+    TEST_ASSERT(r[1].done && r[1].count == 0, "404 gives none");
+    TEST_PASS();
+out:
+    evo_net_shutdown();
+}
+
+/* LAN discovery: a fake server on UDP 7359 answers the "who is" broadcast
+ * (Linux loops a local broadcast back). Only the scheme and port come from
+ * its reply; the host is where the reply came from. */
+static int s_disc_fd = -1;
+static char s_disc_asked[64];
+
+static void *disc_responder(void *arg)
+{
+    const char *reply = (const char *)arg;
+    struct pollfd pfd = { s_disc_fd, POLLIN, 0 };
+    if (poll(&pfd, 1, 3000) != 1) return NULL;
+    struct sockaddr_in from;
+    socklen_t fl = sizeof from;
+    ssize_t n = recvfrom(s_disc_fd, s_disc_asked, sizeof s_disc_asked - 1, 0, (struct sockaddr *)&from, &fl);
+    if (n <= 0) return NULL;
+    s_disc_asked[n] = 0;
+    sendto(s_disc_fd, reply, strlen(reply), 0, (struct sockaddr *)&from, fl);
+    return NULL;
+}
+
+static int disc_wait(char *addr, size_t cap)
+{
+    int rc = 0;
+    for (int t = 0; t < 400 && (rc = evo_net_discover_poll(addr, cap)) == 0; t++) usleep(10 * 1000);
+    return rc;
+}
+
+static void net_discover(void)
+{
+    char addr[128] = "";
+    pthread_t th;
+    int started = 0;
+    TEST_START("Net: LAN discovery over UDP 7359");
+    s_disc_fd = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons(7359);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    TEST_ASSERT(s_disc_fd >= 0 && bind(s_disc_fd, (struct sockaddr *)&a, sizeof a) == 0, "bind 7359");
+
+    TEST_ASSERT(pthread_create(&th, NULL, disc_responder,
+                               (void *)"{\"Name\":\"x\",\"Address\":\"https://10.255.255.1:8920\",\"Id\":\"1\"}") == 0,
+                "responder");
+    started = 1;
+    evo_net_discover_start("JellyfinServer");
+    evo_net_discover_start("ignored while running");
+    TEST_ASSERT(disc_wait(addr, sizeof addr) == 1, "found");
+    pthread_join(th, NULL);
+    started = 0;
+    TEST_ASSERT(strcmp(s_disc_asked, "who is JellyfinServer?") == 0, "asked by product");
+    TEST_ASSERT(strncmp(addr, "https://", 8) == 0 && strstr(addr, "10.255.255.1") == NULL &&
+                strcmp(addr + strlen(addr) - 5, ":8920") == 0, "scheme and port from the reply, host from the sender");
+    TEST_ASSERT(evo_net_discover_poll(addr, sizeof addr) == -1, "taken: idle");
+
+    /* No Address at all: the defaults. */
+    TEST_ASSERT(pthread_create(&th, NULL, disc_responder, (void *)"{\"Name\":\"emby\"}") == 0, "responder 2");
+    started = 1;
+    evo_net_discover_start(NULL);
+    TEST_ASSERT(disc_wait(addr, sizeof addr) == 1, "found 2");
+    pthread_join(th, NULL);
+    started = 0;
+    TEST_ASSERT(strncmp(addr, "http://", 7) == 0 && strcmp(addr + strlen(addr) - 5, ":8096") == 0, "defaults");
+
+    /* Nobody answers. */
+    close(s_disc_fd);
+    s_disc_fd = -1;
+    evo_net_discover_start("EmbyServer");
+    TEST_ASSERT(disc_wait(addr, sizeof addr) == -1, "none found");
+    TEST_PASS();
+out:
+    if (started) pthread_join(th, NULL);
+    if (s_disc_fd >= 0) close(s_disc_fd);
+    s_disc_fd = -1;
+}
+
 void test_cov_net(void)
 {
     int port;
@@ -353,6 +476,8 @@ void test_cov_net(void)
 
     net_sync(port);
     net_describe();
+    net_discover();
+    net_hls_fetch(port);
     net_async(port);
     stub_stop();
 }

@@ -106,6 +106,32 @@ static void fs_classify(void)
     TEST_ASSERT(b.classifyFile("a.elf", 8) == FileCategory::Homebrew, "homebrew");
     TEST_ASSERT(b.classifyFile("a.zip", 8) == FileCategory::Unknown && b.classifyFile("noext", 8) == FileCategory::Unknown &&
                 b.classifyFile("dot.", 8) == FileCategory::Unknown, "unknown");
+    {
+        /* Every extension the build plays or shows, in each list. */
+        static const char *const video[] = {"mkv", "mp4", "mov", "m4v", "avi", "webm", "ts", "m2ts", "mpg", "mpeg",
+            "wmv", "flv", "asf", "wm", "rm", "rmvb", "ogv", "dv", "mxf", "mts", "vob", "m2v", "3gp", "3g2", "mp2",
+            "f4v", "ivf", "obu"};
+        static const char *const audio[] = {"mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "oga", "mka", "m4b",
+            "wma", "ac3", "eac3", "dts", "dtshd", "thd", "mlp", "mpa", "ape", "wv", "tta", "tak", "shn", "aif",
+            "aiff", "au", "caf", "w64", "dsf", "dff", "amr", "awb", "mpc", "voc", "ra", "oma", "aa3", "at9", "gsm",
+            "qoa"};
+        static const char *const image[] = {"jpg", "jpeg", "png", "bmp", "webp"};
+        static const char *const docs[] = {"srt", "ass", "ssa", "vtt", "sub", "smi", "sami", "mpl", "jss", "rt",
+            "stl", "txt", "log", "md", "nfo", "ini", "cfg", "json", "csv"};
+        static const char *const disc[] = {"iso", "img"};
+        static const char *const brew[] = {"elf", "bin", "sprx"};
+        struct { const char *const *ext; size_t n; FileCategory want; } groups[] = {
+            {video, sizeof video / sizeof *video, FileCategory::Video},
+            {audio, sizeof audio / sizeof *audio, FileCategory::Audio},
+            {image, sizeof image / sizeof *image, FileCategory::Image},
+            {docs, sizeof docs / sizeof *docs, FileCategory::Document},
+            {disc, sizeof disc / sizeof *disc, FileCategory::DiscImage},
+            {brew, sizeof brew / sizeof *brew, FileCategory::Homebrew},
+        };
+        for (const auto &g : groups)
+            for (size_t i = 0; i < g.n; ++i)
+                TEST_ASSERT(b.classifyFile(std::string("f.") + g.ext[i], 8) == g.want, g.ext[i]);
+    }
     TEST_ASSERT(!std::strcmp(b.getFileCategoryLabel(FileCategory::Folder), "FOLDER") &&
                 !std::strcmp(b.getFileCategoryLabel(FileCategory::Video), "VIDEO") &&
                 !std::strcmp(b.getFileCategoryLabel(FileCategory::Audio), "AUDIO") &&

@@ -142,6 +142,39 @@ static void expect_ffmpeg_bursts(const char *title, pt::Codec codec, const char 
     TEST_PASS();
 }
 
+static void test_codec_tables(void)
+{
+    TEST_START("IEC 61937: codec names, detection, carriers");
+    std::uint8_t ac3[16] = {0x0B, 0x77, 0, 0, 0, 8 << 3};
+    std::uint8_t eac3[16] = {0x0B, 0x77, 0, 0, 0, 16 << 3};
+    std::uint8_t dts[16] = {0x7F, 0xFE, 0x80, 0x01};
+    std::uint8_t aac[16] = {0xFF, 0xF1};
+    std::uint8_t pcm[16] = {1, 2, 3};
+    TEST_ASSERT(pt::detect(pt::Span<std::uint8_t>(ac3, 16)) == pt::Codec::ac3, "ac3");
+    TEST_ASSERT(pt::detect(pt::Span<std::uint8_t>(eac3, 16)) == pt::Codec::eac3, "eac3 by bsid");
+    TEST_ASSERT(pt::detect(pt::Span<std::uint8_t>(dts, 16)) == pt::Codec::dts, "dts");
+    TEST_ASSERT(pt::detect(pt::Span<std::uint8_t>(aac, 16)) == pt::Codec::aac, "adts");
+    TEST_ASSERT(pt::detect(pt::Span<std::uint8_t>(pcm, 16)) == pt::Codec::unknown, "unknown");
+    TEST_ASSERT(pt::detect(pt::Span<std::uint8_t>(ac3, 2)) == pt::Codec::unknown, "too short");
+
+    TEST_ASSERT(!strcmp(pt::codec_name(pt::Codec::aac), "AAC (ADTS)") &&
+                !strcmp(pt::codec_name(pt::Codec::truehd), "Dolby TrueHD") &&
+                !strcmp(pt::codec_name(pt::Codec::dtshd), "DTS-HD") &&
+                !strcmp(pt::codec_name(pt::Codec::unknown), "Unknown"), "names");
+
+    pt::Carrier c = pt::carrier_for(pt::Codec::ac3);
+    TEST_ASSERT(c.mode == 0 && c.grain_frames == 256 && c.sample_rate == 48000 && c.frame_rate() == 48000, "ac3 carrier");
+    TEST_ASSERT(pt::carrier_for(pt::Codec::dts).mode == 2, "dts carrier");
+    c = pt::carrier_for(pt::Codec::eac3);
+    TEST_ASSERT(c.mode == 3 && c.sample_rate == 192000 && c.grain_frames == 1024, "eac3 carrier");
+    TEST_ASSERT(pt::carrier_for(pt::Codec::aac).mode == 1, "aac carrier");
+    c = pt::carrier_for(pt::Codec::truehd);
+    TEST_ASSERT(c.mode == 5 && c.sys && c.frame_bytes == 16 && c.frame_rate() == 192000, "truehd MAT carrier");
+    TEST_ASSERT(pt::carrier_for(pt::Codec::dtshd).mode == 4, "dts-hd carrier");
+    TEST_ASSERT(pt::carrier_for(pt::Codec::unknown).mode == -1, "no carrier");
+    TEST_PASS();
+}
+
 static void test_truehd_restarts_after_reset(void)
 {
     TEST_START("IEC 61937: TrueHD starts a new MAT frame after reset");
@@ -313,6 +346,7 @@ extern "C" void run_iec61937_tests(void)
     expect_truehd_unit_samples("IEC 61937: TrueHD 96 kHz unit is 80 samples", "truehd96.es", 80);
     test_truehd_mlp_major_sync_rate();
     test_truehd_units_ffmpeg_rejects();
+    test_codec_tables();
     expect_ffmpeg_bursts("IEC 61937: TrueHD 48 kHz MAT matches FFmpeg", pt::Codec::truehd, "truehd48");
     expect_ffmpeg_bursts("IEC 61937: TrueHD 96 kHz MAT matches FFmpeg", pt::Codec::truehd, "truehd96");
     test_truehd_restarts_after_reset();

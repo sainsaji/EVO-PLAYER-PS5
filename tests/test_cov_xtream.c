@@ -606,8 +606,64 @@ static void xt_net(void)
     xn_port = 0;
 }
 
+/* The details reply parser, called directly with each shape panels send. */
+static void xt_details_call(int ok, int status, const char *body)
+{
+    xtream_panel_ctx_t *ctx = (xtream_panel_ctx_t *)calloc(1, sizeof *ctx);
+    ctx->cb = xn_rows_cb;
+    xn_done = xn_ok = xn_count = 0;
+    memset(xn_rows, 0, sizeof xn_rows);
+    on_xtream_details_resp(ok, status, body, body ? strlen(body) : 0, ctx);
+}
+
+static void xt_details_parse(void)
+{
+    TEST_START("Xtream: details reply shapes");
+    on_xtream_details_resp(1, 200, "{}", 2, NULL);   /* no context: nothing to do */
+
+    xt_details_call(1, 200, "{\"info\":{\"rating\":\"7.5\",\"genre\":\"Drama\",\"director\":\"Ann Lee\","
+                            "\"cast\":\"\",\"actors\":\" A One ,, B Two\\t,\\n , C Three \"}}");
+    TEST_ASSERT(xn_done == 1 && xn_ok && xn_count == 6, "rating, genre, director, three actors");
+    TEST_ASSERT(!strcmp(xn_rows[0].title, "Rating") && !strcmp(xn_rows[0].detail, "7.5/10"), "string rating");
+    TEST_ASSERT(!strcmp(xn_rows[3].title, "A One") && !strcmp(xn_rows[4].title, "B Two") &&
+                !strcmp(xn_rows[5].title, "C Three") && !strcmp(xn_rows[5].group, "cast"), "actors trimmed");
+
+    /* No "info": the root is the info. 5-based ratings, as a number and as text. */
+    xt_details_call(1, 200, "{\"rating\":0,\"rating_5based\":4}");
+    TEST_ASSERT(xn_ok && xn_count == 1 && !strcmp(xn_rows[0].detail, "8.0/10"), "5-based number");
+    xt_details_call(1, 200, "{\"rating\":\"\",\"rating_5based\":\"3.5\"}");
+    TEST_ASSERT(xn_ok && !strcmp(xn_rows[0].detail, "7.0/10"), "5-based text");
+    xt_details_call(1, 200, "{\"rating_5based\":\"0\",\"genre\":\"\",\"director\":7}");
+    TEST_ASSERT(xn_done == 1 && !xn_ok && xn_count == 0, "nothing usable");
+
+    /* Twelve cast at most; a long name is cut to fit. */
+    char body[1400] = "{\"cast\":\"";
+    for (int i = 0; i < 14; ++i) {
+        size_t l = strlen(body);
+        snprintf(body + l, sizeof body - l, "%sActor %d", i ? ", " : "", i);
+    }
+    size_t l = strlen(body);
+    snprintf(body + l, sizeof body - l, "\"}");
+    xt_details_call(1, 200, body);
+    TEST_ASSERT(xn_count == 12 && !strcmp(xn_rows[11].title, "Actor 11"), "twelve cast");
+    char longname[300] = "{\"cast\":\"";
+    memset(longname + 9, 'N', 200);
+    snprintf(longname + 209, sizeof longname - 209, "\"}");
+    xt_details_call(1, 200, longname);
+    TEST_ASSERT(xn_count == 1 && strlen(xn_rows[0].title) == 95, "long name cut");
+
+    xt_details_call(0, 0, NULL);
+    TEST_ASSERT(xn_done == 1 && !xn_ok, "transport failure");
+    xt_details_call(1, 302, "{}");
+    TEST_ASSERT(xn_done == 1 && !xn_ok, "not 2xx");
+    xt_details_call(1, 200, NULL);
+    TEST_ASSERT(xn_done == 1 && !xn_ok, "no body");
+    TEST_PASS();
+}
+
 void test_cov_xtream(void)
 {
+    xt_details_parse();
     xt_signin();
     xt_lists();
     xt_series_info();

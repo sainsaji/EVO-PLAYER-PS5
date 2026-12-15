@@ -1480,10 +1480,13 @@ extern void test_smb_storage_service(void);
 extern void test_smb_url_sanitizer(void);
 extern void test_smb_url_decoder(void);
 extern void test_smb_url_parsing(void);
+extern void test_smb_classify_and_edit(void);
 extern void test_smb_recent_and_favorites(void);
 extern void test_smb_attach_credentials(void);
 extern void test_cov_text(void);        /* text reader, charset, HLS master */
 extern void test_cov_plex(void);        /* Plex parsers (includes provider_plex.c) */
+extern void test_cov_yt_link(void);     /* full-length YouTube resolver (includes evo_yt_link.c) */
+extern void test_cov_ntfs(void);        /* NTFS through the disk helper (includes evo_ntfs.c) */
 extern void test_cov_stremio(void);     /* Stremio addon engine (includes provider_stremio.c) */
 extern void test_cov_xtream_epg(void);  /* Xtream guide scan (includes xtream_epg.c) */
 extern void test_cov_xtream(void);      /* Xtream provider parsing (includes provider_xtream.c) */
@@ -1548,6 +1551,7 @@ int main(void)
     test_smb_url_sanitizer();
     test_smb_url_decoder();
     test_smb_url_parsing();
+    test_smb_classify_and_edit();
     test_smb_recent_and_favorites();
     test_smb_attach_credentials();
     test_language_preference();
@@ -1556,6 +1560,8 @@ int main(void)
     test_stremio_stream_ranking();
     test_cov_text();
     test_cov_plex();
+    test_cov_yt_link();
+    test_cov_ntfs();
     test_cov_stremio();
     test_cov_xtream_epg();
     test_cov_xtream();

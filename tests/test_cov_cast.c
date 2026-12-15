@@ -790,6 +790,51 @@ static void cast_dial_server(void)
     TEST_PASS();
 }
 
+/* The SSDP thread on UDP 1900: other datagrams are ignored, an M-SEARCH for
+ * a target we serve gets a unicast answer, and stop sends byebye and closes. */
+static void cast_ssdp_server(void)
+{
+    TEST_START("Cast: SSDP thread answers M-SEARCH");
+    pthread_t th;
+    s_running = 1;
+    TEST_ASSERT(pthread_create(&th, NULL, ssdp_thread, NULL) == 0, "thread");
+    for (int t = 0; t < 200 && s_ssdp_fd < 0; t++) usleep(10 * 1000);
+    int bound = s_ssdp_fd >= 0;
+
+    char ip[32];
+    evo_cast_receiver_get_local_ip(ip, sizeof ip);
+    char got[1100] = "";
+    int c = socket(AF_INET, SOCK_DGRAM, 0);
+    if (bound && c >= 0) {
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_port = htons(SSDP_PORT);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        static const char *const msgs[] = {
+            "NOTIFY * HTTP/1.1\r\nNT: upnp:rootdevice\r\n\r\n",
+            "M-SEARCH * HTTP/1.1\r\nMAN: \"ssdp:discover\"\r\n\r\n",
+            "M-SEARCH * HTTP/1.1\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n",
+            "m-search * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nst: \t ssdp:all\r\nMX: 1\r\n\r\n",
+        };
+        for (size_t i = 0; i < sizeof msgs / sizeof msgs[0]; ++i)
+            sendto(c, msgs[i], strlen(msgs[i]), 0, (struct sockaddr *)&a, sizeof a);
+        struct pollfd pfd = { c, POLLIN, 0 };
+        if (ip[0] && poll(&pfd, 1, 3000) == 1) {
+            ssize_t n = recv(c, got, sizeof got - 1, 0);
+            if (n > 0) got[n] = 0;
+        }
+    }
+    if (c >= 0) close(c);
+    s_running = 0;
+    pthread_join(th, NULL);
+    TEST_ASSERT(bound, "bound UDP 1900");
+    TEST_ASSERT(!ip[0] || (!strncmp(got, "HTTP/1.1 200 OK\r\n", 17) && strstr(got, "ST: ssdp:all\r\n")),
+                "answered the ssdp:all search only");
+    TEST_ASSERT(s_ssdp_fd == -1, "socket closed on stop");
+    TEST_PASS();
+}
+
 static void cast_youtube_net(void)
 {
     ca_set(CA_PLAYER, "POST", "/youtubei/v1/player", 200,
@@ -811,6 +856,7 @@ static void cast_youtube_net(void)
     cast_pairing();
     cast_lounge_loop();
     cast_dial_server();
+    cast_ssdp_server();
     evo_cast_receiver_set_direct_stream(NULL, NULL);
     remove(evo_data_path("cast_device_id.txt"));
     stub_stop();

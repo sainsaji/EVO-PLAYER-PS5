@@ -221,6 +221,38 @@ void charset_code_pages()
     TEST_PASS();
 }
 
+void charset_dbcs_guess()
+{
+    TEST_START("Charset: two-byte code page from bytes alone");
+    const char *name = NULL;
+    /* The same subtitle line in each code page, no hint in the name. */
+    static const char sjis[] =
+        "\x82\xB1\x82\xEA\x82\xCD\x93\xFA\x96{\x8C\xEA\x82\xCC\x8E\x9A\x96\x8B\x82\xC5\x82\xB7\x81" "B"
+        "\x82\xA0\x82\xE8\x82\xAA\x82\xC6\x82\xA4\x82\xB2\x82\xB4\x82\xA2\x82\xDC\x82\xB5\x82\xBD\x81" "B";
+    static const char euckr[] =
+        "\xC7\xD1\xB1\xB9\xBE\xEE \xC0\xDA\xB8\xB7 \xC5\xD7\xBD\xBA\xC6\xAE\xC0\xD4\xB4\xCF\xB4\xD9. "
+        "\xB0\xA8\xBB\xE7\xC7\xD5\xB4\xCF\xB4\xD9.";
+    static const char big5[] =
+        "\xA7\xDA\xAD\xCC\xBB\xA1\xA4\xB0\xBB\xF2 \xAE\xC9\xAD\xD4\xC1\xD9\xA8\xD3 "
+        "\xA7\xDA\xAD\xCC\xBB\xA1\xA4\xB0\xBB\xF2 \xAE\xC9\xAD\xD4\xC1\xD9\xA8\xD3";
+    static const char gbk[] =
+        "\xD5\xE2\xCA\xC7\xBC\xF2\xCC\xE5\xD6\xD0\xCE\xC4\xD7\xD6\xC4\xBB\xB2\xE2\xCA\xD4\xA3\xAC"
+        "\xD0\xBB\xD0\xBB\xB9\xDB\xBF\xB4\xA1\xA3";
+    /* "kore wa nihongo" */
+    TEST_ASSERT(conv(sjis, sizeof sjis - 1, NULL, &name).rfind("\xE3\x81\x93\xE3\x82\x8C", 0) == 0, "sjis text");
+    TEST_ASSERT(strcmp(name, "Shift-JIS") == 0, "sjis guessed");
+    /* "hanguk" */
+    TEST_ASSERT(conv(euckr, sizeof euckr - 1, NULL, &name).rfind("\xED\x95\x9C\xEA\xB5\xAD", 0) == 0, "euc-kr text");
+    TEST_ASSERT(strcmp(name, "EUC-KR") == 0, "euc-kr guessed");
+    /* "wo men" (traditional) */
+    TEST_ASSERT(conv(big5, sizeof big5 - 1, NULL, &name).rfind("\xE6\x88\x91\xE5\x80\x91", 0) == 0, "big5 text");
+    TEST_ASSERT(strcmp(name, "Big5") == 0, "big5 guessed");
+    /* "zhe shi" (simplified) */
+    TEST_ASSERT(conv(gbk, sizeof gbk - 1, NULL, &name).rfind("\xE8\xBF\x99\xE6\x98\xAF", 0) == 0, "gbk text");
+    TEST_ASSERT(strcmp(name, "GBK") == 0, "gbk guessed");
+    TEST_PASS();
+}
+
 /* ---- HLS ---------------------------------------------------------------- */
 
 std::string join(const char *base, const char *ref)
@@ -285,6 +317,38 @@ void hls_parse_master()
     TEST_PASS();
 }
 
+void hls_parse_master_codecs()
+{
+    TEST_START("HLS: codecs, bitrate labels, a full list");
+    const char *m =
+        "#EXTM3U\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=300000,CODECS=\"vp9,opus\"\n"
+        "a.m3u8\n"
+        "#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=450000,CODECS=\"vp09.00.10.08,ac-3\"\n"
+        "b.m3u8\n"
+        "#EXT-X-STREAM-INF:PROGRAM-ID=1\n"
+        "c.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=3840x2160,CODECS=\"av01.0.12M.10,opus\"\n"
+        "d.m3u8\n";
+    evo_stream_choice_t c[EVO_HLS_MAX_VARIANTS];
+    int n = evo_hls_parse_master(m, strlen(m), "http://h.tv/m.m3u8", c, EVO_HLS_MAX_VARIANTS);
+    TEST_ASSERT(n == 4, "count");
+    TEST_ASSERT(strcmp(c[0].label, "2160p") == 0 && strcmp(c[0].video_codec, "av1") == 0 &&
+                strcmp(c[0].audio_codec, "opus") == 0, "av1 best");
+    bool kbps300 = false, kbps450 = false, stream = false;
+    for (int i = 0; i < n; ++i) {
+        if (!strcmp(c[i].label, "300 kbps") && !strcmp(c[i].video_codec, "vp9")) kbps300 = true;
+        if (!strcmp(c[i].label, "450 kbps") && !strcmp(c[i].audio_codec, "ac3")) kbps450 = true;
+        if (!strncmp(c[i].label, "Stream ", 7)) stream = true;
+    }
+    TEST_ASSERT(kbps300 && kbps450 && stream, "kbps and fallback labels");
+
+    /* A list of two: the 4K entry, last in the file, still takes the top. */
+    TEST_ASSERT(evo_hls_parse_master(m, strlen(m), "http://h.tv/m.m3u8", c, 2) == 2 &&
+                strcmp(c[0].label, "2160p") == 0, "better entry displaces a full list");
+    TEST_PASS();
+}
+
 } // namespace
 
 extern "C" void test_cov_text(void)
@@ -295,6 +359,8 @@ extern "C" void test_cov_text(void)
     text_reader_truncates_big_file();
     charset_unicode_forms();
     charset_code_pages();
+    charset_dbcs_guess();
     hls_join_url();
     hls_parse_master();
+    hls_parse_master_codecs();
 }

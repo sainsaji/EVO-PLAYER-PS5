@@ -110,7 +110,7 @@ SRCS=(
     "${REPO_ROOT}/tests/test_iec61937.cpp"
     "${CORE}/src/audio/iec61937.cpp"
     "${REPO_ROOT}/tests/test_ntfs.cpp"
-    "${EVO}/src/evo_ntfs.c"
+    "${REPO_ROOT}/tests/test_cov_ntfs.c"   # includes evo_ntfs.c (fake loopback disk helper)
     "${EVO}/src/evo_elfldr.c"
     "${CORE}/src/services/ReleaseName.cpp"
     "${REPO_ROOT}/tests/test_web_url.cpp"
@@ -122,7 +122,7 @@ SRCS=(
     # The cast receiver plays links through the full-length resolver, which
     # runs yt-dlp's solver in QuickJS (the engine itself is not tested here).
     "${REPO_ROOT}/tests/test_yt_link.cpp"
-    "${ADDONS}/src/evo_yt_link.c"
+    "${REPO_ROOT}/tests/test_cov_yt_link.c"   # includes evo_yt_link.c (fake solver, network shim)
     "${ADDONS}/src/evo_ytjs_blob.c"
     "${ADDONS}/src/quickjs-amalgam.c"
     # Pure text helpers: reader, subtitle charset, HLS master playlists.

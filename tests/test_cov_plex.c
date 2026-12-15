@@ -681,8 +681,32 @@ static void px_net(void)
     px_port = 0;
 }
 
+static const char *px_attr(const char *tag, const char *name, char *out, size_t cap)
+{
+    plex_xml_attribute(tag, tag + strlen(tag), name, out, cap);
+    return out;
+}
+
+static void plex_xml_entities(void)
+{
+    char v[64];
+    TEST_START("Plex: XML attribute values and entities");
+    TEST_ASSERT(!strcmp(px_attr(" title=\"a&lt;b&gt;c&quot;d&apos;e\"/>", "title", v, sizeof v),
+                        "a<b>c\"d'e"), "named entities");
+    TEST_ASSERT(!strcmp(px_attr(" title=\"&#34;Q&#x27; &#233;&#x4E2D;&#x1F600;\"/>", "title", v, sizeof v),
+                        "\"Q' \xC3\xA9\xE4\xB8\xAD\xF0\x9F\x98\x80"), "numeric entities to UTF-8");
+    TEST_ASSERT(!strcmp(px_attr(" title=\"&bogus; &#xZZ; &#0;\"/>", "title", v, sizeof v),
+                        "&bogus; &#xZZ; &#0;"), "unknown entities kept");
+    TEST_ASSERT(!strcmp(px_attr(" a=bare title= 'single'/>", "title", v, sizeof v), "single"),
+                "unquoted skipped, single quotes, space after =");
+    TEST_ASSERT(!strcmp(px_attr(" title=\"&#x1F600;\"/>", "title", v, 3), "&#"), "no room: raw bytes, cut");
+    TEST_ASSERT(plex_xml_attribute("x", "x", "title", NULL, 0) == 0, "no buffer");
+    TEST_PASS();
+}
+
 void test_cov_plex(void)
 {
+    plex_xml_entities();
     t_plex_discovery();
     plex_libraries_xml();
     plex_media_xml();

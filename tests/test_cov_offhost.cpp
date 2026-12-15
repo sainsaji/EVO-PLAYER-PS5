@@ -392,6 +392,25 @@ static bool oh_has_text(const prospero::web::HtmlDocument &d, const char *needle
     return false;
 }
 
+static void oh_html_entities(void)
+{
+    using namespace prospero::web;
+    TEST_START("Browser: numeric entities, skipped body tags, h2");
+    HtmlDocument d;
+    const std::string html =
+        "<body><style>p{}</style><iframe src=x>no</iframe><template><p>no</p></template>"
+        "<h2>Sub</h2><p>&#xe9;&#X4E2D;&#x1F600;&#xA9; &#233;&#20013; &#xZZ; &#12a;</p></body>";
+    TEST_ASSERT(d.parse_and_layout(html, "https://a.example/", 1280, 720), "parsed");
+    const auto &bl = d.blocks();
+    TEST_ASSERT(bl.size() == 2 && bl[0].type == BlockType::Heading2 && bl[0].text == "Sub", "h2, skipped tags gone");
+    TEST_ASSERT(bl[1].text.rfind("\xC3\xA9\xE4\xB8\xAD\xF0\x9F\x98\x80\xC2\xA9 \xC3\xA9\xE4\xB8\xAD", 0) == 0,
+                "hex and decimal to 2, 3 and 4 byte UTF-8");
+    TEST_ASSERT(bl[1].text.find("&#xZZ;") != std::string::npos && bl[1].text.find("&#12a;") != std::string::npos,
+                "bad entities kept as text");
+    TEST_ASSERT(!oh_has_text(d, "no"), "iframe and template content dropped");
+    TEST_PASS();
+}
+
 static void oh_html(void)
 {
     using namespace prospero::web;
@@ -448,6 +467,7 @@ extern "C" void test_cov_offhost(void)
 {
     oh_css();
     oh_html();
+    oh_html_entities();
     oh_sink();
     oh_audio_clock();
     oh_navigation();

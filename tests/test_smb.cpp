@@ -438,6 +438,70 @@ extern "C" void test_smb_url_decoder(void) {
     TEST_PASS();
 }
 
+/* Every extension the browser knows, and the share edit field for FTP and SMB. */
+extern "C" void test_smb_classify_and_edit(void) {
+    TEST_START("Network: file kinds by extension, edit URLs");
+    auto& service = evo::NetworkStorageService::getInstance();
+    static const char *const video[] = {"mkv", "MP4", "mov", "m4v", "avi", "webm", "ts", "m2ts", "mpg", "mpeg",
+        "wmv", "flv", "asf", "wm", "rm", "rmvb", "ogv", "dv", "mxf", "mts", "vob", "m2v", "3gp", "3g2", "mp2",
+        "f4v", "ivf", "obu"};
+    static const char *const audio[] = {"mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "oga", "mka", "m4b",
+        "wma", "ac3", "eac3", "dts", "dtshd", "thd", "mlp", "mpa", "ape", "wv", "tta", "tak", "shn", "aif",
+        "aiff", "au", "caf", "w64", "dsf", "dff", "amr", "awb", "mpc", "voc", "ra", "oma", "aa3", "at9", "gsm", "qoa"};
+    static const char *const image[] = {"jpg", "jpeg", "png", "bmp", "webp"};
+    static const char *const docs[] = {"srt", "ass", "ssa", "vtt", "sub", "smi", "sami", "mpl", "jss", "rt", "stl",
+        "txt", "log", "md", "nfo", "ini", "cfg", "json", "csv"};
+    struct { const char *const *ext; size_t n; evo::FileCategory want; } groups[] = {
+        {video, sizeof video / sizeof *video, evo::FileCategory::Video},
+        {audio, sizeof audio / sizeof *audio, evo::FileCategory::Audio},
+        {image, sizeof image / sizeof *image, evo::FileCategory::Image},
+        {docs, sizeof docs / sizeof *docs, evo::FileCategory::Document},
+    };
+    for (const auto& g : groups)
+        for (size_t i = 0; i < g.n; ++i)
+            TEST_ASSERT(service.classifyFileName(std::string("file.") + g.ext[i]) == g.want, g.ext[i]);
+    TEST_ASSERT(service.classifyFileName("disc.ISO") == evo::FileCategory::DiscImage &&
+                service.classifyFileName("disc.img") == evo::FileCategory::DiscImage, "disc images");
+    TEST_ASSERT(service.classifyFileName("app.elf") == evo::FileCategory::Homebrew &&
+                service.classifyFileName("app.bin") == evo::FileCategory::Homebrew &&
+                service.classifyFileName("lib.sprx") == evo::FileCategory::Homebrew, "homebrew");
+    TEST_ASSERT(service.classifyFileName("archive.zip") == evo::FileCategory::Unknown &&
+                service.classifyFileName("noext") == evo::FileCategory::Unknown &&
+                service.classifyFileName("trailing.") == evo::FileCategory::Unknown, "unknown");
+
+    evo::NetworkShare ftp;
+    ftp.protocol = evo::NetworkProtocol::FTP;
+    ftp.host = "nas.lan";
+    ftp.port = 2121;
+    ftp.user = "bob";
+    ftp.startPath = "media";
+    TEST_ASSERT(evo::NetworkStorageService::buildEditUrl(ftp) == "bob@nas.lan:2121/media", "ftp with user, port, path");
+    ftp.user = "anonymous";
+    ftp.port = 21;
+    ftp.startPath = "/";
+    TEST_ASSERT(evo::NetworkStorageService::buildEditUrl(ftp) == "nas.lan", "ftp anonymous, default port");
+    ftp.startPath = "/films";
+    TEST_ASSERT(evo::NetworkStorageService::buildEditUrl(ftp) == "nas.lan/films", "ftp absolute path");
+
+    evo::NetworkShare smb;
+    smb.protocol = evo::NetworkProtocol::SMB;
+    smb.host = "srv";
+    smb.port = 1445;
+    smb.user = "ann";
+    smb.domain = "WORK";
+    smb.startPath = "share";
+    TEST_ASSERT(evo::NetworkStorageService::buildEditUrl(smb) == "smb://WORK;ann@srv:1445/share", "smb domain, port");
+    smb.user = "guest";
+    smb.port = 445;
+    smb.startPath = "";
+    TEST_ASSERT(evo::NetworkStorageService::buildEditUrl(smb) == "smb://srv", "smb guest");
+
+    TEST_ASSERT(evo::NetworkStorageService::filterChosenShares({"Media", "Backup", "Photos"}, {"media", "PHOTOS", "x"}) ==
+                std::vector<std::string>({"Media", "Photos"}), "chosen shares, any case");
+    TEST_ASSERT(evo::NetworkStorageService::filterChosenShares({"A"}, {}).size() == 1, "nothing chosen: all");
+    TEST_PASS();
+}
+
 extern "C" void test_smb_url_parsing(void) {
     TEST_START("SMB: URL Parsing & Edit Round-Trip");
 

@@ -633,8 +633,63 @@ static void st_net(void)
     s_port = 0;
 }
 
+/* rank_stream on one addon row: score, and the facts the picker shows. */
+static int st_rank(const char *json, evo_stream_choice_t *c)
+{
+    memset(c, 0, sizeof *c);
+    cJSON *s = cJSON_Parse(json);
+    if (!s) return -99999;
+    const int sc = rank_stream(s, c);
+    cJSON_Delete(s);
+    return sc;
+}
+
+static void st_rank_streams(void)
+{
+    evo_stream_choice_t c;
+    TEST_START("Stremio: stream ranking and facts");
+    const int best = st_rank("{\"name\":\"[RD+] Torrentio\\n4k\",\"title\":\"Movie.2160p.UHD.BluRay.REMUX.DV.HDR10."
+                             "HEVC.TrueHD.Atmos\\n58.2 GB\"}", &c);
+    TEST_ASSERT(c.height == 2160 && !strcmp(c.video_range, "Dolby Vision") && !strcmp(c.video_codec, "hevc") &&
+                c.size_bytes > 58LL * 1073741824LL, "remux DV 4K facts");
+
+    const int webdl = st_rank("{\"name\":\"\xE2\x8F\xB3 [download]\",\"title\":\"Movie 1080p WEB-DL HDR10+ x265 12 GB\"}", &c);
+    TEST_ASSERT(c.height == 1080 && !strcmp(c.video_range, "HDR10+") && !strcmp(c.video_codec, "hevc"), "web-dl facts");
+    TEST_ASSERT(best > webdl, "cached remux above uncached web-dl");
+
+    const int br = st_rank("{\"title\":\"Movie 720p Blu-ray HDR h.264 DTS-HD 850 MB\"}", &c);
+    TEST_ASSERT(c.height == 720 && !strcmp(c.video_range, "HDR10") && !strcmp(c.video_codec, "h264") &&
+                c.size_bytes == 850LL * 1048576LL, "720p facts");
+
+    const int cam = st_rank("{\"title\":\"Movie 480p HDCAM AV1 dovi\","
+                            "\"behaviorHints\":{\"filename\":\"Movie.mkv\",\"videoSize\":2147483648}}", &c);
+    TEST_ASSERT(c.height == 480 && !strcmp(c.video_range, "Dolby Vision") && !strcmp(c.video_codec, "av1") &&
+                c.size_bytes == 2147483648LL && cam < 0, "cam ranks at the bottom");
+
+    st_rank("{\"title\":\"Movie SD 3D HSBS HLG avc 1.5 TB\"}", &c);
+    TEST_ASSERT(c.height == 480 && !strcmp(c.video_range, "HLG") && !strcmp(c.video_codec, "h264"), "hlg facts");
+
+    const int bolt = st_rank("{\"title\":\"\xE2\x9A\xA1 movie uhd bdrip dolby vision remux 4.2 GiB\"}", &c);
+    TEST_ASSERT(c.width == 3840 && !strcmp(c.video_range, "Dolby Vision") && bolt > br, "lightning bolt cached");
+
+    TEST_ASSERT(st_rank("{\"title\":\"[cached] movie telesync\"}", &c) < 0, "telesync");
+    TEST_ASSERT(st_rank("{\"title\":\"uncached movie TC\"}", &c) < 0 && st_rank("{\"title\":\"movie screener\"}", &c) < 0 &&
+                st_rank("{\"title\":\"movie TS sbs\"}", &c) < 0, "tc, screener, ts");
+    TEST_ASSERT(st_rank("{\"title\":\"instant movie\",\"behaviorHints\":{\"filename\":\"movie.ts\"}}", &c) > 0,
+                ".ts extension is not telesync");
+    st_rank("{\"title\":\"movie dolbyvision hdrip webdl x264 3 tb\"}", &c);
+    TEST_ASSERT(!strcmp(c.video_range, "Dolby Vision") && !strcmp(c.video_codec, "h264") &&
+                c.size_bytes > 0, "dv only, hdrip is not hdr");
+    st_rank("{\"title\":\"movie hdr10plus h265\"}", &c);
+    TEST_ASSERT(!strcmp(c.video_range, "HDR10+") && !strcmp(c.video_codec, "hevc"), "hdr10plus");
+    st_rank("{\"title\":\"movie hdrx dts:x\"}", &c);
+    TEST_ASSERT(c.video_range[0] == 0 && c.height == 0 && c.size_bytes == 0, "nothing known");
+    TEST_PASS();
+}
+
 void test_cov_stremio(void)
 {
+    st_rank_streams();
     st_addresses();
     st_manifest();
     st_map_meta();

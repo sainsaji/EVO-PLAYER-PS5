@@ -450,6 +450,59 @@ static void tv_local_files(void)
     TEST_PASS();
 }
 
+/* A messy guide straight into the parser: names matched with tags stripped,
+ * the guide id kept beside the playlist's own, programmes without a stop,
+ * title or closing tag, and the earliest future programme as "next". */
+static void tv_guide_edges(void)
+{
+    char past[32], soon[32], later[32], much[32];
+    long long t = (long long)time(NULL);
+    tv_xmltv_time(past, sizeof past, t - 600);
+    tv_xmltv_time(soon, sizeof soon, t + 600);
+    tv_xmltv_time(later, sizeof later, t + 3600);
+    tv_xmltv_time(much, sizeof much, t + 7200);
+    TEST_START("IPTV: guide edge cases");
+    static const char m3u[] =
+        "#EXTM3U\n"
+        "#EXTINF:-1 tvg-id=\"has.id\",Alpha TV (HD)\nhttp://h/a.ts\n"
+        "#EXTINF:-1,Beta [FHD]\nhttp://h/b.ts\n"
+        "#EXTINF:-1 tvg-logo=\"http://l/g.png\",Gamma\nhttp://h/g.ts\n";
+    TEST_ASSERT(parse_m3u(m3u, sizeof m3u - 1) == 3, "playlist");
+    char xml[3000];
+    snprintf(xml, sizeof xml,
+             "<tv>"
+             "<channel id=\"guide.alpha\"><display-name></display-name><display-name>Alpha TV</display-name>"
+             "<icon src=\"http://i/a.png\"/></channel>"
+             "<channel id=\"guide.beta\"><display-name>Beta</display-name></channel>"
+             "<channel id=\"gamma.x\"><display-name>Gamma</display-name><icon src=\"http://i/g2.png\"/></channel>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"guide.alpha\"><title>Alpha Now</title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"guide.alpha\"><title>Alpha Much Later</title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"guide.alpha\"><title>Alpha Later</title></programme>"
+             "<programme start=\"%s\" channel=\" guide.beta \"><title> Beta Now </title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"gamma.x\"><title></title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"gamma.x\"></programme>"
+             "<programme stop=\"%s\" channel=\"gamma.x\"><title>No Start</title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"nobody\"><title>Unmatched</title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"gamma.x\"><title>Gamma &amp; Co</title>",
+             past, soon, much, much, later, much, past, past, soon, past, soon, soon, past, soon, past, soon);
+    parse_xmltv(xml, strlen(xml));
+    TEST_ASSERT(!strcmp(G.ch[0].tvg_id, "has.id") && G.ch[0].epg_id && !strcmp(G.ch[0].epg_id, "guide.alpha"),
+                "guide id beside the playlist's");
+    TEST_ASSERT(G.ch[0].logo && !strcmp(G.ch[0].logo, "http://i/a.png"), "guide icon fills an empty logo");
+    TEST_ASSERT(G.ch[0].now && !strcmp(G.ch[0].now, "Alpha Now"), "now through the guide id");
+    TEST_ASSERT(G.ch[0].next && !strcmp(G.ch[0].next, "Alpha Later"), "earliest future programme is next");
+    TEST_ASSERT(!strcmp(G.ch[1].tvg_id, "guide.beta") && G.ch[1].now && !strcmp(G.ch[1].now, "Beta Now"),
+                "name match, no stop: half an hour");
+    TEST_ASSERT(!strcmp(G.ch[2].logo, "http://l/g.png") && G.ch[2].now && !strcmp(G.ch[2].now, "Gamma & Co"),
+                "own logo kept, unclosed last programme");
+    TEST_ASSERT(G.epg_matched == 3 && G.epg_state == EPG_OK, "three channels with data");
+
+    /* No playlist channels loaded: nothing to do. */
+    G.loaded = 0;
+    parse_xmltv(xml, strlen(xml));
+    TEST_PASS();
+}
+
 void test_cov_iptv(void)
 {
     char now[32], mid[32], end[32];
@@ -510,6 +563,8 @@ void test_cov_iptv(void)
     tv_guides();
     tv_failures_and_conf();
     tv_local_files();
+    tv_guide_edges();
+    free_channels();
 
     tv_cleanup_files();
     iptv_shutdown();
