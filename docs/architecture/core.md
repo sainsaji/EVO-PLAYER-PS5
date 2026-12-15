@@ -34,6 +34,20 @@ blocking), the dev remote, the pad (with auto-repeat), the late-jailbreak rebind
 (`evo_jailbreak_poll`, so settings and history move to `/data` when it lands),
 then updates and renders the active screen and presents.
 
+The PS5 Media Remote (#238, `ui/src/evo_media_remote.c`) is read from two extra
+pad ports, type 16 and type 2 on the login user, because other PS5 apps
+disagree on which one it uses. Both are merged into the DualSense mask, so the
+remote works with the DualSense off. OK and Back are Cross and Circle, Menu is
+Options. Play/Pause, Play, Pause, Rewind and Forward set app-only bits above
+the pad's own, which only the player reads: held Rewind/Forward scrub like held
+Left/Right, a double tap jumps a chapter. A sample with bit 31 set is held back
+only if `sceSystemServiceGetStatus` says the system UI has the screen (the bit
+can be set while EVO is in front). The library hands out a handle with no
+remote paired, so evo.log's `media remote: port N ... open` does not mean a
+remote is there, and neither does `connected=1` (port 0 reports it on a
+console with no remote paired, maybe for the TV over HDMI-CEC): the
+`media remote: port N key 0x..` lines are what a pressed key leaves.
+
 Shutdown has two paths. **Settings → System & Diagnostics → QUIT EVO** (or
 `evo-remote.sh quit`) calls `requestExit()`: the loop finishes its frame, media
 stops, the GPU drains (`agc_wait_gpu_idle`, bounded at 500 ms) and EVO parks on

@@ -142,9 +142,11 @@ SRCS=(
     "${CORE}/src/services/FileTransferService.cpp"
     "${CORE}/src/services/NetArtFetcher.cpp"
     "${REPO_ROOT}/tests/test_cov_small.cpp"    # fakes the browser engine seam's C calls
+    "${REPO_ROOT}/tests/test_media_remote.c"   # PS5 Media Remote (#238), stubs scePad*
     "${EVO}/browser/evo_page_engine.cpp"
     "${EVO}/browser/browser/virtual_cursor.cpp"
     "${UI}/src/evo_input.c"
+    "${UI}/src/evo_media_remote.c"
     "${MEDIA}/src/evo_perf_monitor.c"
     "${MEDIA}/src/evo_speaker_cal.c"
     "${EVO}/src/evo_crash_note.c"

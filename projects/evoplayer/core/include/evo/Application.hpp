@@ -2,6 +2,7 @@
 #define EVO_APPLICATION_HPP
 
 #include <csignal>
+#include "evo_media_remote.h"
 
 #include "evo/interfaces/IApplication.hpp"
 #include "evo/services/SettingsService.hpp"
@@ -141,6 +142,8 @@ private:
     std::unique_ptr<ScreenManager> m_screenManager;
 
     int m_padHandle = -1;
+    /* #238: both ports closed until initHardware calls evo_media_remote_init. */
+    evo_media_remote m_mediaRemote{-1, 0, {{-1}, {-1}}};
     float m_leftStickX = 0.0f;
     float m_leftStickY = 0.0f;
     float m_rightStickX = 0.0f;

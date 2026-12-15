@@ -163,6 +163,25 @@ extern "C" int sceSystemServiceKillApp(int app_id, int a, int b, int c);
 static bool g_upd_card_wanted = false;
 #endif
 
+/* #238: sceSystemServiceGetStatus's answer, the PS4 layout with room to
+ * spare (as ProsperoTV and CD-Player read it on PS5). */
+struct EvoSystemStatus {
+    int32_t eventCount;
+    uint8_t systemUiOverlaid;
+    uint8_t inBackground;
+    uint8_t reserved[254];
+};
+extern "C" int sceSystemServiceGetStatus(EvoSystemStatus* status);
+
+/* The Media Remote's pad samples can carry the "system has the input" bit
+ * while EVO is in front; this says whether the system UI really is. */
+static int evo_system_ui_has_screen(void) {
+    EvoSystemStatus status;
+    std::memset(&status, 0, sizeof(status));
+    return sceSystemServiceGetStatus(&status) != 0 || status.systemUiOverlaid != 0 ||
+           status.inBackground != 0;
+}
+
 namespace evo {
 
 static evo_input evo_pad_state;
@@ -429,6 +448,7 @@ bool Application::initHardware() {
     int users[4] = {0};
     sceUserServiceGetLoginUserIdList(users);
     g_ps5_user_id = users[0];
+    evo_media_remote_init(&m_mediaRemote, users[0], evo_system_ui_has_screen);   /* #238: ports open in evo_media_remote_poll */
 
     m_padHandle = scePadOpen(users[0], 0, 0, nullptr);
     if (m_padHandle < 0) {
@@ -690,6 +710,7 @@ void Application::shutdown() {
 
     m_running = false;
 
+    evo_media_remote_close(&m_mediaRemote);
     evo_boot_log("shutdown: begin");
     evo_boot_log_flush();
     joinPlaybackStart();   /* #215: a file still opening must not race the stop */
@@ -1583,19 +1604,61 @@ int Application::run() {
         uint32_t held = 0;
         bool hasInput = false;
 
-        if (m_padHandle >= 0 && scePadReadState(m_padHandle, &padData) == 0) {
+        /* #238: the PS5 Media Remote must work with the DualSense asleep or
+         * off, so a failed pad read is an idle pad (sticks centred), not a
+         * skipped frame. */
+        if (m_padHandle < 0 || scePadReadState(m_padHandle, &padData) != 0) {
+            std::memset(&padData, 0, sizeof(padData));
+            padData.leftStick.x = padData.leftStick.y = 128;
+            padData.rightStick.x = padData.rightStick.y = 128;
+        }
+        {
+            /* Player transport keys (Play/Pause, Rewind, Forward) act only on
+             * the player itself, not under the keyboard or the web UI. A
+             * double tap of Rewind/Forward is a chapter jump where the file
+             * has chapters. */
+            const bool playerTransport = m_screenManager &&
+                m_screenManager->getCurrentScreenId() == ScreenId::Player &&
+                !evo_webui_active() && !evo_keyboard_is_open();
+            const bool chapterGestures = playerTransport && m_playbackController &&
+                m_playbackController->isActive() && !m_playbackController->isLiveSource() &&
+                m_mediaMetadataService && m_mediaMetadataService->getChapterCount() > 0;
             /*
              * Synthetic presses from the dev remote (`key <button>`), OR'd in
              * before anything reads the mask so they are indistinguishable
              * from a real tap: one frame set, cleared the next, which gives
              * the press edge here and the release on the following frame.
-             * Compiles to nothing without --usb-remote.
+             * Compiles to nothing without --usb-remote. The Media Remote is
+             * merged in by evo_media_remote_poll, which also computes the
+             * press and release edges from every buffered remote sample.
              */
-            padData.buttons |= evo_usb_remote_take_buttons();
-            padData.buttons |= evo_phone_remote_take_buttons();   /* #238, every build */
-
-            pressed = padData.buttons & ~lastButtons;
-            released = ~padData.buttons & lastButtons;
+            const uint32_t standard = padData.buttons | evo_usb_remote_take_buttons() |
+                                      evo_phone_remote_take_buttons();   /* #238, every build */
+            padData.buttons = evo_media_remote_poll(&m_mediaRemote, static_cast<uint64_t>(now_ms()),
+                                                    standard, lastButtons, chapterGestures,
+                                                    &pressed, &released);
+            /* #238: one line per port when it opens, closes or its connected
+             * word changes, and one per key code it sends. The pad library
+             * hands out a handle with no remote paired, as it does for the
+             * DualSense: "open" is not "a remote is there". */
+            for (int p = 0; p < EVO_MEDIA_REMOTE_PORTS; ++p) {
+                static int s_portState[EVO_MEDIA_REMOTE_PORTS];
+                static int s_portKey[EVO_MEDIA_REMOTE_PORTS];
+                const evo_media_remote_port& port = m_mediaRemote.port[p];
+                const int state = (port.handle >= 0 ? 1 : 0) | (port.connected ? 2 : 0);
+                if (state != s_portState[p]) {
+                    s_portState[p] = state;
+                    evo_boot_log("media remote: port %d (%s) %s, connected=%d (handle %d, open step %d)",
+                                 p, p == EVO_MEDIA_REMOTE_PORT_REMOTE ? "type 16" : "user type 2",
+                                 port.handle >= 0 ? "open" : "closed - retrying every 5 s",
+                                 port.connected, port.handle, port.open_step);
+                }
+                if (port.last_key != s_portKey[p]) {
+                    s_portKey[p] = port.last_key;
+                    if (port.last_key)
+                        evo_boot_log("media remote: port %d key 0x%02x", p, port.last_key);
+                }
+            }
             held = padData.buttons;
             m_padButtons = padData.buttons;
 
@@ -1641,7 +1704,21 @@ int Application::run() {
             s_stickUp = curStickUp;
             s_stickDown = curStickDown;
 
-            evo_input_update(&evo_pad_state, padData.buttons, static_cast<uint64_t>(now_ms()));
+            /* Held Rewind/Forward scrub like held Left/Right in the player,
+             * through the same auto-repeat. */
+            uint32_t repeatButtons = padData.buttons & ~EVO_MEDIA_TRANSPORT;
+            if (playerTransport) {
+                const auto seekDirections = [](uint32_t buttons) {
+                    uint32_t directions = 0;
+                    if (buttons & EVO_MEDIA_REWIND) directions |= PadButtons::Left;
+                    if (buttons & EVO_MEDIA_FORWARD) directions |= PadButtons::Right;
+                    return directions;
+                };
+                pressed |= seekDirections(pressed);
+                held |= seekDirections(held);
+                repeatButtons |= seekDirections(padData.buttons);
+            }
+            evo_input_update(&evo_pad_state, repeatButtons, static_cast<uint64_t>(now_ms()));
 
             // Synthesize directional repeat events into pressed mask
             if (evo_input_fired(&evo_pad_state, EVO_ACT_UP))    pressed |= PadButtons::Up;
@@ -1777,11 +1854,16 @@ int Application::run() {
                 pressed = 0;
             }
 
+            /* #238: the remote's transport bits mean nothing off the player. */
+            if (!playerTransport)
+                pressed &= ~EVO_MEDIA_TRANSPORT;
+
             if (evo_browser_bps5_owns_pad()) {
                 /* The Web section's BrowserPS5 draws its own chrome and owns
                  * the whole controller (src/evo_browser_bps5.c); its menu's
                  * Exit brings EVO back. */
-                evo_browser_bps5_pad(padData.buttons, padData.leftStick.x, padData.leftStick.y,
+                evo_browser_bps5_pad(padData.buttons & ~EVO_MEDIA_TRANSPORT,
+                                     padData.leftStick.x, padData.leftStick.y,
                                      padData.rightStick.x, padData.rightStick.y,
                                      padData.analogButtons.l2, padData.analogButtons.r2);
             } else if (evo_webui_active()) {
