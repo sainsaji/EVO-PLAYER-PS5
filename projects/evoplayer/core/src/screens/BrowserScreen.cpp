@@ -2329,7 +2329,9 @@ bool BrowserScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t releas
                     item.isFavorite = true;
                     toast("FAVORITES", "Added");
                 }
-                if (m_activeSource == 2) {
+                /* #346: Favorites is source 3 (2 is Network since it was added);
+                 * the list has to drop the row now, not on the next visit. */
+                if (m_activeSource == 3) {
                     rebuildItems();
                     if (m_selectedIndex >= static_cast<int>(m_items.size()) && m_selectedIndex > 0) {
                         m_selectedIndex = static_cast<int>(m_items.size()) - 1;
