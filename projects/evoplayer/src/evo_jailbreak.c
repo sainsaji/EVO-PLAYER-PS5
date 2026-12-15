@@ -54,6 +54,81 @@ static int drop_request(void)
 
 static int s_daemon_absent = 0;
 
+static uint64_t jb_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
+/*
+ * #342: the privilege lift.
+ *
+ * An open /data is not the same as a lifted process. With ShadowMount's
+ * native mapping for a registered title, /data resolves while EVO still runs
+ * as its own title uid without the daemon's caps, so deleting or moving a file
+ * another app owns (a torrent client's /data tree) fails with EACCES - while
+ * the web file manager, running as root, can. The caps + uid only land when
+ * the daemon consumes a request, so one is dropped even when /data is open.
+ *
+ * Never blocking: the file browser calls evo_jailbreak_ensure() on the UI
+ * thread for every listing, and a sleeping wait there made deletes jerky. The
+ * request is dropped at boot and evo_jailbreak_poll() (the render loop's
+ * pump, every JB_PROBE_MS) watches for the daemon to unlink it, re-dropping
+ * at most once every JB_LIFT_WAIT_MS and giving up after JB_LIFT_DROPS.
+ */
+#define JB_LIFT_WAIT_MS 1000u
+#define JB_LIFT_DROPS   5
+
+enum { LIFT_NONE, LIFT_PENDING, LIFT_DONE, LIFT_GAVE_UP };
+static int      s_lift = LIFT_NONE;
+static int      s_lift_drops = 0;
+static uint64_t s_lift_drop_ms = 0;
+static unsigned s_lift_uid0 = 0;
+
+static void lift_start(void)
+{
+    s_lift_uid0 = (unsigned)getuid();
+    s_lift_drops = 1;
+    s_lift_drop_ms = jb_now_ms();
+    s_lift = drop_request() ? LIFT_PENDING : LIFT_GAVE_UP;
+    evo_bt("jailbreak: sandbox already open - asking the daemon for caps+uid "
+           "anyway (#342), pid=%d uid=%u request=%s", (int)getpid(), s_lift_uid0,
+           s_lift == LIFT_PENDING ? "dropped" : "FAILED");
+}
+
+/* Two syscalls a call at most; never sleeps. */
+static void lift_poll(uint64_t now)
+{
+    if (s_lift != LIFT_PENDING)
+        return;
+    if (access(JB_FILE, F_OK) != 0) {
+        s_lift = LIFT_DONE;
+        evo_bt("jailbreak: lift consumed pid=%d uid %u -> %u daemon_saw=yes (after %d request%s)",
+               (int)getpid(), s_lift_uid0, (unsigned)getuid(), s_lift_drops,
+               s_lift_drops == 1 ? "" : "s");
+        return;
+    }
+    if (now - s_lift_drop_ms < JB_LIFT_WAIT_MS)
+        return;
+    if (s_lift_drops >= JB_LIFT_DROPS) {
+        s_lift = LIFT_GAVE_UP;
+        /* Take the request back, so a daemon started later does not swap
+         * EVO's credentials in the middle of a session. */
+        unlink(JB_FILE);
+        evo_bt("jailbreak: lift not consumed pid=%d uid=%u daemon_saw=NO after %d requests - "
+               "files other apps own cannot be deleted or moved",
+               (int)getpid(), (unsigned)getuid(), s_lift_drops);
+        return;
+    }
+    if (drop_request()) {
+        s_lift_drops++;
+        s_lift_drop_ms = now;
+    } else {
+        s_lift = LIFT_GAVE_UP;
+    }
+}
+
 /* One promote attempt: drop the file, wait for the daemon to unlink it and
  * the sandbox to open. Returns 1 if opened. */
 static int attempt(int tenths)
@@ -78,6 +153,8 @@ static int attempt(int tenths)
            opened ? "OPEN" : "closed", opened ? 0 : errno);
     if (!consumed) {
         s_daemon_absent = 1;
+    } else {
+        s_lift = LIFT_DONE;   /* the daemon applied caps + uid with the open */
     }
     return opened;
 }
@@ -85,7 +162,7 @@ static int attempt(int tenths)
 int evo_jailbreak_self(void)
 {
     if (evo_jailbreak_is_open()) {
-        evo_bt("jailbreak: sandbox already open");
+        lift_start();   /* #342 */
         return 1;
     }
     /* At boot the daemon may not be polling yet; a shorter first try, the
@@ -108,13 +185,6 @@ int evo_jailbreak_ensure(void)
     if (attempt(6)) return 1;
     s_daemon_absent = 1;
     return 0;
-}
-
-static uint64_t jb_now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
 }
 
 /*
@@ -147,13 +217,17 @@ int evo_jailbreak_poll(void)
     static uint64_t next_probe_ms = 0;
     static uint64_t last_drop_ms = 0;
 
-    if (settled)
+    if (settled && s_lift != LIFT_PENDING)
         return 0;
 
     uint64_t now = jb_now_ms();
     if (now < next_probe_ms)
         return 0;
     next_probe_ms = now + JB_PROBE_MS;
+
+    lift_poll(now);   /* #342 */
+    if (settled)
+        return 0;
 
     if (evo_jailbreak_is_open()) {
         settled = 1;
