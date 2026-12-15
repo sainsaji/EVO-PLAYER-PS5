@@ -174,7 +174,7 @@ static void trim(char *s)
                  s[n - 1] == ' '  || s[n - 1] == '\t')) s[--n] = '\0';
     size_t lead = 0;
     while (s[lead] == ' ' || s[lead] == '\t') lead++;
-    if (lead) memmove(s, s + lead, n - lead + 1);
+    if (lead) memmove(s, s + lead, n - lead + 1); /* NOSONAR: lead <= n, moves the NUL too */
 }
 
 static int ci_contains(const char *hay, const char *needle)
@@ -1110,7 +1110,7 @@ static void parse_xmltv(const char *body, size_t len)
     /* The playlist's names, normalised once: guides have thousands of channels. */
     char (*pn)[96] = (char (*)[96])malloc((size_t)G.ch_count * 96);
     if (pn)
-        for (int i = 0; i < G.ch_count; ++i) norm_name(G.ch[i].name, pn[i], 96);
+        for (int i = 0; i < G.ch_count; ++i) norm_name(G.ch[i].name, pn[i], 96); /* NOSONAR: pn holds ch_count rows */
 
     while (cp < end) {
         const char *oc = strstr(cp, "<channel");
@@ -1159,7 +1159,7 @@ static void parse_xmltv(const char *body, size_t len)
 
             if (chan_id[0] && pn) {
                 for (int i = 0; i < G.ch_count; ++i) {
-                    if (!pn[i][0]) continue;
+                    if (!pn[i][0]) continue; /* NOSONAR: every row written by norm_name above */
                     int match = idn[0] && strcmp(pn[i], idn) == 0;
                     for (int d = 0; !match && d < dn_count; ++d)
                         match = strcmp(pn[i], dn[d]) == 0;
@@ -1200,14 +1200,14 @@ static void parse_xmltv(const char *body, size_t len)
             if (G.ch[i].tvg_id && G.ch[i].tvg_id[0]) {
                 uint32_t h = xmltv_hash_str(G.ch[i].tvg_id) % XMLTV_HASH_SIZE;
                 ch_hash_node_t *node = &node_pool[pool_idx++];
-                node->ch_idx = i;
+                node->ch_idx = i; /* NOSONAR: pool is 2 nodes per channel, at most 2 used */
                 node->next = hash_table[h];
                 hash_table[h] = node;
             }
             if (G.ch[i].epg_id) {
                 uint32_t h = xmltv_hash_str(G.ch[i].epg_id) % XMLTV_HASH_SIZE;
                 ch_hash_node_t *node = &node_pool[pool_idx++];
-                node->ch_idx = i;
+                node->ch_idx = i; /* NOSONAR: pool is 2 nodes per channel, at most 2 used */
                 node->next = hash_table[h];
                 hash_table[h] = node;
             }

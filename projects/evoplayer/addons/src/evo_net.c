@@ -313,7 +313,7 @@ static int connect_on_thread(const struct addrinfo *rp, int timeout_ms, int *err
     if (!started) {
         /* No thread to spare: connect here, unbounded, rather than not at all. */
         conn_job_run(j);
-        const int fd = j->fd;
+        const int fd = j->fd; /* NOSONAR: conn_job_run frees j only when abandoned */
         *err = j->err;
         conn_job_free(j);
         return fd;

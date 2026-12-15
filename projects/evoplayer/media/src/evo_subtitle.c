@@ -932,7 +932,7 @@ static void prospero_embedded_subtitle_add_cue(
                  sizeof(s_sample_cue_pool[slot_idx][0]), "%s", text);
         s_sample_cue_count[slot_idx]++;
     } else {
-        int r_idx = rand() % PROSPERO_SAMPLE_POOL_SIZE;
+        int r_idx = rand() % PROSPERO_SAMPLE_POOL_SIZE; /* NOSONAR: reservoir sampling, not security */
         snprintf(s_sample_cue_pool[slot_idx][r_idx],
                  sizeof(s_sample_cue_pool[slot_idx][0]), "%s", text);
     }
@@ -1791,7 +1791,7 @@ static void prospero_subtitle_clean_line(
 
     for (
         size_t index = 0;
-        input[index] &&
+        input[index] && /* NOSONAR: input is NUL-terminated */
         write_index + 1 < output_size;
         index++
     ) {

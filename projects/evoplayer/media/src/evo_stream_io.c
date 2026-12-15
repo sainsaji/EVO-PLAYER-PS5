@@ -176,7 +176,7 @@ static int raw_av1_rate_from_name(const char *path, char *out, size_t out_len)
         size_t n = (size_t)(p - q);
         if (n >= sizeof num)
             continue;
-        memcpy(num, q, n);
+        memcpy(num, q, n); /* NOSONAR: n < sizeof num checked above */
         num[n] = 0;
         double v = atof(num);
         if (!strchr(num, '.') && n == 4)

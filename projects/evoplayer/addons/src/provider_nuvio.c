@@ -44,7 +44,7 @@ static int nv_init(void)
     if (!f) return 0;                   /* not set up yet - not an error */
     char line[160];
     while (fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\r\n")] = '\0';
+        line[strcspn(line, "\r\n")] = '\0'; /* NOSONAR: strcspn result < sizeof line */
         if (strncmp(line, "host=", 5) == 0) {
             snprintf(g_host, sizeof g_host, "%s", line + 5);
         } else if (strncmp(line, "port=", 5) == 0) {

@@ -344,7 +344,7 @@ static enum cs guess_single(const unsigned char *p, size_t n) {
 /* ---- Conversion --------------------------------------------------------- */
 
 static char *convert_single(const unsigned char *p, size_t n, enum cs cs) {
-    const unsigned short *t = single_tables[cs - CS_1250];
+    const unsigned short *t = single_tables[cs - CS_1250]; /* NOSONAR: only called for CS_1250..CS_874 */
     char *out = (char *)malloc(n * 3 + 1);
     if (!out)
         return NULL;
@@ -356,7 +356,7 @@ static char *convert_single(const unsigned char *p, size_t n, enum cs cs) {
         else
             w += put_utf8(out + w, t[b - 0x80]);
     }
-    out[w] = 0;
+    out[w] = 0; /* NOSONAR: out is n * 3 + 1, each byte writes <= 3 */
     return out;
 }
 
@@ -471,7 +471,7 @@ char *evo_charset_to_utf8(const unsigned char *data, size_t len, const char *pat
         }
     }
     if (out_name)
-        *out_name = cs_names[cs];
+        *out_name = cs_names[cs]; /* NOSONAR: cs_names has an entry per enum cs value */
     switch (cs) {
     case CS_UTF8:
         return copy_bytes(data, len);

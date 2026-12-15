@@ -133,7 +133,7 @@ void evo_log_redact(char *msg, size_t cap)
         out[o++] = *p++;
     }
     out[o] = 0;
-    if (o + 1 > cap) { o = cap - 1; out[o] = 0; }
+    if (o + 1 > cap) { o = cap - 1; out[o] = 0; } /* NOSONAR: loop keeps o + 1 < sizeof out */
     memcpy(msg, out, o + 1);
 }
 

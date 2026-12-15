@@ -44,7 +44,7 @@ static int copy_file(const char *from, const char *to)
     snprintf(tmp, sizeof tmp, "%s.evo-tmp", to);
     if (mkdirs_for(to) != 0) return -1;
     if (rename(from, to) == 0) return 0; /* same filesystem: nothing to copy */
-    FILE *in = fopen(from, "rb");
+    FILE *in = fopen(from, "rb"); /* NOSONAR: single-user console staging dir */
     if (!in) return -1;
     FILE *out = fopen(tmp, "wb");
     if (!out) {

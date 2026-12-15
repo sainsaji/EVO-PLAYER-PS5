@@ -37,7 +37,7 @@ static int plex_init(void) {
     token[0] = 0;
     if (f) {
         if (fgets(token, sizeof token, f))
-            token[strcspn(token, "\r\n")] = 0;
+            token[strcspn(token, "\r\n")] = 0; /* NOSONAR: strcspn result < sizeof token */
         fclose(f);
     }
     return 0;
@@ -62,7 +62,7 @@ static void on_pin(int ok, int status, const char *body, size_t len, void *ud) {
     cJSON *id = r ? cJSON_GetObjectItemCaseSensitive(r, "id") : NULL;
     cJSON *code = r ? cJSON_GetObjectItemCaseSensitive(r, "code") : NULL;
 
-    int valid = cJSON_IsNumber(id) &&
+    int valid = id && cJSON_IsNumber(id) &&
                 id->valuedouble > 0 &&
                 cJSON_IsString(code) &&
                 code->valuestring &&
@@ -180,7 +180,7 @@ static int plex_uri_is_server(const char *uri)
 static const char *plex_json_string(cJSON *obj, const char *key)
 {
     cJSON *v = obj ? cJSON_GetObjectItemCaseSensitive(obj, key) : NULL;
-    return cJSON_IsString(v) && v->valuestring ? v->valuestring : "";
+    return v && cJSON_IsString(v) && v->valuestring ? v->valuestring : "";
 }
 
 

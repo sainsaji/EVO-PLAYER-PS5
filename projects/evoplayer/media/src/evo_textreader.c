@@ -249,7 +249,7 @@ evo_text_status evo_text_load(evo_text_doc *doc, const char *path)
                 doc->buf[out++] = folded[i];
         }
 
-        doc->buf[out] = 0;
+        doc->buf[out] = 0; /* NOSONAR: buf is raw_len * 3 + 2; folding never grows past 3x */
         doc->buf_len = out;
     }
 

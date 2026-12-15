@@ -582,7 +582,7 @@ static int search_podnapisi(void)
         if (!label[0]) {
             const cJSON *mv = cJSON_GetObjectItemCaseSensitive(it, "movie");
             const cJSON *mt = mv ? cJSON_GetObjectItemCaseSensitive(mv, "title") : NULL;
-            if (cJSON_IsString(mt) && mt->valuestring)
+            if (mt && cJSON_IsString(mt) && mt->valuestring)
                 snprintf(label, sizeof label, "%s", mt->valuestring);
         }
         if (cJSON_IsNumber(id)) {
@@ -720,7 +720,7 @@ static int search_opensubtitles(const char *api_key)
         const cJSON *files = cJSON_GetObjectItemCaseSensitive(attr, "files");
         const cJSON *f0 = cJSON_IsArray(files) ? cJSON_GetArrayItem(files, 0) : NULL;
         const cJSON *fid = f0 ? cJSON_GetObjectItemCaseSensitive(f0, "file_id") : NULL;
-        if (!cJSON_IsNumber(fid)) continue;
+        if (!fid || !cJSON_IsNumber(fid)) continue;
         const cJSON *rel = cJSON_GetObjectItemCaseSensitive(attr, "release");
         const cJSON *lg = cJSON_GetObjectItemCaseSensitive(attr, "language");
         char osurl[96];
@@ -1084,7 +1084,7 @@ static int fetch_os(const char *file_id, char **body, size_t *len)
             cJSON *j = cJSON_Parse(resp);
             free(resp);
             const cJSON *t = j ? cJSON_GetObjectItemCaseSensitive(j, "token") : NULL;
-            if (cJSON_IsString(t) && t->valuestring)
+            if (t && cJSON_IsString(t) && t->valuestring)
                 snprintf(g_os_token, sizeof g_os_token, "%s", t->valuestring);
             if (j) cJSON_Delete(j);
             if (!g_os_token[0]) {

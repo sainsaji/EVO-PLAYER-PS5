@@ -98,7 +98,7 @@ static int disk_name_ok(const char *n, int whole_only)
 {
     if (strncmp(n, "da", 2) != 0) return 0;
     const char *p = n + 2;
-    if (*p < '0' || *p > '9') return 0;
+    if (*p < '0' || *p > '9') return 0; /* NOSONAR: n is a NUL-terminated name */
     while (*p >= '0' && *p <= '9') p++;
     if (!*p) return 1;
     if (whole_only || (*p != 's' && *p != 'p')) return 0;

@@ -93,7 +93,7 @@ static void generate_uuid_v4(char *out, size_t cap)
     gettimeofday(&tv, NULL);
     srand((unsigned)(tv.tv_sec ^ tv.tv_usec ^ (long)getpid()));
     for (int i = 0; i < 16; i++) {
-        b[i] = (unsigned char)(rand() & 0xFF);
+        b[i] = (unsigned char)(rand() & 0xFF); /* NOSONAR: cast device id for discovery, not a secret */
     }
     b[6] = (b[6] & 0x0F) | 0x40; /* version 4 */
     b[8] = (b[8] & 0x3F) | 0x80; /* variant 1 */
@@ -156,7 +156,7 @@ void evo_cast_receiver_get_local_ip(char *out, size_t cap)
     struct sockaddr_in me;
     socklen_t ml = sizeof me;
     if (connect(s, (struct sockaddr *)&to, sizeof to) == 0 && /* connect-ok: UDP, sends nothing */
-        getsockname(s, (struct sockaddr *)&me, &ml) == 0 && me.sin_addr.s_addr != 0) {
+        getsockname(s, (struct sockaddr *)&me, &ml) == 0 && me.sin_addr.s_addr != 0) { /* NOSONAR: me is set by getsockname, checked first */
         uint32_t a = ntohl(me.sin_addr.s_addr);
         snprintf(out, cap, "%u.%u.%u.%u", (a >> 24) & 255, (a >> 16) & 255, (a >> 8) & 255, a & 255);
     }

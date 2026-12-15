@@ -959,8 +959,8 @@ void evo_browser_engine_boot(void)
     /* line 2 (Phase 1): the page the engine host loads */
     if (!fgets(g_url, sizeof g_url, f)) g_url[0] = 0;
     fclose(f);
-    path[strcspn(path, "\r\n")] = 0;
-    g_url[strcspn(g_url, "\r\n")] = 0;
+    path[strcspn(path, "\r\n")] = 0; /* NOSONAR: strcspn result < sizeof path */
+    g_url[strcspn(g_url, "\r\n")] = 0; /* NOSONAR: strcspn result < sizeof g_url */
     if (!path[0]) snprintf(path, sizeof path, "%s", SPIKE_DEFAULT_ELF);
     if (!g_url[0]) snprintf(g_url, sizeof g_url, "%s", SPIKE_DEFAULT_URL);
     g_url_pending = 1;

@@ -75,7 +75,7 @@ static direct_pool_t g_direct_pool = {
 
 int evo_direct_mem_init(size_t pool_size_bytes)
 {
-    pthread_mutex_lock(&g_direct_pool.lock);
+    pthread_mutex_lock(&g_direct_pool.lock); /* NOSONAR: every path unlocks before return */
     if (g_direct_pool.initialized) {
         pthread_mutex_unlock(&g_direct_pool.lock);
         return 0;

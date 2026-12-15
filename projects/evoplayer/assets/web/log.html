@@ -233,7 +233,7 @@ mark{background:var(--accent-soft);color:var(--text);border-radius:3px;outline:1
         <div class="seg2" id="sh-kind"><button data-k="play" class="on">Playing a video</button><button data-k="bug">Something else</button></div>
         <div class="dim" id="sh-about"></div></li>
       <li><b>Say what you did and what you saw</b> <span class="dim">(you can also write it on GitHub)</span>
-        <textarea id="sh-text" rows="4" placeholder="I opened a 4K film from Jellyfin and it kept pausing after about 10 minutes."></textarea></li>
+        <textarea id="sh-text" rows="4" aria-label="What you did and what you saw" placeholder="I opened a 4K film from Jellyfin and it kept pausing after about 10 minutes."></textarea></li>
       <li><b>Open GitHub</b>, sign in, drag the downloaded report into <i>Report file</i>, add your firmware and press <i>Submit</i>.</li>
     </ol>
     <div class="shrow"><button class="btn" id="sh-close">Cancel</button><a class="btn pri" id="sh-go" target="_blank" rel="noopener">Open GitHub &#8599;</a></div>
@@ -647,7 +647,7 @@ function renderNow(s) {
   // diag: findings from the diagnostic engine come first
   const d = []; for (let i = L.length - 1; i >= sessionStart && d.length < 3; i--) if (L[i].diag && now - (wallBase + L[i].t * 1000) < 600000) d.push(L[i]);
   $("alerts").innerHTML = d.map((o) => '<div class="alert diag"><span class="ic">&#9733;</span><div><b>' + esc(o.diag) + "</b></div></div>").join("") +
-    alerts.map(([c, t, w]) => '<div class="alert ' + c + '"><span class="ic">' + (c === "bad" ? "&#9888;" : "&#9888;") + "</span><div><b>" + esc(t) + '</b><span class="why">' + esc(w) + "</span></div></div>").join("");
+    alerts.map(([c, t, w]) => '<div class="alert ' + c + '"><span class="ic">' + "&#9888;" + "</span><div><b>" + esc(t) + '</b><span class="why">' + esc(w) + "</span></div></div>").join("");
 }
 function renderProblems() {
   const out = [];

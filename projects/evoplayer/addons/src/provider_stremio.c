@@ -318,7 +318,7 @@ int evo_stremio_addon_remove(int i)
     i += acc_count();
     if (i >= user_count()) return -1;
     for (int k = i; k + 1 < S->nad; ++k) S->ad[k] = S->ad[k + 1];
-    memset(&S->ad[--S->nad], 0, sizeof S->ad[0]);
+    memset(&S->ad[--S->nad], 0, sizeof S->ad[0]); /* NOSONAR: i < user_count() <= nad, so nad >= 1 */
     builtin_sync();
     return ad_save();
 }
@@ -493,7 +493,7 @@ static void emit_root(evo_provider_items_cb cb, void *ud)
         if (a->builtin && (others || a->loaded < 0)) continue;
         if (a->loaded < 0) {
             evo_provider_item_clear(&items[k]);
-            snprintf(items[k].id, sizeof items[k].id, "x:%d", i);
+            snprintf(items[k].id, sizeof items[k].id, "x:%d", i); /* NOSONAR: items sized 3 + sum(ncats + 1) */
             snprintf(items[k].title, sizeof items[k].title, "%s", a->base);
             snprintf(items[k].subtitle, sizeof items[k].subtitle, "Could not load this addon");
             items[k].is_folder = 1;
@@ -504,7 +504,7 @@ static void emit_root(evo_provider_items_cb cb, void *ud)
             ad_cat_t *ct = &a->cats[c];
             if (ct->needs_extra) continue;
             evo_provider_item_clear(&items[k]);
-            snprintf(items[k].id, sizeof items[k].id, "c:%d:%s:%s", i, ct->type, ct->id);
+            snprintf(items[k].id, sizeof items[k].id, "c:%d:%s:%s", i, ct->type, ct->id); /* NOSONAR: items sized 3 + sum(ncats + 1) */
             snprintf(items[k].title, sizeof items[k].title, "%s", ct->name);
             snprintf(items[k].subtitle, sizeof items[k].subtitle, "%s · %s", a->name, type_label(ct->type));
             items[k].is_folder = 1;
@@ -918,7 +918,7 @@ static int list_root_go(evo_provider_items_cb cb, void *ud)
             free(r);
         }
     }
-    fan_done_root(f);                    /* drops the hold; emits if nothing went out */
+    fan_done_root(f);                    /* drops the hold; emits if nothing went out */ /* NOSONAR: the root hold keeps f alive until here */
     return 0;
 }
 

@@ -52,7 +52,7 @@ int evo_websub_db_get(const char *key, char *out, int cap)
     if (!root) return 0;
     const cJSON *dl = cJSON_GetObjectItemCaseSensitive(root, "downloads");
     const cJSON *e = dl ? cJSON_GetObjectItemCaseSensitive(dl, key) : NULL;
-    int ok = cJSON_IsString(e) && e->valuestring && e->valuestring[0];
+    int ok = e && cJSON_IsString(e) && e->valuestring && e->valuestring[0];
     if (ok) snprintf(out, (size_t)cap, "%s", e->valuestring);
     cJSON_Delete(root);
     return ok;

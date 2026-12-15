@@ -93,7 +93,7 @@ static void trim(char *s)
         s[--n] = '\0';
     size_t lead = 0;
     while (s[lead] == ' ' || s[lead] == '\t') lead++;
-    if (lead) memmove(s, s + lead, n - lead + 1);
+    if (lead) memmove(s, s + lead, n - lead + 1); /* NOSONAR: lead <= n, moves the NUL too */
 }
 
 int xtream_init(void)

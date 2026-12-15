@@ -124,7 +124,7 @@ static void *check_thread(void *arg)
     cJSON *root = cJSON_ParseWithLength(body, len);
     free(body);
     const cJSON *tag = root ? cJSON_GetObjectItemCaseSensitive(root, "tag_name") : NULL;
-    if (!cJSON_IsString(tag) || !tag->valuestring) {
+    if (!tag || !cJSON_IsString(tag) || !tag->valuestring) {
         cJSON_Delete(root);
         set_state(EVO_UPD_FAILED, "GitHub answered with something unexpected");
         goto done;

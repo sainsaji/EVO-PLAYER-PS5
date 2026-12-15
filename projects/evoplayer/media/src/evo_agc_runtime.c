@@ -3758,7 +3758,7 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
             else
                 evo_boot_log("agc upscale: mode=%s net=%s src=%ux%u -> rect=%d,%d %dx%d "
                              "(image %dx%d, %.2fx) cap=%s",
-                             k_up_mode_name[mode],
+                             k_up_mode_name[mode], /* NOSONAR: mode is one of the 3 EVO_AGC_UPSCALE_* values */
                              mode != EVO_AGC_UPSCALE_AI ? "fsr1"
                              : net == 3 ? (g_agc_dev.up.bar_state > 0 && !agc_fx_plain_barrier()
                                                ? "fsrcnnx (wait barrier)"

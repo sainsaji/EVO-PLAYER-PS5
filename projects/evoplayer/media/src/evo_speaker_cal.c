@@ -35,9 +35,9 @@ static float clampf(float v, float lo, float hi)
 static void sanitize(evo_speaker_cal_t *c)
 {
     for (int i = 0; i < EVO_SPEAKER_CAL_CHANNELS; i++) {
-        /* NaN fails every comparison, so clampf would pass it through */
-        if (!(c->gain_db[i] == c->gain_db[i]))   c->gain_db[i] = 0.0f;
-        if (!(c->delay_ms[i] == c->delay_ms[i])) c->delay_ms[i] = 0.0f;
+        /* clampf would pass NaN through: every comparison with it is false */
+        if (isnan(c->gain_db[i])) c->gain_db[i] = 0.0f;
+        if (isnan(c->delay_ms[i])) c->delay_ms[i] = 0.0f;
         c->gain_db[i]  = clampf(c->gain_db[i], -EVO_SPEAKER_CAL_MAX_TRIM_DB,
                                 EVO_SPEAKER_CAL_MAX_TRIM_DB);
         c->delay_ms[i] = clampf(c->delay_ms[i], 0.0f, EVO_SPEAKER_CAL_MAX_DELAY_MS);

@@ -456,7 +456,7 @@ evo_smb_io_t *evo_smb_open(const char *url) {
     if (!url) return NULL;
 
     smb_parsed_url_t parsed;
-    if (parse_smb_url(url, &parsed) < 0) {
+    if (parse_smb_url(url, &parsed) < 0) { /* NOSONAR: branches differ when HAVE_LIBSMB2 is set */
         return NULL;
     }
 

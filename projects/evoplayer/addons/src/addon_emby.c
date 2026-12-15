@@ -122,7 +122,7 @@ int ms_load(ms_client_t *c)
 
     char line[1200];                     /* token= can be a long JWT */
     while (fgets(line, sizeof line, f)) {
-        line[strcspn(line, "\r\n")] = '\0';
+        line[strcspn(line, "\r\n")] = '\0'; /* NOSONAR: strcspn result < sizeof line */
         const char *v = strchr(line, '=');
         if (!v) continue;
         v++;
@@ -1393,7 +1393,7 @@ static long utf8_next(const unsigned char *s, int *len)
     if (!n) { *len = 1; return -1; }
     long cp = s[0] & (0x7F >> n);
     for (int i = 1; i < n; ++i) {
-        if ((s[i] & 0xC0) != 0x80) { *len = i; return -1; }
+        if ((s[i] & 0xC0) != 0x80) { *len = i; return -1; } /* NOSONAR: stops at the NUL: it is not a continuation byte */
         cp = (cp << 6) | (s[i] & 0x3F);
     }
     *len = n;
@@ -1522,7 +1522,7 @@ static void label_clean(const char *in, char *out, size_t cap)
     char tmp[512];
     size_t t = 0;
     const unsigned char *s = (const unsigned char *)in;
-    while (*s && t + 5 < sizeof tmp) {
+    while (*s && t + 5 < sizeof tmp) { /* NOSONAR: *s != 0 checked by the loop */
         int len;
         long cp = utf8_next(s, &len);
         if (cp == '\n') tmp[t++] = '|';
