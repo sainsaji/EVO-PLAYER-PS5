@@ -825,8 +825,19 @@ bool FileTransferService::recursiveDelete(const std::string& path) {
     struct stat st;
     if (stat(path.c_str(), &st) != 0) return true;
 
+    /* #342: say why a delete failed. EACCES/EPERM on a file another app owns
+     * means EVO was not lifted - see the "jailbreak: lift" line at launch. */
+    const auto failed = [&](const char* call) {
+        const int err = errno;
+        EVO_LOGW("transfer", "delete: %s('%s') failed errno=%d (uid %u, owner %u)", call,
+                 path.c_str(), err, static_cast<unsigned>(getuid()),
+                 static_cast<unsigned>(st.st_uid));
+        errno = err;
+        return false;
+    };
+
     if (!S_ISDIR(st.st_mode)) {
-        return unlink(path.c_str()) == 0;
+        return unlink(path.c_str()) == 0 || failed("unlink");
     }
 
     evo_dir_t* dir = evo_opendir(path.c_str());
@@ -840,7 +851,7 @@ bool FileTransferService::recursiveDelete(const std::string& path) {
         evo_closedir(dir);
     }
 
-    return rmdir(path.c_str()) == 0;
+    return rmdir(path.c_str()) == 0 || failed("rmdir");
 }
 
 bool FileTransferService::executeDelete(const std::string& path, bool isDir) {

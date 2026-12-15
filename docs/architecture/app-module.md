@@ -96,6 +96,15 @@ A first request can lose a timing race; `evo_jailbreak_poll()` keeps re-dropping
 it from the frame loop. Without a daemon there is no other route: USB and internal
 storage stay empty and EVO logs the warning after about 300 frames.
 
+An open `/data` is not a lifted process (#342). With ShadowMount's native mapping
+for a registered title, `/data` resolves at launch while EVO still runs as its own
+title uid without the daemon's caps, so deleting or moving another app's files (a
+torrent client's `/data` tree) fails with EACCES. So EVO drops one request even
+then (`sandbox already open - asking the daemon for caps+uid anyway`), and the
+frame loop watches for the daemon to take it without ever sleeping: re-dropped at
+most once a second, taken back after 5 tries. evo.log says which:
+`lift consumed ... uid A -> B daemon_saw=yes` or `lift not consumed ... daemon_saw=NO`.
+
 What follows from it:
 
 - **`evo_data_path()`** picks the data root at run time: `/data/evoplayer` once the
