@@ -44,6 +44,7 @@ grep -vE "alloc \[play\]|agc health|evo_opendir|pace:" output/triage.log | tail 
 | None of those, `large=` in the `alloc [play]` lines flat | Not network: the 128 MB read-ahead is full and the reader is idle, so the consumer stopped. |
 | `heartbeat decodes=` stops printing (every ~12 s) | The video decoder is no longer being fed. |
 | `pace: ... video_frames=0` but `presents` ~60/s | UI alive, video clock stopped. |
+| `stall: iter N ms (screen S)` | The frame loop froze for N ms on screen S; the largest phase, and inside `pumps` or `update` the largest call, is what blocked. `remotes` high right after an `evo-remote.sh` command is the dev tool itself. A `cover: extract ... lock wait` line just before it points at poster extraction. |
 | A seek request with no `SEEK_BEGIN` after it | The request never reached the demux thread (a hold, a deadlock, or a scrub that never committed). |
 | `status` still shows `scrub` after 40 s | A pad scrub never committed (fixed 2026-10-24 by the 3 s preview cap in `tickScrubAutoCommit`). |
 | `P8_03_PREBUFFER_DONE deadline packets=0` | The server delivered nothing for 5 s after a reopen: slow server, not a player bug. |

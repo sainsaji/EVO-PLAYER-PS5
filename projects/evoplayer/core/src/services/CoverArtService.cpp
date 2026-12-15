@@ -26,6 +26,7 @@ extern "C" {
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <chrono>
 
 namespace evo {
 
@@ -685,7 +686,27 @@ struct ExtractLock {
 };
 
 bool CoverArtService::extractVideoFrame(const std::string& videoPath, uint32_t* outPixels, int targetWidth, int targetHeight) {
+    /* #344: a poster grab over 250 ms is logged with how long it waited for
+     * the extract lock - a UI-thread caller (hero art, the browser preview)
+     * waits here while the worker decodes another file. Matches the "stall:"
+     * line's "screens" time. */
+    struct ExtractTimer {
+        using clk = std::chrono::steady_clock;
+        clk::time_point t0 = clk::now(), locked{};
+        const std::string& path;
+        explicit ExtractTimer(const std::string& p) : path(p) {}
+        ~ExtractTimer() {
+            const auto ms = [](clk::time_point a, clk::time_point b) {
+                return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+            };
+            const clk::time_point t1 = clk::now();
+            if (ms(t0, t1) > 250)
+                evo_boot_log("cover: extract %d ms (lock wait %d ms) %s", ms(t0, t1),
+                             ms(t0, locked), sanitizeUrl(path).c_str());
+        }
+    } timer(videoPath);
     ExtractLock extractLock;
+    timer.locked = ExtractTimer::clk::now();
     EVO_LOGI("cover", "extractVideoFrame: %s (%dx%d)", sanitizeUrl(videoPath).c_str(), targetWidth, targetHeight);
     evo_boot_log_flush();
 

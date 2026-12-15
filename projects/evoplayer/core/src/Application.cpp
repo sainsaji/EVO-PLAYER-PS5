@@ -1193,23 +1193,56 @@ struct PaceTrace {
     int slow_by[kPh] = {0};
     int iters = 0;
 
+    /* #344: the calls inside the update phase, timed one by one, because
+     * "update" is a bucket and the frozen-UI reports all land in it. */
+    /* 0-5 inside pumps: net, bundles, updater, remotes, webui, jailbreak;
+     * 6-10 inside update: anim, start, autosync, screens, cast. */
+    static constexpr int kSub = 11;
+    clk::time_point sub_t{};
+    double sub_cur[kSub] = {0};
+    int screen = -1;                       /* the screen the iteration ran on */
+    static constexpr double kStallMs = 250.0;
+
     void mark(int i) {
         const clk::time_point n = clk::now();
         if (ph_t != clk::time_point{}) ph_cur[i] += ms(ph_t, n);
         ph_t = n;
+        sub_t = n;
+    }
+    void sub(int k) {
+        const clk::time_point n = clk::now();
+        if (sub_t != clk::time_point{}) sub_cur[k] += ms(sub_t, n);
+        sub_t = n;
     }
     /* Loop top: close the previous iteration (the tail since present is
-     * phase 7) and charge it to its slowest phase if it overran 30 ms. */
+     * phase 7) and charge it to its slowest phase if it overran 30 ms.
+     *
+     * #344: in every screen, not just the player, an iteration over
+     * kStallMs logs where it went. A frozen UI never reaches present(), so
+     * the 5 s summary below goes silent exactly when it is needed; this line
+     * is written when the loop comes back. */
     void iter_begin() {
         mark(7);
+        double total = 0;
+        for (int i = 0; i < kPh; ++i) total += ph_cur[i];
+        if (total > kStallMs)
+            evo_boot_log("stall: iter %.0f ms (screen %d) | pumps %.0f input %.0f update %.0f"
+                         " decide %.0f fetch %.0f draw %.0f present %.0f tail %.0f"
+                         " | pumps: net %.0f bundles %.0f updater %.0f remotes %.0f webui %.0f"
+                         " jailbreak %.0f | update: anim %.0f start %.0f autosync %.0f"
+                         " screens %.0f cast %.0f",
+                         total, screen, ph_cur[0], ph_cur[1], ph_cur[2], ph_cur[3],
+                         ph_cur[4], ph_cur[5], ph_cur[6], ph_cur[7],
+                         sub_cur[0], sub_cur[1], sub_cur[2], sub_cur[3], sub_cur[4],
+                         sub_cur[5], sub_cur[6], sub_cur[7], sub_cur[8], sub_cur[9],
+                         sub_cur[10]);
+        for (double& v : sub_cur) v = 0;
         if (window == clk::time_point{}) {
             for (double& v : ph_cur) v = 0;
             return;
         }
-        double total = 0;
         int worst = 0;
         for (int i = 0; i < kPh; ++i) {
-            total += ph_cur[i];
             if (ph_cur[i] > ph_max[i]) ph_max[i] = ph_cur[i];
             if (ph_cur[i] > ph_cur[worst]) worst = i;
             ph_cur[i] = 0;
@@ -1224,18 +1257,37 @@ struct PaceTrace {
     static void add(double& sum, double& mx, double v) { sum += v; if (v > mx) mx = v; }
 
     void clear(clk::time_point now) {
-        const clk::time_point lp = last_present, pt = ph_t;
-        const int sf = since_frame;
-        double cur[kPh];
+        const clk::time_point lp = last_present, pt = ph_t, st = sub_t;
+        const int sf = since_frame, sc = screen;
+        double cur[kPh], sc_cur[kSub];
         for (int i = 0; i < kPh; ++i) cur[i] = ph_cur[i];
+        for (int i = 0; i < kSub; ++i) sc_cur[i] = sub_cur[i];
         *this = PaceTrace();
         window = now;
         last_present = lp;
         since_frame = sf;
         ph_t = pt;
+        sub_t = st;
+        screen = sc;
         for (int i = 0; i < kPh; ++i) ph_cur[i] = cur[i];
+        for (int i = 0; i < kSub; ++i) sub_cur[i] = sc_cur[i];
     }
-    void stop() { *this = PaceTrace(); }
+    /* Ends the playback summary. The per-iteration phase and update timers
+     * keep running (#344): every frame outside the player calls this, and
+     * wiping them left a frozen menu with no record. */
+    void stop() {
+        const clk::time_point pt = ph_t, st = sub_t;
+        const int sc = screen;
+        double cur[kPh], sc_cur[kSub];
+        for (int i = 0; i < kPh; ++i) cur[i] = ph_cur[i];
+        for (int i = 0; i < kSub; ++i) sc_cur[i] = sub_cur[i];
+        *this = PaceTrace();
+        ph_t = pt;
+        sub_t = st;
+        screen = sc;
+        for (int i = 0; i < kPh; ++i) ph_cur[i] = cur[i];
+        for (int i = 0; i < kSub; ++i) sub_cur[i] = sc_cur[i];
+    }
     void new_frame() {
         if (since_frame > 0) held[since_frame >= 5 ? 4 : since_frame - 1]++;
         since_frame = 0;
@@ -1390,10 +1442,12 @@ int Application::run() {
         }
 
         evo_net_poll();
+        g_pace.sub(0);    /* #344 pumps: net */
         /* #90: completed provider UI bundle refreshes. Next to evo_net_poll
          * because a refresh finishes inside one of its callbacks and this is
          * what turns that into a main-thread callback for the screen. */
         evo_bundle_poll();
+        g_pace.sub(1);    /* #344 pumps: bundles */
         /* #120: one background release check ~8 s after start-up, a toast if
          * there is a newer one. Never downloads without the user (Settings). */
         {
@@ -1445,11 +1499,14 @@ int Application::run() {
                 }
             }
         }
+        g_pace.sub(2);    /* #344 pumps: updater */
         if (!openingNextFile()) {
             evo_usb_remote_poll();
             evo_phone_remote_poll();   /* #238: commands from the phone remote page */
+            g_pace.sub(3);    /* #344 pumps: remotes (dev remote and phone page commands) */
             evo_webui_pump();   /* #101: the system browser, when a web UI is open */
             webui_playback_pump();
+            g_pace.sub(4);    /* #344 pumps: webui */
         }
 
         /* Non-blocking: wakes the log writer thread. This was a blocking
@@ -1517,6 +1574,7 @@ int Application::run() {
          * stalls and severe frame drops while streaming media from USB.
          */
 
+        g_pace.sub(5);    /* #344 pumps: jailbreak, log kick and the rest */
         g_pace.mark(0);   /* pumps: net, bundles, usb remote, web UI, jailbreak */
         // 1. Controller input & auto-repeat
         std::memset(&padData, 0, sizeof(padData));
@@ -1774,23 +1832,25 @@ int Application::run() {
                              static_cast<uint64_t>(tvNow.tv_usec);
             if (s_lastTickUs != 0) {
                 frameDeltaMs = static_cast<double>(nowUs - s_lastTickUs) / 1000.0;
-                /* #215: a frame this long is the UI frozen (no input, no
-                 * render); name the screen so the blocking call can be found. */
-                if (frameDeltaMs > 250.0)
-                    evo_boot_log("ui stall: %d ms (screen %d)", static_cast<int>(frameDeltaMs),
-                                 static_cast<int>(m_screenManager->getCurrentScreenId()));
+                /* A frame over 250 ms is logged as "stall:" with its phase
+                 * breakdown by PaceTrace::iter_begin (#215, #344). */
                 if (frameDeltaMs < 1.0)   frameDeltaMs = 1.0;
                 if (frameDeltaMs > 100.0) frameDeltaMs = 100.0;
             }
             s_lastTickUs = nowUs;
         }
         g_pace.mark(1);   /* input */
+        g_pace.screen = static_cast<int>(m_screenManager->getCurrentScreenId());
         evo::animation::AnimationManager::getInstance().update(frameDeltaMs);
+        g_pace.sub(6);    /* #344 update: anim */
         pollPlaybackStart();   /* #215 */
+        g_pace.sub(7);    /* #344 update: start */
         if (!openingNextFile()) {
             /* #102: a finished subtitle auto-sync is applied on this thread. */
             prospero_subtitle_autosync_pump();
+            g_pace.sub(8);    /* #344 update: autosync */
             m_screenManager->update(frameDeltaMs);
+            g_pace.sub(9);    /* #344 update: screens */
         }
 
         static int64_t s_last_pts = -1;
@@ -1815,6 +1875,7 @@ int Application::run() {
         if (m_castService) {
             m_castService->update(frameDeltaMs);
         }
+        g_pace.sub(10);   /* #344 update: cast */
         g_pace.mark(2);   /* update */
 
         // 3. Determine if graphics needs to render/present

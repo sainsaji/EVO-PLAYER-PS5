@@ -74,6 +74,8 @@ format is still checked.
 | `jellyfin:` `emby:` `xtream:` `iptv:` `stremio:` `nuvio:` `plex:` `bundle:` | provider sign-in, catalog and stream failures |
 | `ffmpeg:` | FFmpeg's own warnings and errors, at its own level |
 | `hui:` | the kit screens starting, or switched off |
+| `stall: iter N ms (screen S) \| ...` | a frame-loop pass over 250 ms in any screen, written when the loop comes back: the time per phase (pumps, input, update, decide, fetch, draw, present, tail), then the calls inside pumps (net, bundles, updater, remotes, webui, jailbreak) and inside update (anim, start, autosync, screens, cast). The biggest number names the blocking call (#344) |
+| `cover: extract N ms (lock wait M ms)` | a poster grab over 250 ms; a large lock wait means a UI-thread caller waited for the cover worker |
 | `CRASH signal=... addr=...` | written by the crash handler with raw I/O (async-signal-safe) |
 | `FATAL display:` / `FATAL boot:` | the app could not start: the GPU runtime did not come up (black screen, with a system notification giving the code), or `initialize` gave up. The boot lines just above it show the last step that finished (#198) |
 
