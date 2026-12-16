@@ -706,6 +706,7 @@ static int ca_bound(void)
 static void ca_lounge_reset(void)
 {
     s_screen_id[0] = s_lounge_token[0] = s_lounge_sid[0] = s_lounge_gsid[0] = 0;
+    s_screen_secret_q[0] = 0;
     s_lounge_rid = 1;
 }
 
@@ -742,6 +743,18 @@ static void cast_lounge_loop(void)
     TEST_ASSERT(ca_lounge_run(ca_bound), "bound");
     TEST_ASSERT(!strcmp(s_lounge_sid, "SID-77") && !strcmp(s_lounge_gsid, "GS-88") && s_lounge_aid == 0, "session ids");
     TEST_ASSERT(ca_last_has("RID=2&"), "rid counts up");
+    TEST_ASSERT(!ca_last_has("screenIdSecret"), "old plain id: no secret sent");
+
+    /* Dec 2026: the screen id comes with a secret (JSON); every bind carries it
+     * URL-encoded, or YouTube answers 403 "Invalid or missing screen id secret". */
+    ca_lounge_reset();
+    ca_set(CA_SCREEN, "GET", "/api/lounge/pairing/generate_screen_id", 200,
+           "{\"screenId\":\"9313d90ea5d7\",\"screenIdSecret\":\"Ab+c/d=\"}");
+    TEST_ASSERT(ca_lounge_run(ca_bound), "bound with a secret");
+    TEST_ASSERT(!strcmp(s_screen_id, "9313d90ea5d7") && !strcmp(s_screen_secret_q, "Ab%2Bc%2Fd%3D"),
+                "secret kept, encoded");
+    TEST_ASSERT(ca_last_has("&screenIdSecret=Ab%2Bc%2Fd%3D&enforce_screen_id_secret_validation=true"),
+                "bind carries the secret");
 
     ca_lounge_reset();
     TEST_PASS();

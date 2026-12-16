@@ -69,6 +69,39 @@ static evo_cast_kv_t   s_add_data[MAX_ADDITIONAL_DATA];
 static int             s_add_data_count = 0;
 
 static char            s_screen_id[128] = {0};
+/* Since December 2026 YouTube refuses a LOUNGE_SCREEN bind without the secret
+ * generate_screen_id hands out with the screen id ("Invalid or missing screen
+ * id secret", 403). Kept URL-encoded: it is base64 and goes into query strings. */
+static char            s_screen_secret_q[256] = {0};
+
+static void lounge_url_encode(const char *in, char *out, size_t cap)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    size_t o = 0;
+    if (!cap) return;
+    for (; in && *in && o + 4 < cap; ++in) {
+        unsigned char c = (unsigned char)*in;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out[o++] = (char)c;
+        } else {
+            out[o++] = '%';
+            out[o++] = hex[c >> 4];
+            out[o++] = hex[c & 15];
+        }
+    }
+    out[o] = '\0';
+}
+
+/* The secret parameters every LOUNGE_SCREEN bind carries; "" without one.
+ * Call with s_cast_lock held or on a copy taken under it. */
+static void lounge_secret_params(char *out, size_t cap)
+{
+    if (s_screen_secret_q[0])
+        snprintf(out, cap, "&screenIdSecret=%s&enforce_screen_id_secret_validation=true", s_screen_secret_q);
+    else if (cap)
+        out[0] = '\0';
+}
 static char            s_lounge_token[512] = {0};
 static char            s_lounge_sid[128] = {0};
 static char            s_lounge_gsid[128] = {0};
@@ -1060,6 +1093,8 @@ static int lounge_send_command(const char *cmd, const char *extra_params)
     int rid = s_lounge_rid++;
     int ofs = s_lounge_ofs++;
     int aid = s_lounge_aid;
+    char secp[320];
+    lounge_secret_params(secp, sizeof(secp));
     pthread_mutex_unlock(&s_cast_lock);
 
     if (!sid[0] || !tok[0]) {
@@ -1067,11 +1102,11 @@ static int lounge_send_command(const char *cmd, const char *extra_params)
         return -1;
     }
 
-    char url[1024];
+    char url[1536];
     long now_ms = (long)time(NULL) * 1000;
     snprintf(url, sizeof(url),
-        "https://www.youtube.com/api/lounge/bc/bind?device=LOUNGE_SCREEN&id=%s&name=%s&loungeIdToken=%s&VER=8&SID=%s&RID=%d&AID=%d&gsessionid=%s&zx=%ld",
-        dev_id, "EVO%20Player", tok, sid, rid, aid, gsid, now_ms);
+        "https://www.youtube.com/api/lounge/bc/bind?device=LOUNGE_SCREEN&id=%s&name=%s&loungeIdToken=%s&VER=8&SID=%s&RID=%d&AID=%d&gsessionid=%s&zx=%ld%s",
+        dev_id, "EVO%20Player", tok, sid, rid, aid, gsid, now_ms, secp);
 
     char body[1024];
     snprintf(body, sizeof(body),
@@ -1469,9 +1504,23 @@ static void *lounge_thread(void *arg)
 
         if (!has_sid) {
             char *body = NULL; size_t len = 0; int status = 0;
-            int rc = evo_net_http_get_sync("https://www.youtube.com/api/lounge/pairing/generate_screen_id",
+            int rc = evo_net_http_get_sync("https://www.youtube.com/api/lounge/pairing/generate_screen_id"
+                                           "?enable_screen_id_secret_generation=true",
                                            NULL, 0, &body, &len, &status);
-            if (rc == EVO_NET_OK && status == 200 && body && len > 0) {
+            cJSON *gen = (rc == EVO_NET_OK && status == 200 && body) ? cJSON_Parse(body) : NULL;
+            cJSON *gid = gen ? cJSON_GetObjectItemCaseSensitive(gen, "screenId") : NULL;
+            cJSON *gsec = gen ? cJSON_GetObjectItemCaseSensitive(gen, "screenIdSecret") : NULL;
+            if (cJSON_IsString(gid) && gid->valuestring[0]) {
+                pthread_mutex_lock(&s_cast_lock);
+                snprintf(s_screen_id, sizeof(s_screen_id), "%s", gid->valuestring);
+                s_screen_secret_q[0] = '\0';
+                if (cJSON_IsString(gsec))
+                    lounge_url_encode(gsec->valuestring, s_screen_secret_q, sizeof(s_screen_secret_q));
+                pthread_mutex_unlock(&s_cast_lock);
+                evo_log("cast: Lounge screen_id acquired: %s (secret %s)", gid->valuestring,
+                        s_screen_secret_q[0] ? "yes" : "NO - binds will be refused");
+            } else if (rc == EVO_NET_OK && status == 200 && body && len > 0) {
+                /* Old answer: a bare id in quotes, no secret. */
                 char *p = body;
                 while (*p == ' ' || *p == '\r' || *p == '\n' || *p == '"') p++;
                 char *end = p + strlen(p);
@@ -1482,6 +1531,7 @@ static void *lounge_thread(void *arg)
                 pthread_mutex_unlock(&s_cast_lock);
                 evo_log("cast: Lounge screen_id acquired: %s", p);
             }
+            if (gen) cJSON_Delete(gen);
             if (body) free(body);
             if (!s_running || !s_lounge_running) break;
             pthread_mutex_lock(&s_cast_lock);
@@ -1545,13 +1595,15 @@ static void *lounge_thread(void *arg)
         if (!has_bsid) {
             pthread_mutex_lock(&s_cast_lock);
             int bind_rid = s_lounge_rid++;
+            char secp[320];
+            lounge_secret_params(secp, sizeof(secp));
             pthread_mutex_unlock(&s_cast_lock);
 
-            char url[1024];
+            char url[1536];
             long now_ms = (long)time(NULL) * 1000;
             snprintf(url, sizeof(url),
-                "https://www.youtube.com/api/lounge/bc/bind?device=LOUNGE_SCREEN&id=%s&name=%s&loungeIdToken=%s&VER=8&RID=%d&zx=%ld",
-                s_device_id, "EVO%20Player", cur_tok, bind_rid, now_ms);
+                "https://www.youtube.com/api/lounge/bc/bind?device=LOUNGE_SCREEN&id=%s&name=%s&loungeIdToken=%s&VER=8&RID=%d&zx=%ld%s",
+                s_device_id, "EVO%20Player", cur_tok, bind_rid, now_ms, secp);
 
             char hdr_token[600];
             snprintf(hdr_token, sizeof(hdr_token), "X-YouTube-LoungeId-Token: %s", cur_tok);
@@ -1595,18 +1647,20 @@ static void *lounge_thread(void *arg)
         }
 
         /* Step 4: Long-poll channel for commands using direct streaming */
-        char poll_url[1024];
+        char poll_url[1536];
         long now_ms = (long)time(NULL) * 1000;
         pthread_mutex_lock(&s_cast_lock);
         char session_sid[128], session_gsid[128];
         snprintf(session_sid, sizeof(session_sid), "%s", s_lounge_sid);
         snprintf(session_gsid, sizeof(session_gsid), "%s", s_lounge_gsid);
         int cur_aid = s_lounge_aid;
+        char secp[320];
+        lounge_secret_params(secp, sizeof(secp));
         pthread_mutex_unlock(&s_cast_lock);
 
         snprintf(poll_url, sizeof(poll_url),
-            "https://www.youtube.com/api/lounge/bc/bind?device=LOUNGE_SCREEN&id=%s&name=%s&loungeIdToken=%s&VER=8&RID=rpc&SID=%s&CI=0&AID=%d&gsessionid=%s&TYPE=xmlhttp&zx=%ld",
-            s_device_id, "EVO%20Player", cur_tok, session_sid, cur_aid, session_gsid, now_ms);
+            "https://www.youtube.com/api/lounge/bc/bind?device=LOUNGE_SCREEN&id=%s&name=%s&loungeIdToken=%s&VER=8&RID=rpc&SID=%s&CI=0&AID=%d&gsessionid=%s&TYPE=xmlhttp&zx=%ld%s",
+            s_device_id, "EVO%20Player", cur_tok, session_sid, cur_aid, session_gsid, now_ms, secp);
 
         int ret = lounge_listen_channel(poll_url, cur_tok, screen_on_chunk, &s_lounge_running);
         if (!s_running || !s_lounge_running) break;
