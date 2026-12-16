@@ -6,8 +6,22 @@ it into `PPSA99039.ffpfsc`, and put that image in `/data/homebrew/` with
 installed with `sceAppInstUtil`, hbldr launches) were dropped: they reach none of
 the features that need an app module ([../architecture/app-module.md](../architecture/app-module.md)).
 `scripts/package-pkg.sh` is a leftover from that era; it is not part of any
-workflow, and a signed fPKG needs Sony's licensed `prospero-pub-cmd`, which this
-repo does not have ([../proprietary.md](../proprietary.md)).
+workflow ([../proprietary.md](../proprietary.md)).
+
+Releases also carry `PPSA99039.pkg`, a fake-signed PS5 package of the same app
+folder, built by `package-app.sh --pkg` with
+[ps5-pkgkit](https://github.com/BlackBearRevived/ps5-pkgkit) (pinned by version
+and sha256 in `scripts/setup-pkgkit.sh`). It is installed with a package
+installer, not mounted by ShadowMount, but EVO still needs something on the
+console to unjail it at launch: with ShadowMount stopped and no daemon
+answering, a `.pkg` EVO opens without USB or `/data` access. Tested on a PS5 Pro
+(FW 13.60) with ShadowMount running: installs, launches, plays, closes.
+
+Installing it from a script: FW 13.60 refuses a console file path
+(`0x80B2116F`) and the console web server's `/fs` URL (`0x80F00100`, no Range
+support). `sceAppInstUtilInstallByPackage` accepts an HTTP URL with Range
+support, and its metadata struct must be 0x70 bytes with a zeroed tail after
+`icon_url` (a non-zero tail sends it down the patch path).
 
 ```bash
 docker compose run --rm ps5-dev ./scripts/package-app.sh --ffpfsc --usb-remote
@@ -24,6 +38,7 @@ bounded hardware cycle are in [../console/hardware-cycle.md](../console/hardware
 |---|---|
 | `--ffpfsc` | also PFS-pack the app folder into `output/app/PPSA99039.ffpfsc` with MkPFS |
 | `--zip` | also write `PPSA99039.zip`, the folder-title archive (the layout Kodi PS5 uses) |
+| `--pkg` | also write `output/app/PPSA99039.pkg`, a fake-signed package built and verified by ps5-pkgkit (needs Python 3.11+; about 5 minutes). Stops the build on failure |
 | `--usb-remote` | add the scriptable FTP dev remote (`evo_cmd`, `evo_status`, `evo_ui.json`, verbose decoder log). **Always use it for testing; off in releases** |
 | `--pro-memory` | set `attribute3` bit 22 in the packaged `param.json` only, so a PS5 Pro gives the app about 1.2 GiB more direct memory (#143) |
 | `--virtual-keyboard` | debug: always use EVO's own keyboard, never the system IME that the dev remote can neither press nor see |

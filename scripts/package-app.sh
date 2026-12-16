@@ -10,6 +10,9 @@
 #                                             ProsperoLight (needs MkPFS)
 #   ./scripts/package-app.sh --zip            emit a folder-title ZIP archive,
 #                                             matching Kodi PS5's packaging
+#   ./scripts/package-app.sh --pkg            also emit a fake-signed PS5
+#                                             package (.pkg) with ps5-pkgkit,
+#                                             like ProsperoLight
 #   ./scripts/package-app.sh --usb-remote     + the scriptable FTP dev remote
 #                                             (/mnt/usb0/evo_cmd + evo_status +
 #                                             verbose vdec log) — off in release
@@ -45,6 +48,7 @@ MODE="player"
 REBUILD_LIBC=0
 FFPFSC=0
 ZIP=0
+PKG=0
 USB_REMOTE=0
 PRO_MEMORY=0
 BREADCRUMBS=0
@@ -67,6 +71,7 @@ while (( $# )); do
         --rebuild-libc) REBUILD_LIBC=1 ;;
         --ffpfsc)       FFPFSC=1 ;;
         --zip)          ZIP=1 ;;
+        --pkg)          PKG=1 ;;
         --usb-remote)   USB_REMOTE=1 ;;   # dev: /mnt/usb0/evo_cmd + evo_status + verbose vdec log
         --pro-memory)   PRO_MEMORY=1 ;;   # #143: set attribute3 bit 22 so a PS5 Pro gives the app ~1.2 GiB more direct memory
         --breadcrumbs)  BREADCRUMBS=1 ;;  # #51: bring back the on-screen boot-trace popups
@@ -82,7 +87,7 @@ while (( $# )); do
         --no-native-secondary-4k) NO_NATIVE_SECONDARY_4K=1 ;;               # #41: escape hatch — HEVC/VP9 stay on but drop to 1080p, rollback to pre-2026-09-11 4K behaviour
         --native-10bit)         NATIVE_10BIT=1; NO_NATIVE_10BIT=0 ;;        # #41 Phase D: HEVC Main10 + VP9 Profile 2 resident decoders — ON BY DEFAULT, so this flag is a no-op kept for back-compat and for scripts that state it explicitly
         --no-native-10bit)      NO_NATIVE_10BIT=1; NATIVE_10BIT=0 ;;        # #41 Phase D escape hatch — 10-bit stays on the FFmpeg CPU path. Try this first if thumbnail/poster decode fails to allocate: Phase D's two slots left ~3 MB of flex memory free AT BOOT on 2026-09-11
-        -h|--help)      sed -n '2,39p' "$0"; exit 0 ;;
+        -h|--help)      sed -n '2,42p' "$0"; exit 0 ;;
         *) die "unknown option: $1 (try --help)" ;;
     esac
     shift
@@ -96,6 +101,7 @@ if ! in_container; then
     (( REBUILD_LIBC )) && FWD+=(--rebuild-libc)
     (( FFPFSC ))       && FWD+=(--ffpfsc)
     (( ZIP ))          && FWD+=(--zip)
+    (( PKG ))          && FWD+=(--pkg)
     (( USB_REMOTE ))   && FWD+=(--usb-remote)
     (( PRO_MEMORY ))   && FWD+=(--pro-memory)
     (( BREADCRUMBS ))  && FWD+=(--breadcrumbs)
@@ -757,6 +763,27 @@ if (( ZIP )); then
     python3 "${REPO_ROOT}/tools/package_zip.py" "${APPDIR}" "${ZIP_IMG}" "${TITLE_ID}" \
         && ok "zip: ${ZIP_IMG#"${REPO_ROOT}/"}  ($(stat -c %s "${ZIP_IMG}") bytes)" \
         || warn "ZIP packaging failed"
+fi
+
+# ---------------------------------------------------------------------------
+# 11. Optional: a fake-signed PS5 package (.pkg) of the same folder, built and
+#     verified by ps5-pkgkit (scripts/setup-pkgkit.sh). Installed with a
+#     package installer instead of ShadowMount; EVO still needs the console's
+#     jailbreak setup to unjail it at launch. ps5-pkgkit re-signs eboot.bin
+#     and libc.prx inside the package only (it writes the content ID into
+#     them); the folder above is left untouched. Unlike --ffpfsc/--zip a
+#     failure here stops the build: nobody asks for a .pkg by accident.
+# ---------------------------------------------------------------------------
+if (( PKG )); then
+    begin "packaging ${TITLE_ID}.pkg (ps5-pkgkit)"
+    PKGKIT="$("${SCRIPTS_DIR}/setup-pkgkit.sh")" \
+        || die "ps5-pkgkit unavailable (needs python3 3.11+, python3-venv and network on first run)"
+    PKG_IMG="${APP_OUT}/${TITLE_ID}.pkg"
+    rm -f -- "${PKG_IMG}"
+    "${PKGKIT}" build "${APPDIR}" -o "${PKG_IMG}" --level fast \
+        || die "ps5-pkgkit build failed"
+    "${PKGKIT}" verify "${PKG_IMG}" || die "ps5-pkgkit verify failed for ${PKG_IMG}"
+    ok "pkg: ${PKG_IMG#"${REPO_ROOT}/"}  ($(stat -c %s "${PKG_IMG}") bytes)"
 fi
 
 echo ""

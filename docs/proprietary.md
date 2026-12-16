@@ -52,8 +52,11 @@ proprietary/tools/prospero-pub-cmd
 ```
 
 `scripts/package-pkg.sh` (an unused leftover) checks for it and **refuses with a clear
-message** when it is absent. EVO ships as a `.ffpfsc` image ([build/packaging.md](build/packaging.md)),
-which does not need it at all.
+message** when it is absent. EVO does not need it: the `.ffpfsc` image needs no
+signing tool, and the fake-signed `.pkg` (`package-app.sh --pkg`) is built by
+ps5-pkgkit, an open-source (GPL-3.0-or-later) Python tool fetched at build time
+and pinned by sha256 in `scripts/setup-pkgkit.sh`
+([build/packaging.md](build/packaging.md)).
 
 ## Fail loudly, never substitute
 

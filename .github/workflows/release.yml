@@ -37,7 +37,9 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Two ps5-pkgkit builds (Kraken compression, ~5 min each on a 16-thread
+    # PC, several times that on a 4-core runner) on top of FFmpeg + two builds.
+    timeout-minutes: 150
 
     steps:
       - uses: actions/checkout@v7
@@ -121,12 +123,15 @@ jobs:
           # it from build-ffmpeg.sh --install in a persistent volume, so CI has
           # to build and install it into this container before packaging.
           # Second build is the Pro-memory package (#143): same source, only
-          # attribute3 bit 22 differs. The standard files go back into
-          # output/app afterwards so the verify step checks the standard image.
+          # attribute3 bit 22 differs. --pkg adds the fake-signed .pkg of each
+          # (ps5-pkgkit, pinned in scripts/setup-pkgkit.sh); package-app.sh
+          # stops the build if ps5-pkgkit's own verify fails. The standard
+          # files go back into output/app afterwards so the verify step checks
+          # the standard image.
           docker run --rm -v "$PWD:/workspace" -w /workspace \
             -e TITLE_ID="${{ env.TITLE_ID }}" \
             evo-player/ps5-dev:release bash -lc \
-            './scripts/build-ffmpeg.sh --profile minimal --install && ./scripts/package-app.sh --ffpfsc --zip && mkdir -p output/pro && cp output/app/${TITLE_ID}.ffpfsc output/pro/standard.ffpfsc && cp output/app/${TITLE_ID}.zip output/pro/standard.zip && ./scripts/package-app.sh --ffpfsc --pro-memory && cp output/app/${TITLE_ID}.ffpfsc output/pro/pro.ffpfsc && cp output/pro/standard.ffpfsc output/app/${TITLE_ID}.ffpfsc && cp output/pro/standard.zip output/app/${TITLE_ID}.zip'
+            './scripts/build-ffmpeg.sh --profile minimal --install && ./scripts/package-app.sh --ffpfsc --zip --pkg && mkdir -p output/pro && cp output/app/${TITLE_ID}.ffpfsc output/pro/standard.ffpfsc && cp output/app/${TITLE_ID}.zip output/pro/standard.zip && cp output/app/${TITLE_ID}.pkg output/pro/standard.pkg && ./scripts/package-app.sh --ffpfsc --pkg --pro-memory && cp output/app/${TITLE_ID}.ffpfsc output/pro/pro.ffpfsc && cp output/app/${TITLE_ID}.pkg output/pro/pro.pkg && cp output/pro/standard.ffpfsc output/app/${TITLE_ID}.ffpfsc && cp output/pro/standard.zip output/app/${TITLE_ID}.zip && cp output/pro/standard.pkg output/app/${TITLE_ID}.pkg'
 
       # Independent checks on top of what package-app.sh already asserts
       # while building (titleId/version format, MkPFS "Errors: 0") - a
@@ -195,6 +200,8 @@ jobs:
           cp "output/app/${TITLE_ID}.ffpfsc" "dist/EVOPlayer-${T}-${TITLE_ID}.ffpfsc"
           cp "output/pro/pro.ffpfsc" "dist/EVOPlayer-${T}-${TITLE_ID}-pro.ffpfsc"
           cp "output/app/${TITLE_ID}.zip" "dist/EVOPlayer-${T}-${TITLE_ID}.zip"
+          cp "output/app/${TITLE_ID}.pkg" "dist/EVOPlayer-${T}-${TITLE_ID}.pkg"
+          cp "output/pro/pro.pkg" "dist/EVOPlayer-${T}-${TITLE_ID}-pro.pkg"
           ( cd dist && sha256sum * > SHA256SUMS.txt )
           ls -la dist
 
@@ -227,7 +234,9 @@ jobs:
           cat >> dist/NOTES.md <<'EOF'
           ## Install — start here
 
-          Choose either the **`.ffpfsc`** image or the **`.zip`** archive:
+          Choose the **`.ffpfsc`** image, the **`.zip`** archive or the
+          **`.pkg`** package. Install only one of them: all three register the
+          same title (PPSA99039).
 
           ### Option A: PFS Image (`.ffpfsc`)
 
@@ -246,6 +255,8 @@ jobs:
              **EVO Player from the Games row**.
 
           ### Standard or Pro memory build
+
+          The same split applies to the `.pkg` (`-pro.pkg` for a Pro).
 
           * **`EVOPlayer-*-PPSA99039.ffpfsc`** is the standard build. Use it on a
             base PS5. It is the only build tested there.
@@ -266,6 +277,22 @@ jobs:
              (creates `/data/homebrew/PPSA99039/`).
           2. Register the title with **ShadowMountPlus** (or your preferred
              homebrew launcher) and launch **EVO Player from the Games row**.
+
+          ### Option C: Package (`.pkg`)
+
+          **Download `EVOPlayer-*-PPSA99039.pkg`** (or `-pro.pkg` for a PS5
+          Pro, see above). A fake-signed PS5 package of the same app, built
+          with [ps5-pkgkit](https://github.com/BlackBearRevived/ps5-pkgkit).
+
+          1. Remove any other copy of EVO first (a `PPSA99039.ffpfsc` or
+             `PPSA99039/` folder in `/data/homebrew/`).
+          2. Install it with a PS5 package installer (for example ps5upload or
+             etaHEN's package installer). It shows up on the home screen like
+             any installed app.
+          3. EVO still needs your jailbreak setup to unjail it when it starts,
+             or it cannot reach your USB drive or its settings. It was tested
+             with **ShadowMountPlus running**; with nothing to unjail it, EVO
+             opens but cannot read your media.
 
           Never stack launches — PS button to close a running EVO before
           relaunching (deploying/launching over a live instance risks a
@@ -309,6 +336,7 @@ jobs:
           path: |
             dist/EVOPlayer-*.ffpfsc
             dist/EVOPlayer-*.zip
+            dist/EVOPlayer-*.pkg
             dist/SHA256SUMS.txt
             dist/NOTES.md
           if-no-files-found: error
@@ -326,4 +354,5 @@ jobs:
           files: |
             dist/EVOPlayer-*.ffpfsc
             dist/EVOPlayer-*.zip
+            dist/EVOPlayer-*.pkg
             dist/SHA256SUMS.txt
