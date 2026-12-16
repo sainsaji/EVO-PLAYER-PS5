@@ -88,6 +88,7 @@ public:
 private:
     void initBrowserStateMachine();
     void rebuildItems();
+    void addRecordingItems();   /* source 5: the PS5's own video captures */
     void navigate(int delta);
     void jumpPage(int direction);
     void jumpLetter(int direction);

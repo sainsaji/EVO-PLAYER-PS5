@@ -11,7 +11,10 @@
 #include <unistd.h>
 #include <fcntl.h>
 
+#include <pthread.h>
+
 #include "evo_boot_trace.h"   /* evo_bt() - notification + klog */
+#include "evo_elfldr.h"
 
 /*
  * PS5-Lapy-JB-Daemon (and etaHEN) jailbreak-on-demand, file-drop form:
@@ -97,6 +100,72 @@ static void lift_start(void)
            s_lift == LIFT_PENDING ? "dropped" : "FAILED");
 }
 
+/*
+ * Self-elevation: when no daemon gave EVO root (the request is "consumed" by
+ * something that changes nothing, or nobody takes it), EVO sends its own
+ * one-shot helper (helpers/evo_elevate.c) to the ELF loader. It gives this
+ * process uid/gid 0 + caps and mounts the console's video captures
+ * (/user/av_contents/video) read-only into EVO's sandbox. The request is the
+ * pid in /data/evoplayer/evo_elevate_req plus a marker in EVO's own
+ * /download0, by which the helper finds this sandbox. Runs on its own thread.
+ */
+extern const unsigned char evo_elevate_helper_elf[];
+extern const size_t evo_elevate_helper_elf_len;
+
+#define ELEVATE_REQ  "/data/evoplayer/evo_elevate_req"
+#define ELEVATE_DONE "/data/evoplayer/evo_elevate_done"
+
+static void *self_elevate_thread(void *arg)
+{
+    (void)arg;
+    char marker[64];
+    snprintf(marker, sizeof marker, "/download0/evo_elevate_%d", (int)getpid());
+    int fd = open(marker, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0)
+        close(fd);
+    unlink(ELEVATE_DONE);
+    fd = open(ELEVATE_REQ, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        char body[24];
+        int n = snprintf(body, sizeof body, "%d\n", (int)getpid());
+        if (write(fd, body, (size_t)n) != n)
+            evo_bt("jailbreak: self-elevation request short write");
+        close(fd);
+    }
+    int sent = evo_elfldr_send(evo_elevate_helper_elf, evo_elevate_helper_elf_len, 10000);
+    char result[64] = "";
+    for (int i = 0; i < 50 && sent == 0; i++) {
+        usleep(100 * 1000);
+        int rfd = open(ELEVATE_DONE, O_RDONLY);
+        if (rfd >= 0) {
+            ssize_t r = read(rfd, result, sizeof result - 1);
+            close(rfd);
+            if (r > 0) {
+                result[r] = 0;
+                char *nl = strchr(result, '\n');
+                if (nl) *nl = 0;
+                break;
+            }
+        }
+    }
+    unlink(marker);
+    evo_bt("jailbreak: self-elevation sent=%s uid=%u /user/av_contents/video=%s helper='%s'",
+           sent == 0 ? "yes" : "NO (ELF loader not answering)", (unsigned)getuid(),
+           access("/user/av_contents/video", R_OK) == 0 ? "visible" : "missing", result);
+    return NULL;
+}
+
+static void maybe_self_elevate(void)
+{
+    static int started = 0;
+    if (started || getuid() == 0)
+        return;
+    started = 1;
+    pthread_t th;
+    if (pthread_create(&th, NULL, self_elevate_thread, NULL) == 0)
+        pthread_detach(th);
+}
+
 /* Two syscalls a call at most; never sleeps. */
 static void lift_poll(uint64_t now)
 {
@@ -107,6 +176,7 @@ static void lift_poll(uint64_t now)
         evo_bt("jailbreak: lift consumed pid=%d uid %u -> %u daemon_saw=yes (after %d request%s)",
                (int)getpid(), s_lift_uid0, (unsigned)getuid(), s_lift_drops,
                s_lift_drops == 1 ? "" : "s");
+        maybe_self_elevate();   /* "consumed" without a uid change: do it ourselves */
         return;
     }
     if (now - s_lift_drop_ms < JB_LIFT_WAIT_MS)
@@ -119,6 +189,7 @@ static void lift_poll(uint64_t now)
         evo_bt("jailbreak: lift not consumed pid=%d uid=%u daemon_saw=NO after %d requests - "
                "files other apps own cannot be deleted or moved",
                (int)getpid(), (unsigned)getuid(), s_lift_drops);
+        maybe_self_elevate();
         return;
     }
     if (drop_request()) {

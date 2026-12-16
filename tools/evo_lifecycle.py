@@ -53,6 +53,10 @@ STATUS = "/mnt/usb0/evo_status"
 
 STARTED = f"[GAME] started: {TID}"
 RELEASED = f"[LINK] runtime layers released: {TID}"
+# ShadowMount 1.7beta12 logs a title's exit this way instead (the process is
+# gone and its sandbox mounts are already undone; it only keeps the slot for a
+# relaunch of the same app). Counts as released.
+EXITED = f"[GAME] process exited, awaiting same-app handoff: {TID}"
 INSTALLED = f"NOTIFY: installed game {TID}"
 MOUNTED = f"[LINK] mount.lnk created: /user/app/{TID}/mount.lnk"
 MOUNT_READY = f"[SHELLCORE] launch mount ready: {TID}"
@@ -128,7 +132,7 @@ def slot(text):
     # the unmount comes BEFORE the title's next start, so it never hides a
     # live start.
     s = text.rfind(STARTED)
-    r = max(text.rfind(RELEASED), text.rfind(IMAGE_CHECKED))
+    r = max(text.rfind(RELEASED), text.rfind(EXITED), text.rfind(IMAGE_CHECKED))
     if s < 0:
         return "FREE" if r >= 0 else "UNKNOWN"
     return "FREE" if r > s else "RESIDENT"
@@ -152,7 +156,7 @@ def coldboot(text):
     if at < 0:
         return "NO"
     boot = text[at:]
-    return "NO" if (STARTED in boot or RELEASED in boot) else "COLDBOOT"
+    return "NO" if (STARTED in boot or RELEASED in boot or EXITED in boot) else "COLDBOOT"
 
 
 def hookfresh(text):
@@ -177,9 +181,10 @@ def foreign(text):
     # nothing started before it is still running. A game's own exit leaves
     # "finalizing stopped application", with no "runtime layers released".
     pattern = (r"\[GAME\] started: (\S+)|runtime layers released: (\S+)"
-               r"|finalizing stopped application: (\S+)|(\[STARTUP\] scanner startup sync begin)")
+               r"|finalizing stopped application: (\S+)|(\[STARTUP\] scanner startup sync begin)"
+               r"|process exited, awaiting same-app handoff: (\S+)")
     for m in re.finditer(pattern, text):
-        started, released = m.group(1), m.group(2) or m.group(3)
+        started, released = m.group(1), m.group(2) or m.group(3) or m.group(5)
         if m.group(4):
             running.clear()
         elif started and started != TID and started not in running:
@@ -250,7 +255,7 @@ def main(argv):
         elif cmd == "wait-started":
             print(wait_for(int(argv[2]), int(argv[3]), (STARTED,), "STARTED"))
         elif cmd == "wait-released":
-            print(wait_for(int(argv[2]), int(argv[3]), (RELEASED,), "RELEASED"))
+            print(wait_for(int(argv[2]), int(argv[3]), (RELEASED, EXITED), "RELEASED"))
         elif cmd == "wait-hooks":
             print(wait_for(int(argv[2]), int(argv[3]), (HOOKED,), "HOOKED"))
         elif cmd == "wait-parked":

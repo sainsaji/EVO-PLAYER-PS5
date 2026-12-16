@@ -16,7 +16,10 @@
 #include "evo_toast.h"
 #include "evo_smb_io.h"
 #include "evo_boot_log.h"
+#include "evo_readdir.h"
+#include "cJSON.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <cctype>
@@ -596,6 +599,12 @@ void BrowserScreen::handleActionNewFolder(const std::string& folderName) {
 }
 
 void BrowserScreen::openActionMenu() {
+    /* Recordings are the PS5's own captures: copy/move/delete here would leave
+     * the console's Media Gallery pointing at files that are gone. */
+    if (m_activeSource == 5) {
+        evo_feedback(EVO_FB_BOUNDARY);
+        return;
+    }
     if (m_activeSource == 2 && m_networkShareId.empty()) {
         if (m_focusPane == BrowserFocusPane::Grid && m_selectedIndex >= 0 && m_selectedIndex < static_cast<int>(m_items.size())) {
             const auto& item = m_items[m_selectedIndex];
@@ -1289,15 +1298,194 @@ void BrowserScreen::rebuildItems() {
             }
             m_items.push_back(std::move(item));
         }
+    } else if (m_activeSource == 5) {
+        addRecordingItems();
     }
 
     applyFolderFilter();
+}
+
+/* ---- Recordings: the PS5's own video captures ----
+ *
+ * The console saves every video clip as
+ *   /user/av_contents/video/<capturing app>/<title id>/<folder>/<YYYYMMDD_HHMMSS_n>.webm (or .mp4)
+ * with a <same name>.meta JSON beside it (segmentInfo.mediaTime gives the
+ * length in ms). The game's name is in /user/appmeta/<title id>/param.json.
+ * docs/ui/recordings.md. */
+namespace {
+
+const char* const kCaptureRoot = "/user/av_contents/video";
+
+std::string readSmallFile(const std::string& path, size_t cap) {
+    std::string out;
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return out;
+    char buf[4096];
+    size_t n;
+    while (out.size() < cap && (n = std::fread(buf, 1, sizeof buf, f)) > 0)
+        out.append(buf, n);
+    std::fclose(f);
+    return out;
+}
+
+/* "Grand Theft Auto VI" for PPSA38500; the title id when there is no name. */
+std::string captureAppName(const std::string& titleId) {
+    static std::map<std::string, std::string> s_names;
+    auto it = s_names.find(titleId);
+    if (it != s_names.end()) return it->second;
+    std::string name = titleId;
+    const std::string json = readSmallFile("/user/appmeta/" + titleId + "/param.json", 256 * 1024);
+    if (cJSON* root = cJSON_Parse(json.c_str())) {
+        cJSON* lp = cJSON_GetObjectItemCaseSensitive(root, "localizedParameters");
+        cJSON* def = lp ? cJSON_GetObjectItemCaseSensitive(lp, "defaultLanguage") : nullptr;
+        const char* langs[] = {"en-US", "en-GB", cJSON_IsString(def) ? def->valuestring : nullptr};
+        for (const char* lang : langs) {
+            cJSON* loc = (lp && lang) ? cJSON_GetObjectItemCaseSensitive(lp, lang) : nullptr;
+            cJSON* t = loc ? cJSON_GetObjectItemCaseSensitive(loc, "titleName") : nullptr;
+            if (cJSON_IsString(t) && t->valuestring[0]) {
+                name = t->valuestring;
+                break;
+            }
+        }
+        cJSON_Delete(root);
+    }
+    s_names[titleId] = name;
+    return name;
+}
+
+/* Length in seconds from the .meta next to a capture; 0 when unknown. */
+double captureSeconds(const std::string& metaPath) {
+    double secs = 0.0;
+    const std::string json = readSmallFile(metaPath, 64 * 1024);
+    if (cJSON* root = cJSON_Parse(json.c_str())) {
+        cJSON* seg = cJSON_GetObjectItemCaseSensitive(root, "segmentInfo");
+        cJSON* mt = seg ? cJSON_GetObjectItemCaseSensitive(seg, "mediaTime") : nullptr;
+        cJSON* span;
+        cJSON_ArrayForEach(span, mt) {   /* [[start_ms, end_ms], ...] */
+            cJSON* a = cJSON_GetArrayItem(span, 0);
+            cJSON* b = cJSON_GetArrayItem(span, 1);
+            if (cJSON_IsNumber(a) && cJSON_IsNumber(b) && b->valuedouble > a->valuedouble)
+                secs += (b->valuedouble - a->valuedouble) / 1000.0;
+        }
+        cJSON_Delete(root);
+    }
+    return secs;
+}
+
+/* Picture height and HDR (PQ transfer) from a WebM's track header, which the
+ * console writes in the first few KB. EBML ids: PixelHeight 0xBA, Colour
+ * TransferCharacteristics 0x55BA (16 = PQ). 0 / false when not found. */
+void captureVideoInfo(const std::string& path, int* height, bool* hdr) {
+    *height = 0;
+    *hdr = false;
+    const std::string head = readSmallFile(path, 16 * 1024);
+    const size_t tracks = head.find("\x16\x54\xAE\x6B", 0, 4);
+    if (tracks == std::string::npos) return;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(head.data());
+    for (size_t i = tracks + 4; i + 4 < head.size(); ++i) {
+        if (p[i] == 0x55 && p[i + 1] == 0xBA && p[i + 2] == 0x81)
+            *hdr = p[i + 3] == 16;
+        else if (!*height && p[i] == 0xBA && p[i + 1] == 0x82)
+            *height = (p[i + 2] << 8) | p[i + 3];
+    }
+}
+
+}  // namespace
+
+void BrowserScreen::addRecordingItems() {
+    static const char* kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    std::vector<BrowserItem> found;
+    auto list = [](const std::string& dir, bool dirs) {
+        std::vector<std::string> names;
+        evo_dir_t* d = evo_opendir(dir.c_str());
+        if (!d) {
+            EVO_LOGW("browser", "recordings: cannot open %s (errno %d)", dir.c_str(), errno);
+            return names;
+        }
+        while (struct dirent* de = evo_readdir(d)) {
+            if (de->d_name[0] == '.') continue;
+            bool isDir = de->d_type == DT_DIR;
+            if (de->d_type == DT_UNKNOWN) {
+                struct stat st;
+                isDir = stat((dir + "/" + de->d_name).c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+            }
+            if (isDir == dirs) names.emplace_back(de->d_name);
+        }
+        evo_closedir(d);
+        return names;
+    };
+    for (const std::string& app : list(kCaptureRoot, true)) {
+        const std::string appDir = std::string(kCaptureRoot) + "/" + app;
+        for (const std::string& title : list(appDir, true)) {
+            const std::string titleDir = appDir + "/" + title;
+            const std::string game = captureAppName(title);
+            for (const std::string& clip : list(titleDir, true)) {
+                const std::string clipDir = titleDir + "/" + clip;
+                for (const std::string& fname : list(clipDir, false)) {
+                    const size_t dot = fname.rfind('.');
+                    if (dot == std::string::npos) continue;
+                    const std::string ext = fname.substr(dot);
+                    if (ext != ".webm" && ext != ".mp4") continue;
+                    const std::string path = clipDir + "/" + fname;
+                    struct stat st;
+                    if (stat(path.c_str(), &st) != 0 || st.st_size == 0) continue;
+
+                    int Y = 0, M = 0, D = 0, h = 0, mi = 0;
+                    std::sscanf(fname.c_str(), "%4d%2d%2d_%2d%2d", &Y, &M, &D, &h, &mi);
+                    char when[40] = "";
+                    if (M >= 1 && M <= 12)
+                        std::snprintf(when, sizeof when, "%d %s %d, %02d:%02d", D, kMonths[M - 1], Y, h, mi);
+
+                    if (m_isSearching && !matchesQuery(game, m_searchQuery) &&
+                        !matchesQuery(when, m_searchQuery))
+                        continue;
+
+                    const double secs = captureSeconds(clipDir + "/" + fname.substr(0, dot) + ".meta");
+                    int height = 0;
+                    bool hdr = false;
+                    if (ext == ".webm") captureVideoInfo(path, &height, &hdr);
+
+                    double sz = static_cast<double>(st.st_size);
+                    const char* unit = "B";
+                    if (sz >= 1024.0) { sz /= 1024.0; unit = "KB"; }
+                    if (sz >= 1024.0) { sz /= 1024.0; unit = "MB"; }
+                    if (sz >= 1024.0) { sz /= 1024.0; unit = "GB"; }
+                    char detail[96];
+                    std::snprintf(detail, sizeof detail, sz >= 100.0 ? "%s  -  %.0f %s" : "%s  -  %.1f %s",
+                                  when, sz, unit);
+
+                    BrowserItem item;
+                    item.name = game;
+                    item.fullPath = path;
+                    item.category = FileCategory::Video;
+                    item.badge = height >= 2160 ? (hdr ? "4K HDR" : "4K")
+                               : height >= 1440 ? (hdr ? "QHD HDR" : "QHD")
+                               : height > 0     ? (hdr ? "HD HDR" : "HD") : "";
+                    item.duration = secs;
+                    item.isFavorite = favorites_is_favorite(path.c_str());
+                    item.detail = detail;
+                    item.iconPath = "../icons/icon_monitor_play.png";
+                    item.artKey = fname;   /* YYYYMMDD_HHMMSS: sorts by time, cleared below */
+                    found.push_back(std::move(item));
+                }
+            }
+        }
+    }
+    std::sort(found.begin(), found.end(),
+              [](const BrowserItem& a, const BrowserItem& b) { return a.artKey > b.artKey; });
+    EVO_LOGI("browser", "recordings: %zu clip(s) under %s", found.size(), kCaptureRoot);
+    for (auto& it : found) {
+        it.artKey.clear();
+        m_items.push_back(std::move(it));
+    }
 }
 
 std::string BrowserScreen::filterScopeKey() const {
     /* Real scopes are absolute paths, so a leading ':' cannot collide. */
     if (m_activeSource == 3) return ":favorites";
     if (m_activeSource == 4) return ":recent";
+    if (m_activeSource == 5) return ":recordings";
     if (m_activeSource == 2) return ":network:" + m_networkShareId + ":" + m_networkRemotePath;
     auto browser = Application::getInstance().getFileSystemBrowser();
     return browser ? browser->getCurrentPath() : std::string();
@@ -1385,7 +1573,7 @@ void BrowserScreen::resetSelection() {
 void BrowserScreen::setSource(int sourceIndex) {
     /* Sources only now - the category filters moved out of this panel and
      * into the folder header, where they are chosen per folder. */
-    if (sourceIndex < 0 || sourceIndex > 4) sourceIndex = 0;
+    if (sourceIndex < 0 || sourceIndex > 5) sourceIndex = 0;
     auto browser = Application::getInstance().getFileSystemBrowser();
     if (sourceIndex == 0 && browser && browser->usbMounts().empty()) {
         if (!NetworkStorageService::getInstance().getShares().empty()) {
@@ -1663,6 +1851,14 @@ void BrowserScreen::activateSidebar(bool focusGrid) {
                 resetSelection();
                 if (focusGrid) toast("SOURCES", "Recent Media");
             }
+            break;
+        case 5: // Recordings: the PS5's own video captures, every game and app
+            /* always rebuilt: a capture may have been saved since */
+            m_activeSource = 5;
+            m_isSearching = false;
+            m_searchQuery.clear();
+            resetSelection();
+            if (focusGrid) toast("SOURCES", "Recordings");
             break;
         default:
             break;
@@ -2085,7 +2281,7 @@ bool BrowserScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t releas
             return true;
         }
         if (pressed & PadButtons::Down) {
-            if (m_sidebarIndex < 4) {
+            if (m_sidebarIndex < 5) {
                 m_sidebarIndex++;
                 activateSidebar(false);
             } else {
@@ -2581,6 +2777,8 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         std::snprintf(m_formattedPath, sizeof(m_formattedPath), "Favorites");
     } else if (m_activeSource == 4) {
         std::snprintf(m_formattedPath, sizeof(m_formattedPath), "Recent Media");
+    } else if (m_activeSource == 5) {
+        std::snprintf(m_formattedPath, sizeof(m_formattedPath), "Recordings");
     }
 
     params.path = m_formattedPath;
@@ -2608,7 +2806,7 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
      * Say what is actually wrong, on the two sources that need the promotion.
      */
     const bool storage_locked = !evo_jailbreak_is_open() &&
-                                (m_activeSource == 0 || m_activeSource == 1);
+                                (m_activeSource == 0 || m_activeSource == 1 || m_activeSource == 5);
 
     if (storage_locked) {
         params.empty_title = "ELEVATED PRIVILEGES NEEDED";
@@ -2623,6 +2821,9 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
     } else if (m_activeSource == 4) {
         params.empty_title = "NO RECENT MEDIA";
         params.empty_hint = "Media you play will appear here";
+    } else if (m_activeSource == 5) {
+        params.empty_title = "NO RECORDINGS";
+        params.empty_hint = "Video clips you record with the Create button appear here";
     } else if (m_isSearching) {
         params.empty_title = "NO MATCHES FOUND";
         params.empty_hint = "Try a different search keyword";

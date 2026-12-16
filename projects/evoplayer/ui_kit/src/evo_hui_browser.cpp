@@ -50,12 +50,14 @@ struct Source
     const char *label;
     const char *icon;
 };
-const Source kSources[5] = {
+constexpr int kSourceCount = 6;   /* USB, Internal, Network, Favorites, Recent, Recordings */
+const Source kSources[kSourceCount] = {
     {"USB Drive", "../icons/icon_browse_usb.png"},
     {"Internal Storage", "../icons/icon_folder.png"},
     {"Network Storage", "../icons/icon_browse_usb.png"},
     {"Favorites", "../icons/icon_favorites.png"},
     {"Recent Media", "../icons/icon_recent_files.png"},
+    {"Recordings", "../icons/icon_monitor_play.png"},
 };
 
 struct Action
@@ -209,7 +211,7 @@ void BrowserScreen::update(float dt)
     bool any = false;
     if (raw_.sidebar_focused)
     {
-        target = source_rect(std::clamp(raw_.sidebar_index, 0, 4));
+        target = source_rect(std::clamp(raw_.sidebar_index, 0, kSourceCount - 1));
         any = true;
     }
     else if (raw_.filter_focused && !chips_.empty())
@@ -240,7 +242,7 @@ void BrowserScreen::update(float dt)
     ring_alpha_.target = (any && !raw_.rail_focused) ? 1.0f : 0.0f;
     ring_alpha_.update(dt, 14.0f);
 
-    source_ring_.target(source_rect(std::clamp(raw_.active_source, 0, 4)));
+    source_ring_.target(source_rect(std::clamp(raw_.active_source, 0, kSourceCount - 1)));
     source_ring_.update(dt, 18.0f);
 
     menu_.target = raw_.action_menu_open ? 1.0f : 0.0f;
@@ -298,7 +300,7 @@ void BrowserScreen::draw(DrawList &list, const Context &ctx) const
     /* ---- sources ---- */
     {
         list.rounded_rect(source_ring_.value(), page::kRadiusTile, kWhite.with_alpha(raw_.sidebar_focused ? 0.0f : 0.10f));
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < kSourceCount; ++i)
         {
             const float in = tween::stagger(age_, i + 1, 0.04f, 0.4f);
             list.push_opacity(in);
@@ -641,13 +643,13 @@ bool BrowserScreen::focus(FocusInfo *out) const
     }
     if (raw_.sidebar_focused)
     {
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < kSourceCount; ++i)
             out->focusable.emplace_back("source-" + std::to_string(i), kSources[i].label);
-        const int at = std::clamp(raw_.sidebar_index, 0, 4);
+        const int at = std::clamp(raw_.sidebar_index, 0, kSourceCount - 1);
         out->id = "source-" + std::to_string(at);
         out->text = kSources[at].label;
         out->index = at + 1;
-        out->total = 5;
+        out->total = kSourceCount;
         out->rect = source_rect(at);
         return true;
     }

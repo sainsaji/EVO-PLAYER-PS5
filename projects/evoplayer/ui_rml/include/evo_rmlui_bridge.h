@@ -499,8 +499,8 @@ typedef struct {
 
     /* Places / Sources sidebar */
     int         sidebar_focused;
-    int         sidebar_index;   /* 0..3 */
-    int         active_source;   /* 0..3 */
+    int         sidebar_index;   /* 0..5: USB, Internal, Network, Favorites, Recent, Recordings */
+    int         active_source;   /* 0..5 */
 
     /* Folder filter chips. Only the chips this folder earned are sent:
      * "All" plus one per category actually present, so an empty list means

@@ -101,6 +101,8 @@ fi
 "${REPO_ROOT}/tools/check_raw_connect.sh" || die "raw connect() found - see above"
 # #217: the NTFS disk helper payload, embedded in EVO (src/generated/).
 bash "${REPO_ROOT}/tools/gen_ntfs_helper.sh" || die "NTFS helper payload did not build"
+# The self-elevation helper (helpers/evo_elevate.c), embedded in EVO.
+bash "${REPO_ROOT}/tools/gen_elevate_helper.sh" || die "elevate helper payload did not build"
 
 begin "building EVO Player${STAGE:+ (stage ${STAGE})}"
 BUILD_LOG="${LOG_OUT}/evoplayer-$(date -u +%Y%m%dT%H%M%SZ).log"
