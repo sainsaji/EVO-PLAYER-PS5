@@ -286,9 +286,9 @@ static void tv_guides(void)
     provider_iptv_set_xmltv(nomatch);
     tv_pump_guide();
     TEST_ASSERT(!strcmp(provider_iptv_xmltv_url(), nomatch), "user guide");
-    /* BUG #321: set_xmltv keeps the old guide's now/next, so nomatch.xml (0 channels)
-     * is counted as covering 2 and taken. It should fall through to the url-tvg guide. */
-    TEST_ASSERT(!strcmp(G.in_use, nomatch) && G.epg_matched == 2, "BUG #321: stale titles count for the new guide");
+    /* #321: the old guide's titles are cleared, so nomatch.xml is judged on its
+     * own, found to cover nothing and the url-tvg guide is used. */
+    TEST_ASSERT(!strcmp(G.in_use, guide) && provider_iptv_guide_coverage(nomatch) == 0, "user guide covering nothing falls through");
     provider_iptv_take_guide_notice(note, sizeof note);
 
     /* A refresh clears the titles: now nomatch is judged on its own, remembered as

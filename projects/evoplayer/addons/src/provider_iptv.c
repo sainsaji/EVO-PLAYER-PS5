@@ -371,6 +371,10 @@ void provider_iptv_set_xmltv(const char *url)
     G.guide_n = 0;
     if (url && *url) snprintf(G.guides[G.guide_n++], sizeof G.guides[0], "%s", url);
     remove(evo_data_path("iptv_guides.map"));   /* forget "does not cover" verdicts */
+    for (int i = 0; i < G.ch_count; ++i) {      /* the old guide's titles go, or they */
+        free(G.ch[i].now);  G.ch[i].now  = NULL; /* count as matches for the new one (#321) */
+        free(G.ch[i].next); G.ch[i].next = NULL;
+    }
     G.epg_loaded = 0;
     G.epg_state  = EPG_NONE;
     provider_iptv_save_conf();
