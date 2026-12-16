@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <atomic>
 
 namespace evo {
 
@@ -104,6 +105,10 @@ private:
     std::unique_ptr<FtpClient> m_ftpClient;
     std::unique_ptr<SmbClient> m_smbClient;
     std::string m_lastConnectedShareId;
+    /* Bumped by addShare/removeShare: an edited source must not reuse the
+     * connection to its old host or login (#323). */
+    std::atomic<unsigned> m_sharesGen{0};
+    unsigned m_connectedGen = 0;
 };
 
 } // namespace evo

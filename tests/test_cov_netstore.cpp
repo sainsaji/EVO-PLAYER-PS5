@@ -381,12 +381,12 @@ static void ns_list_entries(void)
     TEST_ASSERT(!svc.listEntries("cov_ftp", "/gone", out, err) && err == "LIST failed (code 550)" && out.empty(), "missing folder, after a retry");
     TEST_ASSERT(!svc.listEntries("no_such_share", "/", out, err) && err == "Network share not found", "unknown share");
 
-    /* BUG #323: editing a share (same id) keeps the open connection, so the
-     * old server is still listed. After an edit to a dead port it should fail. */
+    /* #323: an edit (same id) drops the open connection, so a share edited to a
+     * dead port fails instead of listing the old server. */
     s.port = 1;
     svc.addShare(s);
-    TEST_ASSERT(svc.listEntries("cov_ftp", "/media", out, err) && out.size() == 10,
-                "BUG #323: edited share still lists the old server");
+    TEST_ASSERT(!svc.listEntries("cov_ftp", "/media", out, err) && out.empty(),
+                "edited share uses its new settings");
     s.port = g_ftp.port;
     s.password = "bad";
     s.id = "cov_ftp_bad";

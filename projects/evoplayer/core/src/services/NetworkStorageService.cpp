@@ -184,6 +184,7 @@ void NetworkStorageService::addShare(const NetworkShare& share) {
     for (auto& s : m_shares) {
         if (s.id == share.id) {
             s = share;
+            ++m_sharesGen;
             saveConfig();
             return;
         }
@@ -195,6 +196,7 @@ void NetworkStorageService::addShare(const NetworkShare& share) {
 void NetworkStorageService::removeShare(const std::string& id) {
     m_shares.erase(std::remove_if(m_shares.begin(), m_shares.end(),
         [&id](const NetworkShare& s) { return s.id == id; }), m_shares.end());
+    ++m_sharesGen;
     saveConfig();
 }
 
@@ -839,13 +841,15 @@ bool NetworkStorageService::listEntries(const std::string& shareId, const std::s
     }
 
     if (share->protocol == NetworkProtocol::FTP) {
-        if (!m_ftpClient->isConnected() || m_lastConnectedShareId != shareId) {
+        if (!m_ftpClient->isConnected() || m_lastConnectedShareId != shareId ||
+            m_connectedGen != m_sharesGen.load()) {
             m_ftpClient->disconnect();
             if (!m_ftpClient->connectServer(share->host, share->port, share->user, share->password, 3)) {
                 outError = m_ftpClient->getLastError();
                 return false;
             }
             m_lastConnectedShareId = shareId;
+            m_connectedGen = m_sharesGen.load();
         }
 
         std::vector<FtpFileEntry> ftpEntries;
