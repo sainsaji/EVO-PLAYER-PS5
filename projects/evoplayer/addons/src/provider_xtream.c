@@ -694,6 +694,16 @@ static void on_series_resp(int success, int status, const char *body, size_t len
     free(ctx);
 }
 
+/* A JSON number, or a string holding one; anything else (null, missing, an
+ * object) gives `fallback`. Panels send all three for the same field. */
+static int xt_json_int(const cJSON *x, int fallback)
+{
+    if (!x) return fallback;
+    if (cJSON_IsNumber(x)) return x->valueint;
+    if (cJSON_IsString(x) && x->valuestring && x->valuestring[0]) return atoi(x->valuestring);
+    return fallback;
+}
+
 static void on_series_info_resp(int success, int status, const char *body, size_t len, void *ud)
 {
     catalog_ctx_t *ctx = (catalog_ctx_t *)ud;
@@ -742,13 +752,13 @@ static void on_series_info_resp(int success, int status, const char *body, size_
             cJSON *sname = cJSON_GetObjectItem(s, "name");
             cJSON *ep_count = cJSON_GetObjectItem(s, "episode_count");
 
-            int num = snum ? (cJSON_IsNumber(snum) ? snum->valueint : atoi(snum->valuestring)) : (i + 1);
+            int num = xt_json_int(snum, i + 1);
             snprintf(items[i].id, sizeof items[i].id, "series_season:%s:%d", series_id, num);
             snprintf(items[i].parent_id, sizeof items[i].parent_id, "%s", ctx->parent_id);
             snprintf(items[i].title, sizeof items[i].title, "%s",
                      (sname && sname->valuestring) ? sname->valuestring : "Season");
-            if (ep_count) {
-                int epc = cJSON_IsNumber(ep_count) ? ep_count->valueint : atoi(ep_count->valuestring);
+            if (ep_count && xt_json_int(ep_count, -1) >= 0) {
+                int epc = xt_json_int(ep_count, 0);
                 snprintf(items[i].subtitle, sizeof items[i].subtitle, "%d episode%s", epc, epc == 1 ? "" : "s");
             }
             items[i].kind = EVO_MEDIA_FOLDER;
@@ -815,7 +825,7 @@ static void on_series_info_resp(int success, int status, const char *body, size_
         }
 
         const char *ext_str = (ext && ext->valuestring && ext->valuestring[0]) ? ext->valuestring : "mp4";
-        int num = ep_num ? (cJSON_IsNumber(ep_num) ? ep_num->valueint : atoi(ep_num->valuestring)) : (i + 1);
+        int num = xt_json_int(ep_num, i + 1);
 
         snprintf(items[i].id, sizeof items[i].id, "series_ep:%s:%s", id_str, ext_str);
         snprintf(items[i].parent_id, sizeof items[i].parent_id, "%s", ctx->parent_id);

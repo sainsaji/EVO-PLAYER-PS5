@@ -185,6 +185,20 @@ static void xt_series_info(void)
     const char *one = "{\"seasons\":[{\"season_number\":1}],\"episodes\":{\"1\":[{\"id\":7}]}}";
     on_series_info_resp(1, 200, one, strlen(one), cat_ctx("series_show:4"));
     TEST_ASSERT(got_ok && got_count == 1 && !strcmp(got[0].id, "series_ep:7:mp4"), "one season");
+    /* #317: null numbers (some panels send them) fall back, no atoi(NULL). */
+    const char *nulls =
+        "{\"seasons\":[{\"season_number\":null,\"name\":\"A\",\"episode_count\":null},"
+        "              {\"season_number\":2,\"episode_count\":null}],"
+        " \"episodes\":{\"1\":[{\"id\":81,\"episode_num\":null},{\"id\":82,\"episode_num\":null}],"
+        "               \"2\":[{\"id\":83}]}}";
+    on_series_info_resp(1, 200, nulls, strlen(nulls), cat_ctx("series_show:5"));
+    TEST_ASSERT(got_ok && got_count == 2, "null: seasons");
+    TEST_ASSERT(!strcmp(got[0].id, "series_season:5:1") && !got[0].subtitle[0], "null: season 1 by position");
+    TEST_ASSERT(!strcmp(got[1].id, "series_season:5:2"), "null: season 2");
+    on_series_info_resp(1, 200, nulls, strlen(nulls), cat_ctx("series_season:5:1"));
+    TEST_ASSERT(got_ok && got_count == 2 && !strcmp(got[0].title, "S01E01 - Episode") &&
+                !strcmp(got[1].title, "S01E02 - Episode"), "null: episodes by position");
+
     on_series_info_resp(1, 200, "{}", 2, cat_ctx("series_show:4"));
     TEST_ASSERT(got_ok && got_count == 0, "no episodes");
     on_series_info_resp(1, 200, "x", 1, cat_ctx("series_show:4"));
