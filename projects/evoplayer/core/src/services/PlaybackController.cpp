@@ -711,7 +711,9 @@ void PlaybackController::stopPlayback() {
 
     if (audio_handle >= 1) {
         if (evo_pt_is_active()) {
-            evo_pt_close(audio_handle);
+            /* #350: the close sleeps ~1.2 s by design (#47) and stop runs on
+             * the frame loop; it finishes on its own thread. */
+            evo_pt_close_async(audio_handle);
         } else {
             sceAudioOutClose(audio_handle);
         }
@@ -827,6 +829,10 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
     }
 
     stopPlayback();
+    /* #350: a passthrough close from the last file may still be resetting HDMI;
+     * no new port (bitstream or PCM) until it has. This runs on the #215 open
+     * worker, so the wait does not freeze the UI. */
+    evo_pt_wait_closed();
     m_subReady = false;   /* #343: until this open's subtitle baseline is taken */
 
     /* A poster decode in flight may hold the resident decoder slot. */

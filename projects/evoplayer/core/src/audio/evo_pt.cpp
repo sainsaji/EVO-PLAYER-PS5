@@ -49,6 +49,11 @@ constexpr int kAfterResetMs = 400;  // after the reset, before returning
 constexpr int kBeforeOpenMs = 1000; // minimum gap since the last reset before a new switch
 std::int64_t g_last_reset_ms = -100000;
 
+// #350: the one evo_pt_close() running off the caller's thread.
+pthread_mutex_t g_close_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_t       g_close_thread{};
+bool            g_close_running = false; // a thread exists to join (g_close_mutex)
+
 std::int64_t now_ms()
 {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -224,6 +229,7 @@ int evo_pt_open(int av_codec_id, int profile, int sample_rate)
     evo_boot_log("[PT] Opening bitstream port: mode=%d grain=%d rate=%d (%s)",
                  carrier.mode, carrier.grain_frames, carrier.sample_rate, pt::codec_name(codec));
 
+    evo_pt_wait_closed(); // #350: the last file's close must reset HDMI first
     const std::int64_t since_reset = now_ms() - g_last_reset_ms;
     if (since_reset < kBeforeOpenMs)
         sleep_ms(static_cast<int>(kBeforeOpenMs - since_reset));
@@ -304,6 +310,54 @@ void evo_pt_close(int handle)
     g_pt_grain_queue.clear();
     g_pt_pending.clear();
     pthread_mutex_unlock(&g_pt_mutex);
+}
+
+static void *pt_close_worker(void *arg)
+{
+    const int handle = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+    const std::int64_t t0 = now_ms();
+    evo_pt_close(handle);
+    evo_boot_log("[PT] Close finished off the UI thread in %lld ms",
+                 static_cast<long long>(now_ms() - t0));
+    return nullptr;
+}
+
+void evo_pt_close_async(int handle)
+{
+    pthread_mutex_lock(&g_close_mutex);
+    if (g_close_running) // not expected: a new open waits for the last close
+    {
+        pthread_join(g_close_thread, nullptr);
+        g_close_running = false;
+    }
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256 * 1024);
+    const int rc = pthread_create(&g_close_thread, &attr, pt_close_worker,
+                                  reinterpret_cast<void *>(static_cast<intptr_t>(handle)));
+    pthread_attr_destroy(&attr);
+    g_close_running = (rc == 0);
+    pthread_mutex_unlock(&g_close_mutex);
+    if (rc != 0)
+    {
+        evo_boot_log("[PT] close thread pthread_create rc=%d - closing in place", rc);
+        evo_pt_close(handle);
+    }
+}
+
+void evo_pt_wait_closed(void)
+{
+    pthread_mutex_lock(&g_close_mutex);
+    if (g_close_running)
+    {
+        const std::int64_t t0 = now_ms();
+        pthread_join(g_close_thread, nullptr);
+        g_close_running = false;
+        const std::int64_t waited = now_ms() - t0;
+        if (waited > 0)
+            evo_boot_log("[PT] waited %lld ms for the last close", static_cast<long long>(waited));
+    }
+    pthread_mutex_unlock(&g_close_mutex);
 }
 
 void evo_pt_reset(void)
@@ -423,6 +477,7 @@ const char *evo_pt_active_codec_name(void)
 
 void evo_pt_cleanup(void)
 {
+    evo_pt_wait_closed(); // #350: a close in flight finishes the recipe itself
     if (g_pt_active)
     {
         evo_boot_log("[PT] Emergency cleanup restoring HDMI PCM mode");

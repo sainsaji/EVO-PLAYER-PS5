@@ -25,6 +25,7 @@
 #include "evo/animation/AnimationManager.hpp"
 
 #include "evo_boot_log.h"
+#include "evo_pt.h"
 #include "evo_error.h"
 #include "evo_stream_io.h"
 
@@ -718,6 +719,7 @@ void Application::shutdown() {
     if (m_playbackController) {
         m_playbackController->stopPlayback();
     }
+    evo_pt_wait_closed();   /* #350: HDMI back on PCM before EVO goes */
     if (m_surroundTestService) {
         m_surroundTestService->stop();
     }
@@ -1382,6 +1384,7 @@ int Application::run() {
             if (m_softCloseFrames == 0) {
                 joinPlaybackStart();   /* #215: let a file still opening finish first */
                 if (m_playbackController)  m_playbackController->stopPlayback();
+                evo_pt_wait_closed();   /* #350: HDMI back on PCM before parking */
                 if (m_surroundTestService) m_surroundTestService->stop();
                 if (m_soundEffectEngine)   m_soundEffectEngine->shutdown();
                 if (m_fileTransferService) m_fileTransferService->cancelTransfer();

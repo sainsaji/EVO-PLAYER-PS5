@@ -82,6 +82,7 @@ public:
      * synchronous open failed).
      */
     bool startPlaybackAsync(const std::string& path, double resumeOffset, const std::string& name);
+    void joinPlaybackStart();   /* #215: before stopPlayback on close or a remote stop */
     bool isPlaybackStarting() const;
 
     ISettingsService* getSettingsService() const override { return m_settingsService.get(); }
@@ -126,7 +127,6 @@ private:
     bool initServices();
     bool initScreens();
     void pollPlaybackStart();   /* #215: each frame - spinner, join, Player */
-    void joinPlaybackStart();   /* #215: before stopPlayback on close */
 
     StateMachine<ApplicationState, ApplicationEvent> m_appFsm;
 

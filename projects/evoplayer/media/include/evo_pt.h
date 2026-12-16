@@ -36,8 +36,18 @@ int evo_pt_probe_sink_support(int av_codec_id);
  * Returns port handle (>= 1) on success, or < 0 on failure. */
 int evo_pt_open(int av_codec_id, int profile, int sample_rate);
 
-/* Close the bitstream port, drain hardware queue, and restore normal HDMI PCM mode. */
+/* Close the bitstream port, drain hardware queue, and restore normal HDMI PCM mode.
+ * Blocks for about 1.2 s: the lead-out and the settle sleeps of the #47 recipe. */
 void evo_pt_close(int handle);
+
+/* #350: evo_pt_close() on its own thread, so a stop does not freeze the UI.
+ * Falls back to closing in place if the thread cannot be started. */
+void evo_pt_close_async(int handle);
+
+/* #350: wait for a close started by evo_pt_close_async() to finish. Anything that
+ * opens an audio port (a new file, the surround test) or leaves EVO calls this
+ * first. Returns at once when no close is running. */
+void evo_pt_wait_closed(void);
 
 /* Reset/flush internal packet buffers and queued grains (on seek). */
 void evo_pt_reset(void);

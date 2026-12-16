@@ -13,6 +13,8 @@ int sceAudioOutOutput(int handle, const void *ptr);
 #include <unistd.h>
 #include <vector>
 
+#include "evo_pt.h"
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -33,6 +35,7 @@ bool SurroundTestService::start() {
     }
 
     sceAudioOutInit();
+    evo_pt_wait_closed();   /* #350: HDMI back on PCM before a new port */
 
     // Open 8-channel AudioOut port (PS5 S16_8CH, param=2)
     m_audioHandle = sceAudioOutOpen(0xFF, 0, 0, AudioGrain, SampleRate, 2 /* S16_8CH */);

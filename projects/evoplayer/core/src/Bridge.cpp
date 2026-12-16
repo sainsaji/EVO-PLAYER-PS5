@@ -332,6 +332,8 @@ void stop_video_playback(void) {
  * never advanced and every clip in a sweep recorded as stalled.
  */
 void evo_stop_media_playback(void) {
+    /* #350: a `play` still opening on the #215 worker must not race the stop. */
+    evo::Application::getInstance().joinPlaybackStart();
     stop_video_playback();
     if (auto sm = evo::Application::getInstance().getScreenManager()) {
         const evo::ScreenId cur = sm->getCurrentScreenId();
@@ -402,12 +404,11 @@ void evo_remote_open_text(const char *path) {
 void evo_open_media_path(const char *path) {
     if (!path || !path[0])
         return;
-    /* Same order as BrowserScreen::activate() - start, then show. On a failed
-     * open the toast is up and we stay where we are, not on a dead player. */
-    if (!start_video_playback(path))
-        return;
-    if (auto sm = evo::Application::getInstance().getScreenManager())
-        sm->navigateTo(evo::ScreenId::Player);
+    /* #350: the same #215 worker BrowserScreen::activate() uses - the open no
+     * longer freezes the UI, the Player follows, a failure toasts and we stay. */
+    const char *slash = std::strrchr(path, '/');
+    const std::string name = (slash && slash[1]) ? slash + 1 : path;
+    evo::Application::getInstance().startPlaybackAsync(path, 0.0, name);
 }
 
 /* "<share id> <path on that server>": the URL Browse would build for it (its
