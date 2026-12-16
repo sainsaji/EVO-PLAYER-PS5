@@ -42,10 +42,12 @@ import os
 import re
 import sys
 import time
+import urllib.request
 from ftplib import FTP, error_perm
 
 HOST = os.environ["PS5_HOST"]
 PORT = int(os.environ.get("FTP_PORT", "2121"))
+LOG_PORT = int(os.environ.get("PS5_LOG_PORT", "9780"))
 TID = os.environ.get("TITLE_ID", "PPSA99039")
 SM_LOG = "/data/shadowmount/debug.log"
 SM_LOG_OLD = SM_LOG + ".1"      # ShadowMount rotates at ~16 KB
@@ -194,8 +196,25 @@ def foreign(text):
     return " ".join(running) if running else "NONE"
 
 
+def web_status():
+    """EVO's own /remote/status line (every build, release ones included), or
+    None when nothing answers on the log port - EVO not running, or a build
+    from before the web remote had it."""
+    try:
+        with urllib.request.urlopen(f"http://{HOST}:{LOG_PORT}/remote/status", timeout=4) as r:
+            if r.status == 200:
+                return r.read().decode("utf-8", "replace")
+    except Exception:
+        pass
+    return None
+
+
 def status_fields():
-    t = fetch("/data/evoplayer/evo_status")
+    # The web remote first: it is live in every build and never stale. The
+    # status files are the dev remote's, and outlive the process.
+    t = web_status()
+    if not t:
+        t = fetch("/data/evoplayer/evo_status")
     if not t:
         t = fetch(STATUS)
     if not t:

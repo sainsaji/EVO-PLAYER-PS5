@@ -1,10 +1,8 @@
 /*
- * evo_rmlui_devstate.cpp - see evo_rmlui_devstate.h. Real body only under
- * EVO_USB_REMOTE + EVO_APP_MODULE.
+ * evo_rmlui_devstate.cpp - see evo_rmlui_devstate.h. Every build: the USB dev
+ * remote and the phone remote (GET /remote/ui) both read it.
  */
 #include "evo_rmlui_devstate.h"
-
-#if defined(EVO_USB_REMOTE) && defined(EVO_APP_MODULE)
 
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/ElementText.h>
@@ -447,5 +445,3 @@ extern "C" const char* evo_rmlui_dev_ui_json(int screen_id, int paused)
     o += '}';
     return o.c_str();
 }
-
-#endif /* EVO_USB_REMOTE && EVO_APP_MODULE */

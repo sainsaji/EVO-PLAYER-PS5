@@ -13,8 +13,10 @@
  *   - EVO's highlight classes: `focused`, `*-focused`, `*-cursor` - every
  *     native screen, which moves a class instead of RmlUi focus.
  *
- * Dev builds only (EVO_USB_REMOTE + EVO_APP_MODULE). Nothing here exists in a
- * release build.
+ * Every build: evo_usb_remote.c writes it to /mnt/usb0/evo_ui.json in dev
+ * builds, and the phone remote serves it as GET /remote/ui (PhoneRemote.cpp),
+ * which is how tools/evo-remote.sh reads a release build. It is only built
+ * while someone asks, so it costs nothing otherwise.
  */
 #ifndef EVO_RMLUI_DEVSTATE_H
 #define EVO_RMLUI_DEVSTATE_H
@@ -23,7 +25,6 @@
 extern "C" {
 #endif
 
-#if defined(EVO_USB_REMOTE) && defined(EVO_APP_MODULE)
 /*
  * The current UI state as a JSON object (no trailing newline). The pointer is
  * to static storage, valid until the next call. Main thread only - it reads
@@ -35,7 +36,6 @@ const char* evo_rmlui_dev_ui_json(int screen_id, int paused);
  * frame. The OSD is not an EVO screen of its own, so this is how the snapshot
  * knows whether the chrome is up. */
 void evo_rmlui_dev_note_osd(int chrome_visible, int show_stats, int scrub_active);
-#endif
 
 #ifdef __cplusplus
 }

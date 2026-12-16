@@ -2,11 +2,19 @@
 # =============================================================================
 # tools/evo-remote.sh — scriptable dev remote for the PPSA99039 app module.
 #
-# One deployed build (built with --usb-remote) is driven over FTP with no
-# controller and no rebuild between tests. It writes /mnt/usb0/evo_status once
-# a second and reads /mnt/usb0/evo_cmd for commands. Every build also writes
-# ONE diagnostic log, /mnt/usb0/evo.log (boot trace + breadcrumbs + decoder
-# notes + playback stats, timestamped).
+# One deployed build is driven with no controller and no rebuild between
+# tests, through one of two transports:
+#   web  EVO's log server, :9780 (PS5_LOG_PORT) - every build, release ones
+#        included: POST /remote takes key/hold/pause/seek/chapter/stop/quit/
+#        exit/play/playshare/screen/provider/image/text/type/kbdone/kbclose,
+#        GET /remote/status, /remote/ui, /remote/shot answer status, ui, shot.
+#        Used first whenever EVO answers.
+#   ftp  the USB dev remote (--usb-remote builds): /mnt/usb0/evo_cmd in,
+#        evo_status + evo_ui.json out. Every other command (set, focus,
+#        source, weburl, pointer, iobench ...) and the fallback.
+# EVO_REMOTE=web|ftp forces one. Every build also writes ONE diagnostic log,
+# /mnt/usb0/evo.log (boot trace + breadcrumbs + decoder notes + playback
+# stats, timestamped).
 #
 #   PS5_HOST=192.168.0.6 ./tools/evo-remote.sh <subcommand>
 #
@@ -134,7 +142,14 @@
 #   upcompare [--crop x,y,w,h]            #103: pause, capture the same frame
 #                                           with the upscaler Off/Sharp/AI (no
 #                                           OSD) -> output/upcompare/
-#   status                                  print /mnt/usb0/evo_status once
+#   status                                  print the status line once (web, else
+#                                           /mnt/usb0/evo_status)
+#   shot [1|2]                              L3, then fetch that screenshot from
+#                                           EVO -> output/screenshots/latest.png
+#                                           (2 = half size, the default)
+#   exit                                    the rail's QUIT EVO: park, then EVO
+#                                           has the system close it; waits for
+#                                           ShadowMount's release line
 #   log [<regex>|--all]                     pull /mnt/usb0/evo.log (-> output/logs/), print the tail or matches
 #   watch [seconds]                         stream evo_status + new evo.log lines
 #   clear                                   delete evo.log + evo_status
@@ -164,7 +179,30 @@ need_cmd python3 curl nc timeout
 
 ftp_py() { PS5_HOST="${PS5_HOST}" FTP_PORT="${FTP_PORT}" python3 - "$@"; }
 
+# --- the web remote (every build) --------------------------------------------
+# EVO's log server (:9780) takes the phone remote's commands (POST /remote) and
+# answers /remote/status, /remote/ui and /remote/shot in every build, release
+# ones included. Commands it knows go there first; everything else, and any
+# build that does not answer, goes through the USB dev remote's evo_cmd file.
+# EVO_REMOTE=ftp forces the old route, EVO_REMOTE=web the new one.
+LOG_PORT="${PS5_LOG_PORT:-9780}"
+WEB_REMOTE_CMDS=" key hold pause seek chapter stop quit exit play playshare screen provider image text type kbdone kbclose "
+
+web_cmd() {   # web_cmd "<command line>" - 0 if EVO took it
+    [[ "${EVO_REMOTE:-}" == ftp ]] && return 1
+    [[ "${WEB_REMOTE_CMDS}" == *" ${1%% *} "* ]] || return 1
+    timeout 8 curl -sf --max-time 6 -X POST -H 'X-EVO-Input: 1' -H 'Content-Type: text/plain' \
+        --data-binary "$1" "http://${PS5_HOST}:${LOG_PORT}/remote" > /dev/null 2>&1
+}
+
+web_status() {   # the evo_status line from the web remote, or nothing
+    [[ "${EVO_REMOTE:-}" == ftp ]] && return 1
+    timeout 6 curl -sf --max-time 4 "http://${PS5_HOST}:${LOG_PORT}/remote/status" 2>/dev/null
+}
+
 put_cmd() {   # put_cmd "<command line>"
+    if web_cmd "$1"; then echo "sent (web): $1"; return 0; fi
+    [[ "${EVO_REMOTE:-}" == web ]] && die "the web remote on ${PS5_HOST}:${LOG_PORT} did not take: $1"
     ftp_py "$1" <<'PY'
 import os, io, sys
 from ftplib import FTP
@@ -397,7 +435,7 @@ do_quit() {
     case "${hb}" in
         PARKED)  ok "already parked"; return 0 ;;
         RUNNING) ;;
-        *) die "no live heartbeat (${hb}) - not a running --usb-remote build, so \`quit\` cannot reach it." ;;
+        *) die "no live heartbeat (${hb}) - EVO answers neither the web remote (:${LOG_PORT}) nor the USB dev remote, so \`quit\` cannot reach it." ;;
     esac
     put_cmd "quit"
     [[ "$(lc wait-parked 30)" == PARKED ]] || die "EVO did not report parked=1 within 30 s. Do NOT close it remotely - check the TV."
@@ -627,6 +665,14 @@ build)
 launch) do_launch "${1:-}" ;;
 smrestart) do_smrestart ;;
 quit)   do_quit ;;
+exit)   # Park, then EVO asks the system to close it (no controller needed).
+        _hb="$(lc heartbeat)"
+        [[ "${_hb}" == RUNNING ]] || die "EVO is not running (heartbeat ${_hb}) - nothing to exit."
+        _base="$(lc smlen)" || die "could not read ShadowMount's log"
+        put_cmd "exit"
+        [[ "$(lc wait-released "${_base}" 60)" == RELEASED ]] \
+            || die "no ShadowMount release line within 60 s of exit. STOP - check the console (status: $(web_status || echo none))."
+        ok "exited (ShadowMount: runtime layers released)" ;;
 close)  do_close "${1:-}" ;;
 kill)   do_quit; do_close ;;
 cycle)  do_cycle "$@" ;;
@@ -745,7 +791,27 @@ report)
         "${1:-${LOG_OUT}/evo.log}" -o "${LOG_OUT}/sweep.md"
     ;;
 clear)  del_files "${USB_STATUS}" "${USB_LOG}" "${USB_UI}" ;;
-status) get_file "${USB_STATUS}" || echo "(no evo_status — launched? built --usb-remote?)" ;;
+status) web_status || get_file "${USB_STATUS}" || echo "(no status: EVO not answering on :${LOG_PORT} and no evo_status file - launched?)" ;;
+# shot: L3 (the frame loop's screenshot), then fetch it from EVO itself
+# (GET /remote/shot) -> output/screenshots/latest.png. Falls back to shot.sh
+# grab (the console web server's /fs) when EVO's own route is not there.
+shot)   put_cmd "key l3" > /dev/null
+        sleep 2
+        _shot_dir="${OUTPUT_DIR}/screenshots"; mkdir -p "${_shot_dir}"
+        _hdr="$(mktemp)"
+        if timeout 60 curl -sf --max-time 50 -D "${_hdr}" -o "${_shot_dir}/web_shot.bmp" \
+                "http://${PS5_HOST}:${LOG_PORT}/remote/shot"; then
+            _name="$(tr -d '\r' < "${_hdr}" | sed -n 's/^[Xx]-[Ee][Vv][Oo]-[Ss]hot: //p')"
+            _name="${_name:-web_shot.bmp}"
+            [[ "${_name}" == web_shot.bmp ]] || mv -f "${_shot_dir}/web_shot.bmp" "${_shot_dir}/${_name}"
+            echo "${_shot_dir}/${_name}" > "${_shot_dir}/.last"
+            python3 "$(dirname "${BASH_SOURCE[0]}")/shot.py" png "${_shot_dir}/${_name}" "${_shot_dir}/latest.png" "${1:-2}"
+            rm -f "${_hdr}"
+            ok "-> output/screenshots/latest.png  (${_name}, from EVO)"
+        else
+            rm -f "${_hdr}"
+            "$(dirname "${BASH_SOURCE[0]}")/shot.sh" grab
+        fi ;;
 boot|log)
     # evo-remote.sh log                 save the whole log, print its last LOG_LINES (120) lines
     # evo-remote.sh log <regex>         print only matching lines (case-insensitive, last LOG_LINES)

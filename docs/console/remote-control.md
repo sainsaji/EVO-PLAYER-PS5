@@ -1,10 +1,25 @@
 # The dev remote: `evo-remote.sh`
 
-A build made with `package-app.sh --usb-remote` can be driven over FTP with no
-controller and no rebuild between tests. EVO polls `/mnt/usb0/evo_cmd` for one-line
-commands and writes `/mnt/usb0/evo_status` once a second and `/mnt/usb0/evo_ui.json`
-whenever the UI changes. `tools/evo-remote.sh` is the host side. The code is
-`src/evo_usb_remote.c`; release builds compile all of it out.
+Any build of EVO, release builds included, can be driven with no controller and no
+rebuild between tests. `tools/evo-remote.sh` is the host side and has two transports:
+
+- **Web (every build).** EVO's log server (port 9780, `PS5_LOG_PORT`) takes the phone
+  remote's commands as `POST /remote` (header `X-EVO-Input: 1`) and answers
+  `GET /remote/status` (the `evo_status` line, `parked=1` after `quit`),
+  `GET /remote/ui` (the `evo_ui.json` document below) and `GET /remote/shot` (the newest
+  screenshot as BMP). Commands: `key hold pause seek chapter stop quit exit play
+  playshare screen provider image text type kbdone kbclose`. Code:
+  `core/src/services/PhoneRemote.cpp`, `src/evo_log_server.c`. The script uses it first
+  whenever EVO answers.
+- **USB dev remote (`--usb-remote` builds).** EVO polls `/mnt/usb0/evo_cmd` for one-line
+  commands and writes `/mnt/usb0/evo_status` once a second and `/mnt/usb0/evo_ui.json`
+  whenever the UI changes (`src/evo_usb_remote.c`). Everything the web remote lacks
+  (`set`, `focus`, `source`, `weburl`, `pointer`, `iobench`, the comparisons) goes
+  here, and it is the fallback.
+
+`EVO_REMOTE=web` or `EVO_REMOTE=ftp` forces one. Tested on a release `.pkg` build
+(2026-12-16): `status`, `ui`, `key`, `shot`, `play`, `seek`, `stop`, `quit` to
+`parked=1` then `close`, and `exit`.
 
 ```bash
 ./tools/dx.sh ./tools/evo-remote.sh status       # ~0.2 s per call on the long-lived container
@@ -38,7 +53,9 @@ commands (`launch`, `quit`, `close`, `cycle`, `verify`, `kill`) are described in
 | `set <setting> [value]`, `set --list`, `focus <row>` | read or write a setting, list them, open a row (below) |
 | `dbcompare`, `upcompare [--crop x,y,w,h]` | capture one held frame under each Deep Blacks / upscaler mode |
 | `sweep [--dir p] [--secs n] [--max n] [--skip s]...`, `report` | the codec sweep ([../build/validation.md](../build/validation.md#the-codec-sweep)) |
-| `status` | print `evo_status` once |
+| `status` | print the status line once (web, else `evo_status`) |
+| `shot [1\|2]` | L3, then fetch that screenshot from EVO (`/remote/shot`) to `output/screenshots/latest.png`; 2 = half size (default). Falls back to `shot.sh grab` |
+| `exit` | the rail's QUIT EVO: park, then EVO has the system close it; waits for ShadowMount's release line. No `close` needed |
 | `log [<regex>\|--all]` | pull `/mnt/usb0/evo.log` to `output/logs/`; prints the last 120 lines, the lines matching `<regex>`, or (`--all`) everything |
 | `logs [now] [problems|<text>]` | stream live logs from EVO's HTTP log server (honours `PS5_LOG_PORT`, default 9780) |
 | `watch [s]` | stream `evo_status` and new `evo.log` lines |

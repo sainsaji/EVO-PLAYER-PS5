@@ -29,6 +29,13 @@
  *   POST /youtube      a YouTube link to play in full; same header
  *   GET  /remote       the phone remote (#238); POST /remote = one command
  *                      (evo_phone_remote.h), same header; GET /remote/state
+ *   GET  /remote/ui    the UI as JSON (screen, focus, modal, toast), as the
+ *                      USB dev remote's evo_ui.json; keeps itself fresh for
+ *                      ~5 s after each request
+ *   GET  /remote/status  the dev remote's evo_status line (parked=1 after quit)
+ *   GET  /remote/shot  the newest screenshot (key l3) as BMP
+ *                      All three in every build: tools/evo-remote.sh drives a
+ *                      release build through them.
  *
  * Case-insensitive paths and trailing slashes are accepted for /input, /input/state,
  * /log, etc. Unknown GET paths redirect (302) to /input.
@@ -55,6 +62,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -66,6 +74,8 @@
 #include "evo_cast_receiver.h"
 #include "evo_data_path.h"
 #include "evo_phone_remote.h"
+#include "evo_playback.h"
+#include "evo_usb_remote.h"   /* evo_player_position_s, for /remote/status */
 #include "evo_hw.h"
 #include "evo_keyboard.h"
 #include "evo_prev_run.h"
@@ -567,7 +577,7 @@ static void serve_remote_post(int fd, const char *head, const char *body, size_t
         send_str(fd, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         return;
     }
-    char cmd[80];
+    char cmd[512];                                   /* play <path> needs room */
     if (too_big || blen >= sizeof cmd) {
         send_str(fd, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
         return;
@@ -590,6 +600,76 @@ static void serve_remote_state(int fd)
              "Cache-Control: no-store\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", n);
     send_str(fd, head);
     send_all(fd, body, n);
+}
+
+/* GET /remote/ui - the dev remote's evo_ui.json document (screen, focus,
+ * modal, toast) from PhoneRemote.cpp. Asking keeps it fresh for a few
+ * seconds; the first answer after a quiet spell can be stale (see seq). */
+static void serve_remote_ui(int fd)
+{
+    static char body[16384];          /* one connection thread at a time here */
+    static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
+    char head[160];
+    pthread_mutex_lock(&mx);
+    const size_t n = evo_phone_remote_ui_json(body, sizeof body);
+    snprintf(head, sizeof head,
+             "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+             "Cache-Control: no-store\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", n);
+    send_str(fd, head);
+    send_all(fd, body, n);
+    pthread_mutex_unlock(&mx);
+}
+
+/* GET /remote/status - the USB dev remote's evo_status line, same fields, so
+ * tools/evo-remote.sh reads a release build the same way. parked=1 once the
+ * soft close has drained the GPU: the one state `close` may kill in. */
+extern int screen;                    /* Bridge.cpp */
+static void serve_remote_status(int fd)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    char body[320], head[160];
+    const int n = snprintf(body, sizeof body,
+             "build=%s t=%lld scr=%d be=%d pos=%.2f dur=%.1f fps=%.1f "
+             "fatal=%d eof=%d active=%d parked=%d\n",
+             EVO_BUILD_ID, (long long)ts.tv_sec, screen, evo_pb_active_backend(),
+             evo_player_position_s(), evo_pb_duration_s(), evo_pb_video_fps(),
+             evo_pb_decode_fatal(), evo_pb_is_eof(), evo_pb_is_active(),
+             evo_phone_remote_is_parked());
+    if (n <= 0) return;
+    snprintf(head, sizeof head,
+             "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+             "Cache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", n);
+    send_str(fd, head);
+    send_all(fd, body, (size_t)n);
+}
+
+/* GET /remote/shot - the newest screenshot (`key l3`) as the BMP it was
+ * written as, so a release build can be looked at without FTP. 404 before
+ * the first one. The name is in X-EVO-Shot. */
+static void serve_remote_shot(int fd)
+{
+    char path[256];
+    FILE *f = NULL;
+    long size = 0;
+    if (evo_phone_remote_last_shot(path, sizeof path) && (f = fopen(path, "rb")) != NULL &&
+        fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0) {
+        const char *name = strrchr(path, '/');
+        char head[256];
+        snprintf(head, sizeof head,
+                 "HTTP/1.1 200 OK\r\nContent-Type: image/bmp\r\nX-EVO-Shot: %s\r\n"
+                 "Cache-Control: no-store\r\nContent-Length: %ld\r\nConnection: close\r\n\r\n",
+                 name ? name + 1 : path, size);
+        send_str(fd, head);
+        char buf[16384];
+        size_t r;
+        while ((r = fread(buf, 1, sizeof buf, f)) > 0)
+            if (send_all(fd, buf, r) != 0) break;
+        fclose(f);
+        return;
+    }
+    if (f) fclose(f);
+    send_str(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 24\r\nConnection: close\r\n\r\nno screenshot taken yet\n");
 }
 
 /* ---- #229: the problem report ------------------------------------------ */
@@ -958,6 +1038,12 @@ static void *conn_thread(void *arg)
                 send_all(fd, k_remote_page, sizeof k_remote_page - 1);
             } else if (!strcmp(norm, "/remote/state")) {
                 serve_remote_state(fd);
+            } else if (!strcmp(norm, "/remote/ui")) {
+                serve_remote_ui(fd);
+            } else if (!strcmp(norm, "/remote/status")) {
+                serve_remote_status(fd);
+            } else if (!strcmp(norm, "/remote/shot")) {
+                serve_remote_shot(fd);
             } else if (!strcmp(norm, "/input")) {
                 char head[160];
                 snprintf(head, sizeof head,

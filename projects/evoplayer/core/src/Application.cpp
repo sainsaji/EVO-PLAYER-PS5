@@ -1415,6 +1415,7 @@ int Application::run() {
                              "safe to close from the switcher");
                 evo_boot_log_flush();
                 evo_usb_remote_mark_parked();
+                evo_phone_remote_mark_parked();   /* GET /remote/status: parked=1 */
                 if (m_exitAfterSoftClose) {
                     /* GPU is idle and everything is released: have the system close
                      * us the way `evo-remote.sh close` does (SystemService kill), so
@@ -1828,6 +1829,7 @@ int Application::run() {
                         notifyOnScreen(note);
                     }
                     EVO_LOGI("screenshot", "wrote %s", shotPath.c_str());
+                    evo_phone_remote_note_shot(shotPath.c_str());   /* GET /remote/shot */
                     evo_boot_log_flush();
                     evo_feedback(EVO_FB_CONFIRM);
                 } else {
