@@ -311,6 +311,25 @@ static void ws_payloads(void)
     s = srt_from_payload(gz, gl, &n);
     TEST_ASSERT(s && !strcmp((char *)s, WS_SRT), "gzip");
     free(s);
+    /* #338: 1 MB of text packs to ~1 KB, far past the first n*8 buffer; it
+     * must come back whole (and clean under EVO_TEST_SANITIZE=1). */
+    {
+        const size_t big = 1u << 20;
+        char *txt = malloc(big + 1);
+        unsigned char *bgz = malloc(65536);
+        TEST_ASSERT(txt && bgz, "big: alloc");
+        memset(txt, 'A', big);
+        txt[big] = 0;
+        size_t bl = ws_deflate(txt, bgz, 65536, 15 + 16);
+        s = srt_from_payload(bgz, bl, &n);
+        TEST_ASSERT(bl < 8192 && s && n == big && s[big] == 0 && !memcmp(s, txt, big), "gzip: 1 MB back whole");
+        free(s);
+        s = srt_from_payload(bgz, bl / 2, &n);           /* cut download: keep what inflated */
+        TEST_ASSERT(!s || n < big, "gzip: truncated download");
+        free(s);
+        free(txt);
+        free(bgz);
+    }
     unsigned char badgz[16] = {0x1f, 0x8b, 8, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
     TEST_ASSERT(!srt_from_payload(badgz, sizeof badgz, &n), "corrupt gzip");
 

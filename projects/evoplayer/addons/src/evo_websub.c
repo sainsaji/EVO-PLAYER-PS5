@@ -386,18 +386,34 @@ static unsigned char *srt_from_payload(const unsigned char *in, size_t n, size_t
 
     /* single gzip stream */
     if (in[0] == 0x1f && in[1] == 0x8b) {
+        /* Grow until the stream ends (#338: a fixed n*8 buffer cut repetitive
+         * subtitles short and wrote the terminator one past its end). Capped
+         * like the subtitle loader: nothing real is bigger than 8 MiB. */
+        const size_t limit = (size_t)8 << 20;
         if (inflateInit2(&zs, 15 + 32) != Z_OK) return NULL;
         size_t cap = n * 8 + 65536;
-        unsigned char *out = malloc(cap);
+        if (cap > limit) cap = limit;
+        unsigned char *out = malloc(cap + 1);
         if (!out) { inflateEnd(&zs); return NULL; }
         zs.next_in = (Bytef *)in;
         zs.avail_in = (uInt)n;
-        zs.next_out = out;
-        zs.avail_out = (uInt)cap;
-        int rc = inflate(&zs, Z_FINISH);
+        int rc;
+        for (;;) {
+            zs.next_out = out + zs.total_out;
+            zs.avail_out = (uInt)(cap - zs.total_out);
+            rc = inflate(&zs, Z_NO_FLUSH);
+            if (rc == Z_STREAM_END || (rc != Z_OK && rc != Z_BUF_ERROR)) break;
+            if (zs.avail_out != 0) break;            /* input ran out: truncated file */
+            if (cap >= limit) break;                 /* keep what fits */
+            size_t ncap = cap * 2 > limit ? limit : cap * 2;
+            unsigned char *grown = realloc(out, ncap + 1);
+            if (!grown) break;
+            out = grown;
+            cap = ncap;
+        }
         *out_len = zs.total_out;
         inflateEnd(&zs);
-        if (rc < 0 && rc != Z_BUF_ERROR) { free(out); return NULL; }
+        if (rc < 0 && rc != Z_BUF_ERROR) { free(out); *out_len = 0; return NULL; }
         if (*out_len == 0) { free(out); return NULL; }
         out[*out_len] = 0;
         return out;
@@ -417,6 +433,7 @@ static unsigned char *srt_from_payload(const unsigned char *in, size_t n, size_t
     long long cd_off = (long long)((unsigned)in[eocd+16] | ((unsigned)in[eocd+17] << 8) |
                        ((unsigned)in[eocd+18] << 16) | ((unsigned)in[eocd+19] << 24));
 
+    if (cd_off < 0 || cd_off >= (long long)n) return NULL;
     const unsigned char *p = in + cd_off;
     for (unsigned e = 0; e < entries && (const unsigned char *)p + 46 <= in + n; ++e) {
         if (p[0] != 0x50 || p[1] != 0x4b || p[2] != 0x01 || p[3] != 0x02) break;
@@ -429,6 +446,7 @@ static unsigned char *srt_from_payload(const unsigned char *in, size_t n, size_t
         long long lho   = (long long)((unsigned)p[42] | ((unsigned)p[43] << 8) |
                           ((unsigned)p[44] << 16) | ((unsigned)p[45] << 24));
         const unsigned char *name = p + 46;
+        if (name + nlen > in + n) break;             /* damaged zip: name past the end */
         int is_srt = (nlen >= 4) &&
             (strncasecmp((const char *)name + nlen - 4, ".srt", 4) == 0);
         if (is_srt) {
