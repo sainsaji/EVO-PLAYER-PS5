@@ -85,3 +85,32 @@ Settings → System & Diagnostics → Software Update (`addons/src/evo_updater.c
    EVO then closes and the user relaunches from the Games row.
 
 Nothing is replaced before the hash matches, and every step needs a yes.
+
+### A `.pkg` install
+
+EVO installed from the release `.pkg` updates from the release `.pkg`. It knows
+how it was installed from `/app0/evo-pkg-install`, a marker that only
+`package-app.sh --pkg` puts in the package (the sandbox does not show
+`/user/app`). The check, download and verify steps are the same; the download
+is staged as `/data/evoplayer/EVO-update.pkg`. On apply EVO parks (media
+released, GPU idle) and sends the install helper (`helpers/evo_pkg_install.c`,
+embedded by `tools/gen_pkg_install_helper.sh`) to the ELF loader on port 9021.
+The helper serves the package on its own `127.0.0.1` with Range support and
+hands that URL to the console's installer, which closes EVO and puts the new
+copy in. EVO's data in `/data/evoplayer` stays; the user relaunches EVO.
+
+Why a helper (all measured on a PS5 Pro, FW 13.60):
+
+- EVO cannot call the installer: in its sandbox `libSceAppInstUtil` loads (from
+  `/<random word>/common/lib`) but none of its symbols resolve, by name or NID.
+- EVO cannot serve the package either: the installer closes the running EVO as
+  soon as it takes the request, before it downloads (`0x8041013d` on every
+  address once EVO is gone).
+- The installer refuses a console file path (`0x80B2150F`) and the console's
+  web server, which has no Range support (`0x80F00100`).
+- The helper links `-lSceIpmi`; without it the payload hangs in the loader.
+
+The helper's log is `/data/evoplayer/evo_pkg_install.log`. A dev build
+(`--usb-remote`) can point the check at a test server:
+`/data/evoplayer/update_test.txt` holds the release API URL on line 1 and the
+download prefix on line 2. Release builds always ask GitHub.

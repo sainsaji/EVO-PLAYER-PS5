@@ -103,6 +103,7 @@ fi
 bash "${REPO_ROOT}/tools/gen_ntfs_helper.sh" || die "NTFS helper payload did not build"
 # The self-elevation helper (helpers/evo_elevate.c), embedded in EVO.
 bash "${REPO_ROOT}/tools/gen_elevate_helper.sh" || die "elevate helper payload did not build"
+bash "${REPO_ROOT}/tools/gen_pkg_install_helper.sh" || die "package-install helper payload did not build"
 
 begin "building EVO Player${STAGE:+ (stage ${STAGE})}"
 BUILD_LOG="${LOG_OUT}/evoplayer-$(date -u +%Y%m%dT%H%M%SZ).log"

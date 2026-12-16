@@ -9,11 +9,14 @@
 #include "evo_updater.h"
 #include "evo_net.h"
 #include "evo_boot_log.h"
+#include "evo_data_path.h"
+#include "evo_elfldr.h"
 #include "cJSON.h"
 
 #include <openssl/evp.h>
 
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +34,13 @@
 #define UPD_MIN_BYTES    (1u << 20)
 #define UPD_MAX_BYTES    (512u << 20)
 
+/* A .pkg install: the console's installer keeps the package here, and EVO
+ * stages the new one in its data folder (no homebrew folder to write beside). */
+#define UPD_PKG_INSTALLED  "/user/app/" UPD_TITLE_ID "/app.pkg"
+#define UPD_PKG_MARKER     "/app0/evo-pkg-install"
+#define UPD_PKG_STAGE_LEAF "EVO-update.pkg"
+
+
 extern int evo_avio_stream(const char *url, int (*sink)(const char *, size_t, void *),
                            void *ud, int *out_status) __attribute__((weak));
 
@@ -43,6 +53,9 @@ static char s_stage[272];          /* the staging file beside it */
 static int  s_cancel;
 static int  s_new_flag;
 static int  s_busy;                /* a worker thread is running */
+static int  s_pkg_mode;            /* EVO was installed as a .pkg (detect_install) */
+static int  s_pkg_pending;         /* apply() queued the install for the park */
+static char s_dl_prefix[EVO_NET_MAX_URL] = UPD_DOWNLOAD_PFX;
 
 static void set_state(evo_upd_state_t st, const char *err)
 {
@@ -96,10 +109,58 @@ static int find_installed_image(void)
     return 0;
 }
 
+/* How EVO was installed: an image ShadowMount+ mounts (replaced by one rename),
+ * or a .pkg the console's installer put in /user/app (replaced by the installer).
+ * EVO's sandbox does not show /user/app (measured on FW 13.60), so the .pkg is
+ * known by a marker that package-app.sh --pkg puts only inside the package. */
+static int detect_install(void)
+{
+    struct stat sb;
+    if ((stat(UPD_PKG_MARKER, &sb) == 0 && S_ISREG(sb.st_mode))
+        || (stat(UPD_PKG_INSTALLED, &sb) == 0 && S_ISREG(sb.st_mode))) {
+        s_pkg_mode = 1;
+        s_image[0] = '\0';
+        snprintf(s_stage, sizeof s_stage, "%s", evo_data_path(UPD_PKG_STAGE_LEAF));
+        return 1;
+    }
+    if (find_installed_image()) {
+        s_pkg_mode = 0;
+        return 1;
+    }
+    return 0;
+}
+
 static int ends_with(const char *s, const char *suffix)
 {
     const size_t n = strlen(s), m = strlen(suffix);
     return n >= m && strcmp(s + n - m, suffix) == 0;
+}
+
+/* The release API to ask. Dev builds (--usb-remote) can point it at a test
+ * server: <data>/update_test.txt holds the API URL on line 1 and the download
+ * prefix on line 2. Release builds always ask GitHub. */
+static const char *release_api(char *buf, size_t cap)
+{
+    snprintf(s_dl_prefix, sizeof s_dl_prefix, "%s", UPD_DOWNLOAD_PFX);
+#ifdef EVO_USB_REMOTE
+    FILE *f = fopen(evo_data_path("update_test.txt"), "r");
+    if (f) {
+        char pfx[EVO_NET_MAX_URL] = "";
+        if (fgets(buf, (int)cap, f) && fgets(pfx, sizeof pfx, f)) {
+            buf[strcspn(buf, "\r\n")] = '\0';
+            pfx[strcspn(pfx, "\r\n")] = '\0';
+            if (buf[0] && pfx[0]) {
+                snprintf(s_dl_prefix, sizeof s_dl_prefix, "%s", pfx);
+                fclose(f);
+                evo_boot_log("updater: test release API %s", buf);
+                return buf;
+            }
+        }
+        fclose(f);
+    }
+#endif
+    snprintf(buf, cap, "%s", UPD_RELEASE_API);
+    return buf;
 }
 
 static void *check_thread(void *arg)
@@ -109,10 +170,17 @@ static void *check_thread(void *arg)
     char *body = NULL;
     size_t len = 0;
     int status = 0;
-    const int rc = evo_net_http_get_sync(UPD_RELEASE_API, headers, 1, &body, &len, &status);
+    char api_buf[EVO_NET_MAX_URL];
+    const char *api = release_api(api_buf, sizeof api_buf);
+    const int installed = detect_install();
+    evo_boot_log("updater: installed as %s", !installed ? "unknown" : s_pkg_mode ? "a .pkg" : "an image");
+    /* A package left by an earlier update (the installer has copied it by the
+     * time EVO runs again). */
+    if (installed && s_pkg_mode) remove(s_stage);
+    const int rc = evo_net_http_get_sync(api, headers, 1, &body, &len, &status);
     if (rc != EVO_NET_OK || !body) {
         char why[160];
-        evo_net_describe_failure(rc, status, UPD_RELEASE_API, why, sizeof why);
+        evo_net_describe_failure(rc, status, api, why, sizeof why);
         evo_boot_log("updater: check failed: %s", why);
         set_state(EVO_UPD_FAILED, "Could not reach GitHub");
         free(body);
@@ -136,8 +204,9 @@ static void *check_thread(void *arg)
     }
 
     /* One image for base and Pro since #143's unified build. Releases still
-     * carry a "-pro.ffpfsc" copy of it for EVO 0.14 and older on a Pro. */
-    const char *want = "-" UPD_TITLE_ID ".ffpfsc";
+     * carry a "-pro.ffpfsc" copy of it for EVO 0.14 and older on a Pro.
+     * A .pkg install takes the release's .pkg instead. */
+    const char *want = s_pkg_mode ? "-" UPD_TITLE_ID ".pkg" : "-" UPD_TITLE_ID ".ffpfsc";
     const cJSON *asset = NULL, *assets = cJSON_GetObjectItemCaseSensitive(root, "assets");
     cJSON_ArrayForEach(asset, assets) {
         const cJSON *name = cJSON_GetObjectItemCaseSensitive(asset, "name");
@@ -147,8 +216,8 @@ static void *check_thread(void *arg)
     const cJSON *size = asset ? cJSON_GetObjectItemCaseSensitive(asset, "size") : NULL;
     const cJSON *digest = asset ? cJSON_GetObjectItemCaseSensitive(asset, "digest") : NULL;
     const char *err = NULL;
-    if (!asset) err = "The release has no image for this build";
-    else if (!cJSON_IsString(url) || strncmp(url->valuestring, UPD_DOWNLOAD_PFX, strlen(UPD_DOWNLOAD_PFX)) != 0
+    if (!asset) err = s_pkg_mode ? "The release has no .pkg" : "The release has no image for this build";
+    else if (!cJSON_IsString(url) || strncmp(url->valuestring, s_dl_prefix, strlen(s_dl_prefix)) != 0
              || strlen(url->valuestring) >= sizeof s_url) err = "The release address is not trusted";
     else if (!cJSON_IsNumber(size) || size->valuedouble < UPD_MIN_BYTES || size->valuedouble > UPD_MAX_BYTES)
         err = "The release image has an odd size";
@@ -246,7 +315,7 @@ static void *download_thread(void *arg)
 
     if (!evo_avio_stream) err = "Downloads are not available in this build";
     else if (!d.md || EVP_DigestInit_ex(d.md, EVP_sha256(), NULL) != 1) err = "Could not start the checksum";
-    else if (!(d.fp = fopen(s_stage, "wb"))) err = "Could not write beside the installed image";
+    else if (!(d.fp = fopen(s_stage, "wb"))) err = "Could not write the download";
     if (err) goto fail;
 
     int status = 0;
@@ -299,8 +368,8 @@ int evo_updater_download(void)
     int ok = !s_busy && s_st.state == EVO_UPD_AVAILABLE;
     pthread_mutex_unlock(&s_mx);
     if (!ok) return 0;
-    if (!find_installed_image()) {
-        set_state(EVO_UPD_FAILED, "EVO's image was not found in a homebrew folder");
+    if (!detect_install()) {
+        set_state(EVO_UPD_FAILED, "EVO's install was not found");
         return 0;
     }
     pthread_mutex_lock(&s_mx);
@@ -331,6 +400,15 @@ int evo_updater_apply(void)
     pthread_mutex_unlock(&s_mx);
     if (!ok) return 0;
 
+    if (s_pkg_mode) {
+        /* The installer closes the app it replaces, so it may only start once
+         * EVO is parked: Application calls evo_updater_install_parked() then. */
+        s_pkg_pending = 1;
+        evo_boot_log("updater: %s queued for the console's installer, once EVO is parked", s_st.latest);
+        set_state(EVO_UPD_APPLIED, NULL);
+        return 1;
+    }
+
     /* One rename is the whole swap. No backup: link() is missing from the app
      * module's libc (null import, SIGSEGV at 0 on hardware), and the previous
      * release is still on GitHub. */
@@ -343,6 +421,82 @@ int evo_updater_apply(void)
     evo_boot_log("updater: %s installed over %s", s_st.latest, s_image);
     set_state(EVO_UPD_APPLIED, NULL);
     return 1;
+}
+
+/* ---- .pkg install -------------------------------------------------------
+ *
+ * The console's installer (sceAppInstUtilInstallByPackage) refuses a package
+ * given as a file path on FW 13.60 (0x80B2150F) and wants an HTTP URL that
+ * answers Range requests; the console's own web server does not (0x80F00100).
+ * So the package is served over HTTP from 127.0.0.1, the way ps5upload's
+ * installer does. EVO's data in /data/evoplayer stays.
+ *
+ * EVO's own process cannot make the installer call: in its sandbox
+ * libSceAppInstUtil loads (from /<random word>/common/lib) but none of its
+ * symbols resolve, by name or NID (FW 13.60). So EVO hands that one call to
+ * a helper payload (helpers/evo_pkg_install.c), sent to the ELF loader like
+ * the elevate helper. The helper also serves the package: the installer closes
+ * the running EVO as soon as it takes the request, before it downloads, so a
+ * server in EVO dies with it (measured: 0x8041013d on 127.0.0.1 and the LAN
+ * address). EVO writes the staged path to a request file; the helper serves it,
+ * installs, and writes the return code back. */
+
+#define PKG_REQ_PATH  "/data/evoplayer/evo_pkg_install_req"
+#define PKG_DONE_PATH "/data/evoplayer/evo_pkg_install_done"
+
+extern const unsigned char evo_pkg_install_helper_elf[];
+extern const size_t evo_pkg_install_helper_elf_len;
+
+void evo_updater_install_parked(void)
+{
+    if (!s_pkg_pending) return;
+    s_pkg_pending = 0;
+
+    const char *fail = NULL;
+    unsigned rc = 0;
+    remove(PKG_DONE_PATH);
+    FILE *f = fopen(PKG_REQ_PATH, "w");
+    if (!f || fprintf(f, "%s\n", s_stage) < 0) fail = "could not write the install request";
+    if (f && fclose(f) != 0) fail = "could not write the install request";
+    if (!fail) {
+        evo_boot_log("updater: handing %s (%s) to the install helper", s_st.latest, s_stage);
+        evo_boot_log_flush();
+        if (evo_elfldr_send(evo_pkg_install_helper_elf, evo_pkg_install_helper_elf_len, 10000) != 0)
+            fail = "the payload loader did not answer";
+    }
+    if (!fail) {
+        /* Once the installer takes the request it closes EVO, usually before
+         * the helper's answer is in; an answer only comes back here if it
+         * refused. 20 s is far more than the helper needs. */
+        int got = 0;
+        for (int i = 0; i < 80 && !got; ++i) {
+            usleep(250 * 1000);
+            FILE *d = fopen(PKG_DONE_PATH, "r");
+            if (d) {
+                char line[32] = "";   /* "rc=0x%08x"; no scanf in the app module's libc */
+                if (fgets(line, sizeof line, d) && strncmp(line, "rc=", 3) == 0) {
+                    rc = (unsigned)strtoull(line + 3, NULL, 16);
+                    got = 1;
+                }
+                fclose(d);
+            }
+        }
+        if (!got) fail = "the install helper did not answer";
+        else if (rc != 0) fail = "the console's installer refused the package";
+    }
+    if (fail) {
+        remove(PKG_REQ_PATH);
+        evo_boot_log("updater: package install failed: %s (rc=%#x)", fail, rc);
+        evo_boot_log_flush();
+        remove(s_stage);
+        set_state(EVO_UPD_FAILED, fail);
+        return;
+    }
+    evo_boot_log("updater: the installer took %s - waiting for it to close EVO", s_st.latest);
+    evo_boot_log_flush();
+    for (int i = 0; i < 300; ++i) usleep(500 * 1000);
+    evo_boot_log("updater: the system did not replace EVO within 150 s");
+    evo_boot_log_flush();
 }
 
 void evo_updater_get(evo_updater_status_t *out)

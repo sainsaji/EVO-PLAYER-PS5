@@ -3,7 +3,9 @@
  *
  * Check the latest release, stream its .ffpfsc to a staging file beside the
  * installed image, verify the SHA-256 GitHub publishes for the asset, then swap
- * it in with one rename. Nothing is ever replaced before the hash matches, and
+ * it in with one rename. A .pkg install (/user/app/PPSA99039/app.pkg) takes the
+ * release's .pkg instead, staged in EVO's data folder, and the console's
+ * installer replaces EVO once it is parked (evo_updater_install_parked). Nothing is ever replaced before the hash matches, and
  * the user always has to say yes to each step.
  *
  * The download is streamed through FFmpeg's HTTP client (evo_avio_stream), so the
@@ -53,8 +55,16 @@ int  evo_updater_download(void);
 /* Stop a running download and delete the partial file. */
 void evo_updater_cancel(void);
 
-/* From READY: swap the verified image in. Returns 1 on success (state APPLIED). */
+/* From READY: swap the verified image in. Returns 1 on success (state APPLIED).
+ * For a .pkg install it only queues the install for evo_updater_install_parked(). */
 int  evo_updater_apply(void);
+
+/* Call once EVO is parked (GPU idle, media released). If apply() queued a .pkg,
+ * hand it to the console's installer, served from 127.0.0.1. The installer
+ * downloads it and then closes EVO itself, so on success this does not return
+ * for up to 150 s; it returns at once when nothing is queued or the install
+ * was refused (state FAILED). */
+void evo_updater_install_parked(void);
 
 void evo_updater_get(evo_updater_status_t *out);
 

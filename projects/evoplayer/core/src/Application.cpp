@@ -1417,6 +1417,11 @@ int Application::run() {
                 evo_usb_remote_mark_parked();
                 evo_phone_remote_mark_parked();   /* GET /remote/status: parked=1 */
                 if (m_exitAfterSoftClose) {
+                    /* A software update for a .pkg install starts here, with the GPU
+                     * idle: the console's installer downloads the package from EVO and
+                     * then closes EVO itself. Returns at once if none is queued, or if
+                     * the installer refused it (then EVO closes below as usual). */
+                    evo_updater_install_parked();
                     /* GPU is idle and everything is released: have the system close
                      * us the way `evo-remote.sh close` does (SystemService kill), so
                      * ShadowMount sees an ordinary kill and unmounts the image. A

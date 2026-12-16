@@ -140,6 +140,7 @@ MEDIA_SRCS := \
     src/evo_ntfs.c \
     src/generated/evo_ntfs_helper_elf.c \
     src/generated/evo_elevate_helper_elf.c \
+    src/generated/evo_pkg_install_helper_elf.c \
     src/evo_elfldr.c \
     src/evo_browser_bps5.c \
     src/evo_elf_loader.c \

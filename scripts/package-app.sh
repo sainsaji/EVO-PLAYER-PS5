@@ -325,6 +325,8 @@ else
     bash "${REPO_ROOT}/tools/gen_ntfs_helper.sh" || die "NTFS helper payload did not build"
     # The self-elevation helper (helpers/evo_elevate.c), embedded in EVO.
     bash "${REPO_ROOT}/tools/gen_elevate_helper.sh" || die "elevate helper payload did not build"
+    # The package-install helper (helpers/evo_pkg_install.c): Software Update for a .pkg.
+    bash "${REPO_ROOT}/tools/gen_pkg_install_helper.sh" || die "package-install helper payload did not build"
     # The Web section's BrowserPS5 stager payload (assets/bps5/stage.elf).
     bash "${REPO_ROOT}/tools/gen_bps5_stage.sh" || die "BrowserPS5 stager payload did not build"
     # The quotes must survive two hops - this shell, then the make recipe's
@@ -789,8 +791,15 @@ if (( PKG )); then
         || die "ps5-pkgkit unavailable (needs python3 3.11+, python3-venv and network on first run)"
     PKG_IMG="${APP_OUT}/${TITLE_ID}.pkg"
     rm -f -- "${PKG_IMG}"
-    "${PKGKIT}" build "${APPDIR}" -o "${PKG_IMG}" --level fast \
-        || die "ps5-pkgkit build failed"
+    # A marker only the .pkg carries: EVO's sandbox cannot see /user/app, so
+    # Software Update reads /app0/evo-pkg-install to know the console's
+    # installer, not a homebrew image, holds this copy (evo_updater.c). It is
+    # removed again so the folder (and any later --ffpfsc/--zip) stays as it was.
+    printf 'pkg\n' > "${APPDIR}/evo-pkg-install"
+    pkg_rc=0
+    "${PKGKIT}" build "${APPDIR}" -o "${PKG_IMG}" --level fast || pkg_rc=$?
+    rm -f -- "${APPDIR}/evo-pkg-install"
+    (( pkg_rc == 0 )) || die "ps5-pkgkit build failed"
     "${PKGKIT}" verify "${PKG_IMG}" || die "ps5-pkgkit verify failed for ${PKG_IMG}"
     ok "pkg: ${PKG_IMG#"${REPO_ROOT}/"}  ($(stat -c %s "${PKG_IMG}") bytes)"
 fi

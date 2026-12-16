@@ -15,7 +15,10 @@ and sha256 in `scripts/setup-pkgkit.sh`). It is installed with a package
 installer, not mounted by ShadowMount, but EVO still needs something on the
 console to unjail it at launch: with ShadowMount stopped and no daemon
 answering, a `.pkg` EVO opens without USB or `/data` access. Tested on a PS5 Pro
-(FW 13.60) with ShadowMount running: installs, launches, plays, closes.
+(FW 13.60) with ShadowMount running: installs, launches, plays, closes. The
+package carries the marker `evo-pkg-install` (added just for the `.pkg` build,
+then removed from the folder), so Software Update knows to update it from the
+release `.pkg` ([release.md](release.md#a-pkg-install)).
 
 Installing it from a script: FW 13.60 refuses a console file path
 (`0x80B2116F`) and the console web server's `/fs` URL (`0x80F00100`, no Range
