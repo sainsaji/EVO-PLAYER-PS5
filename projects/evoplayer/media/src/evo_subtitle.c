@@ -2341,7 +2341,7 @@ int prospero_subtitle_load_for_media(
      * numbered file first is NOT tracked - the plain language name wins. */
     const char *pref = evo_langpref_subtitle();
     char pref3[4] = {0};
-    int have_pref = pref && pref[0] && evo_lang_normalize(pref, pref3) == 0;
+    int have_pref = pref && pref[0] && evo_lang_normalize(pref, pref3) != 0;
 
     int best_count = 0;
     char best_path[512] = {0};

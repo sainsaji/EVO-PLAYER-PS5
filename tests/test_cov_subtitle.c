@@ -363,16 +363,14 @@ static void sb_sidecar(void)
     evo_langpref_set_subtitle("fra");
     TEST_ASSERT(!strcmp(evo_langpref_subtitle(), "fra"), "preference set");
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m/Movie.mkv") == 1, "pref: loads one");
-    /* BUG #336 (2): the preferred language should win (Movie.fr.srt). The scan
-     * tests evo_lang_normalize() == 0, but it returns 1 for a known language,
-     * so the preference is never seen and the plain Movie.srt keeps winning. */
-    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "plain"), "pref: still Movie.srt (bug #336)");
+    /* #336: the preferred language beats the plain Movie.srt. */
+    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "french"), "pref: Movie.fr.srt");
 
     mkdir(SB_DIR "/m2", 0755);
     snprintf(body, sizeof body, cue, "english"); sb_write(SB_DIR "/m2/Film.en.srt", body);
     snprintf(body, sizeof body, cue, "french");  sb_write(SB_DIR "/m2/Film.fr.srt", body);
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m2/Film.mkv") == 1, "two languages");
-    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "english"), "pref fra: en (bug #336)");
+    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "french"), "pref fra: Film.fr.srt");
     evo_langpref_set_subtitle("");
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m2/Film.mkv") == 1 &&
                 !strcmp(prospero_subtitle_active_cue(1.5)->text, "english"), "auto: .en beats other tags");
