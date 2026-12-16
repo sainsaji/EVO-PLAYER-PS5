@@ -37,9 +37,8 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
-    # Two ps5-pkgkit builds (Kraken compression, ~5 min each on a 16-thread
-    # PC, several times that on a 4-core runner) on top of FFmpeg + two builds.
-    timeout-minutes: 150
+    # The whole run, FFmpeg + build + .pkg, took 13 min on 2026-12-16.
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v7
@@ -122,16 +121,15 @@ jobs:
           # evo_dovi.c refuses to build against anything else). Local builds get
           # it from build-ffmpeg.sh --install in a persistent volume, so CI has
           # to build and install it into this container before packaging.
-          # Second build is the Pro-memory package (#143): same source, only
-          # attribute3 bit 22 differs. --pkg adds the fake-signed .pkg of each
-          # (ps5-pkgkit, pinned in scripts/setup-pkgkit.sh); package-app.sh
-          # stops the build if ps5-pkgkit's own verify fails. The standard
-          # files go back into output/app afterwards so the verify step checks
-          # the standard image.
+          # One build for base PS5 and PS5 Pro (#143): param.json asks for the
+          # Pro memory mode (attribute3 bit 22), which a Pro honours and a base
+          # console ignores, as with retail games. --pkg adds the fake-signed
+          # .pkg (ps5-pkgkit, pinned in scripts/setup-pkgkit.sh); package-app.sh
+          # stops the build if ps5-pkgkit's own verify fails.
           docker run --rm -v "$PWD:/workspace" -w /workspace \
             -e TITLE_ID="${{ env.TITLE_ID }}" \
             evo-player/ps5-dev:release bash -lc \
-            './scripts/build-ffmpeg.sh --profile minimal --install && ./scripts/package-app.sh --ffpfsc --zip --pkg && mkdir -p output/pro && cp output/app/${TITLE_ID}.ffpfsc output/pro/standard.ffpfsc && cp output/app/${TITLE_ID}.zip output/pro/standard.zip && cp output/app/${TITLE_ID}.pkg output/pro/standard.pkg && ./scripts/package-app.sh --ffpfsc --pkg --pro-memory && cp output/app/${TITLE_ID}.ffpfsc output/pro/pro.ffpfsc && cp output/app/${TITLE_ID}.pkg output/pro/pro.pkg && cp output/pro/standard.ffpfsc output/app/${TITLE_ID}.ffpfsc && cp output/pro/standard.zip output/app/${TITLE_ID}.zip && cp output/pro/standard.pkg output/app/${TITLE_ID}.pkg'
+            './scripts/build-ffmpeg.sh --profile minimal --install && ./scripts/package-app.sh --ffpfsc --zip --pkg'
 
       # Independent checks on top of what package-app.sh already asserts
       # while building (titleId/version format, MkPFS "Errors: 0") - a
@@ -198,10 +196,12 @@ jobs:
           mkdir -p dist
           T="${{ steps.ver.outputs.tag }}"
           cp "output/app/${TITLE_ID}.ffpfsc" "dist/EVOPlayer-${T}-${TITLE_ID}.ffpfsc"
-          cp "output/pro/pro.ffpfsc" "dist/EVOPlayer-${T}-${TITLE_ID}-pro.ffpfsc"
+          # The same image again under the old Pro name: EVO 0.14 and older
+          # on a PS5 Pro look for "-pro.ffpfsc" in Software Update, and would
+          # otherwise never see this release. Drop once those are gone.
+          cp "output/app/${TITLE_ID}.ffpfsc" "dist/EVOPlayer-${T}-${TITLE_ID}-pro.ffpfsc"
           cp "output/app/${TITLE_ID}.zip" "dist/EVOPlayer-${T}-${TITLE_ID}.zip"
           cp "output/app/${TITLE_ID}.pkg" "dist/EVOPlayer-${T}-${TITLE_ID}.pkg"
-          cp "output/pro/pro.pkg" "dist/EVOPlayer-${T}-${TITLE_ID}-pro.pkg"
           ( cd dist && sha256sum * > SHA256SUMS.txt )
           ls -la dist
 
@@ -254,19 +254,16 @@ jobs:
              change and can auto-launch it; otherwise mount it and launch
              **EVO Player from the Games row**.
 
-          ### Standard or Pro memory build
+          ### One build for PS5 and PS5 Pro
 
-          The same split applies to the `.pkg` (`-pro.pkg` for a Pro).
+          Every file here works on both. On a **PS5 Pro**, EVO gets the Pro
+          memory mode: about 1.2 GiB more GPU memory (12.6 GiB instead of
+          11.4 GiB). A base PS5 gives the normal amount. Settings > System &
+          Diagnostics > Memory shows which mode you got.
 
-          * **`EVOPlayer-*-PPSA99039.ffpfsc`** is the standard build. Use it on a
-            base PS5. It is the only build tested there.
-          * **`EVOPlayer-*-PPSA99039-pro.ffpfsc`** is for a **PS5 Pro**. It asks
-            for the Pro memory mode: about 1.2 GiB more GPU memory (12.6 GiB
-            instead of 11.4 GiB). Tested on a PS5 Pro only. On a base PS5 it is
-            untested, so use the standard build there.
-
-          Install only one of the two. Settings > System & Diagnostics > Memory
-          shows which mode you got.
+          `EVOPlayer-*-PPSA99039-pro.ffpfsc` is the same file as the `.ffpfsc`,
+          kept under its old name so EVO 0.14 and older on a Pro find this
+          update. You don't need to download it.
 
           ### Option B: Folder Title Archive (`.zip`)
 
@@ -280,8 +277,8 @@ jobs:
 
           ### Option C: Package (`.pkg`)
 
-          **Download `EVOPlayer-*-PPSA99039.pkg`** (or `-pro.pkg` for a PS5
-          Pro, see above). A fake-signed PS5 package of the same app, built
+          **Download `EVOPlayer-*-PPSA99039.pkg`.** A fake-signed PS5 package
+          of the same app, built
           with [ps5-pkgkit](https://github.com/BlackBearRevived/ps5-pkgkit).
 
           1. Remove any other copy of EVO first (a `PPSA99039.ffpfsc` or

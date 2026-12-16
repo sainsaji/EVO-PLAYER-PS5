@@ -9,8 +9,9 @@ A release carries four files, all built by CI from the pinned toolchain:
 
 | File | For |
 |---|---|
-| `EVOPlayer-<tag>-PPSA99039.ffpfsc` | the standard image, for any console. The only build tested on a base PS5 |
-| `EVOPlayer-<tag>-PPSA99039-pro.ffpfsc` | the same source with `attribute3` bit 22 set ([Pro memory mode](../hardware/memory-budget.md#pro-memory-mode-and-the-caps-143-decided-2026-10-22)); tested on a PS5 Pro only |
+| `EVOPlayer-<tag>-PPSA99039.ffpfsc` | the image, for base PS5 and PS5 Pro alike: it asks for the [Pro memory mode](../hardware/memory-budget.md#pro-memory-mode-and-the-caps-143-decided-2026-10-22), which a base console ignores |
+| `EVOPlayer-<tag>-PPSA99039-pro.ffpfsc` | the same file under its old name, so EVO 0.14 and older on a Pro find the update; drop once those are gone |
+| `EVOPlayer-<tag>-PPSA99039.pkg` | the same app as a fake-signed package (ps5-pkgkit), for a package installer |
 | `EVOPlayer-<tag>-PPSA99039.zip` | the folder-title archive, for loaders that want loose files |
 | `SHA256SUMS.txt` | checksums for the above |
 
@@ -73,8 +74,8 @@ Settings → System & Diagnostics → Software Update (`addons/src/evo_updater.c
 
 1. **Check** the latest release from the GitHub API and compare its tag with
    `EVO_PLAYER_VERSION`.
-2. **Download** (only after the user says so) the matching asset: the plain
-   `-PPSA99039.ffpfsc`, or the `-pro.ffpfsc` on a console in Pro memory mode.
+2. **Download** (only after the user says so) the `-PPSA99039.ffpfsc` asset,
+   the one image for every console.
    The image streams through FFmpeg's HTTP client to a staging file beside the
    installed image, never into memory.
 3. **Verify** the SHA-256 against the `digest` GitHub publishes for the asset. No

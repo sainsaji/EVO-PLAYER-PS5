@@ -40,7 +40,7 @@ bounded hardware cycle are in [../console/hardware-cycle.md](../console/hardware
 | `--zip` | also write `PPSA99039.zip`, the folder-title archive (the layout Kodi PS5 uses) |
 | `--pkg` | also write `output/app/PPSA99039.pkg`, a fake-signed package built and verified by ps5-pkgkit (needs Python 3.11+; about 5 minutes). Stops the build on failure |
 | `--usb-remote` | add the scriptable FTP dev remote (`evo_cmd`, `evo_status`, `evo_ui.json`, verbose decoder log). **Always use it for testing; off in releases** |
-| `--pro-memory` | set `attribute3` bit 22 in the packaged `param.json` only, so a PS5 Pro gives the app about 1.2 GiB more direct memory (#143) |
+| `--no-pro-memory` | clear `attribute3` bit 22 (Pro memory mode) in the packaged `param.json` only. Every build sets it since the unified build (#143), so this is a rollback for a base PS5 that minds; `--pro-memory` is accepted and does nothing |
 | `--virtual-keyboard` | debug: always use EVO's own keyboard, never the system IME that the dev remote can neither press nor see |
 | `--breadcrumbs` | pop each boot-trace line as an on-screen notification (off by default; klog carries the same lines) |
 | `--probe` | build the sandbox probe instead of the player |

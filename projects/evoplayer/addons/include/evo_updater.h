@@ -44,8 +44,8 @@ typedef struct {
 } evo_updater_status_t;
 
 /* Start a check (no-op while one is running or a download is in progress).
- * prefer_pro picks the "-pro.ffpfsc" asset, for a console running in Pro memory mode. */
-void evo_updater_check(int prefer_pro);
+ * One image for base and Pro (#143's unified build): the "-PPSA99039.ffpfsc" asset. */
+void evo_updater_check(void);
 
 /* From AVAILABLE: start the download. Returns 1 if it started. */
 int  evo_updater_download(void);

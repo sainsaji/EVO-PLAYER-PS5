@@ -223,7 +223,7 @@ const PreviewSpec kPreviews[] = {
     {SettingKey::ConsoleModel, EVO_RMLUI_PREVIEW_CONSOLE,
      "The console EVO detected. Some features, like Maximum AI upscaling, need a PS5 Pro."},
     {SettingKey::MemoryMode, EVO_RMLUI_PREVIEW_MEMORY,
-     "How much GPU memory EVO was given. A PS5 Pro gives about 1.2 GiB more to the Pro memory package. Standard mode is the normal amount."},
+     "How much GPU memory EVO was given. EVO asks for the Pro memory mode, so a PS5 Pro gives it about 1.2 GiB more. A base PS5 shows Standard, the normal amount."},
     {SettingKey::SoftwareUpdate, EVO_RMLUI_PREVIEW_UPDATE,
      "Checks GitHub for a newer EVO. It downloads only after you say so, checks the file against GitHub's checksum, and replaces the installed image just once, when you confirm. EVO then closes; open it again from the Games row."},
     {SettingKey::QuitEvo, EVO_RMLUI_PREVIEW_QUIT, "Releases everything, then close EVO from the switcher."},
@@ -1376,7 +1376,7 @@ bool runAction(const SettingDef& def) {
         case EVO_UPD_APPLIED:
             break;
         default:
-            evo_updater_check(evo_direct_mem_kernel_total_mb() > 12288);
+            evo_updater_check();
             break;
         }
         return true;

@@ -7,7 +7,7 @@ check it against this page first.
 
 **Current configuration:**
 
-| Pool | Standard package | `--pro-memory` package (PS5 Pro) |
+| Pool | Base PS5 | PS5 Pro (the same package, Pro memory mode) |
 |---|---|---|
 | Direct memory | about 11.4 GiB | about 12.6 GiB |
 | Flexible memory | **1 GiB** (`param.json` `kernel.flexibleMemorySize`; default 448 MB) | 1 GiB |
@@ -34,9 +34,11 @@ The tables further down were measured with the original 448 MB flexible pool.
 > | standard (`attribute3` 0x80040) | 11712 MB | - | 1024 MB |
 > | `--pro-memory` (0x480040) | **12928 MB** (+1216 MB) | 11566 MB | 1024 MB |
 >
-> No `map_fail`; the app launches and the UI runs normally. Build it with
-> `package-app.sh --pro-memory`; it edits only the packaged `param.json`, never
-> the source file. Bit 4 and the `psml` block are NOT needed (bit 4 changes the
+> No `map_fail`; the app launches and the UI runs normally. Since 2026-12-16
+> every build sets the bit (the unified build): retail games ship one package
+> with it for base and Pro (8 on the dev console, e.g. Assassin's Creed
+> Shadows, Wolverine), and homebrew such as MihawkOS and PS5LM run it on base
+> consoles. `package-app.sh --no-pro-memory` clears it in the packaged copy. Bit 4 and the `psml` block are NOT needed (bit 4 changes the
 > TV video mode). The mode is read when ShadowMount registers the app, so a
 > running app cannot switch itself. **Not tested on a base PS5.** To tell the
 > modes apart at runtime use the pool size (`direct_total` above 12288 MB =
