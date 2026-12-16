@@ -275,6 +275,13 @@ static void t_plex_resolve(void)
     TEST_ASSERT(c.width == 3840 && c.height == 2160, "size");
     TEST_ASSERT(c.bitrate_bps == 25000000LL && c.size_bytes == 123456789LL, "bitrate, bytes");
 
+    /* #316: key / container as the first attribute still resolve. */
+    const char *first =
+        "<Media container=\"mp4\" videoCodec=\"h264\"><Part key=\"/library/parts/8/a.mp4\" size=\"5\"/></Media>";
+    TEST_ASSERT(plex_resolve_xml(first, strlen(first), 0, &c) == 1 &&
+                strstr(c.url, "/library/parts/8/a.mp4") && !strcmp(c.container, "mp4") &&
+                c.size_bytes == 5, "first attribute read");
+
     const char *bad_part = "<Media id=\"1\" container=\"mp4\"><Part id=\"2\" key=\"/elsewhere/1\"/></Media>";
     TEST_ASSERT(plex_resolve_xml(bad_part, strlen(bad_part), 0, &c) == 0, "part outside library");
     const char *no_part = "<Media container=\"mp4\"></Media>";
@@ -334,9 +341,8 @@ static void t_plex_panel_details(void)
     TEST_ASSERT(rows_ok == 1 && rows_n == 5, "xml rows");
     TEST_ASSERT(!strcmp(rows_got[0].title, "Rating") && !strcmp(rows_got[0].detail, "6.5/10 \xC2\xB7 R"), "xml rating");
     TEST_ASSERT(!strcmp(rows_got[1].detail, "Crime, Drama"), "xml genres");
-    /* BUG #316: the first attribute of a tag is lost, so a Director whose tag= comes
-     * first is dropped too. "First Attr, M. Mann" is what it should read. */
-    TEST_ASSERT(!strcmp(rows_got[2].detail, "M. Mann"), "BUG #316: first-attribute director dropped");
+    /* #316: a Director whose tag= comes first is kept. */
+    TEST_ASSERT(!strcmp(rows_got[2].detail, "First Attr, M. Mann"), "xml directors, first attribute kept");
     TEST_ASSERT(!strcmp(rows_got[3].detail, "Big Studio"), "xml studio");
     TEST_ASSERT(!strcmp(rows_got[4].title, "Al") && !strcmp(rows_got[4].detail, "Vincent") &&
                 strstr(rows_got[4].art_url, "/t/al?X-Plex-Token=") != NULL, "xml cast");
@@ -644,7 +650,7 @@ static void px_net(void)
     px_route("GET", "/library/metadata/10/children", 200, "application/xml",
              "<MediaContainer size=\"1\"><Directory ratingKey=\"11\" title=\"Season 1\" type=\"season\"/></MediaContainer>");
     px_route("GET", "/library/metadata/20", 200, "application/xml",
-             /* id first, as real Plex sends it: BUG #316 loses the first attribute. */
+             /* id first, as real Plex sends it. */
              "<MediaContainer><Video ratingKey=\"20\"><Media id=\"1\" container=\"mp4\" videoCodec=\"h264\">"
              "<Part id=\"2\" key=\"/library/parts/5/f.mp4\" size=\"10\"/></Media></Video></MediaContainer>");
     px_route("GET", "/library/metadata/30", 200, "application/json",

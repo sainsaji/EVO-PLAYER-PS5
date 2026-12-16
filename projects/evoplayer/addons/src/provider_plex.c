@@ -213,6 +213,15 @@ static int plex_xml_attribute(const char *start, const char *end,
 
     out[0] = '\0';
 
+    /* Handed the whole tag ("<Media id=..."): step over "<" and the tag name,
+     * or the name is read as a key and swallows the first attribute (#316). */
+    if (p < end && *p == '<') {
+        ++p;
+        while (p < end && *p != ' ' && *p != '\t' && *p != '\r' &&
+               *p != '\n' && *p != '/' && *p != '>')
+            ++p;
+    }
+
     while (p < end) {
         while (p < end && (*p == ' ' || *p == '\t' ||
                            *p == '\r' || *p == '\n'))
