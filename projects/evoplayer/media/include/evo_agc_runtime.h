@@ -161,6 +161,10 @@ void evo_agc_runtime_note_ui_drawn(void);
  * slower than the panel into both buffers. Stamp with note_video_pts after the
  * blit, before the present. */
 int  evo_agc_runtime_video_slot_stale(int64_t pts_us);
+/* #352 diagnostics: the next frame_begin clears a buffer that carried UI;
+ * one word from the middle of the buffer being drawn. */
+int      evo_agc_runtime_backbuffer_ui_dirty(void);
+uint32_t evo_agc_runtime_backbuffer_probe(void);
 void evo_agc_runtime_note_video_pts(int64_t pts_us);
 
 /* Fill a GPU-visible range with a 32-bit pattern using non-temporal stores, so

@@ -2317,8 +2317,22 @@ int Application::run() {
              * (no submit, no flip, no vblank wait - the loop then spun at
              * 25,000 presents/s), so mark it as a frame to submit. */
             if (!swap && steady_present) {
+                /* #352: a buffer that carried UI is cleared by frame_begin and
+                 * this present draws nothing into it: a black frame on screen.
+                 * video_slot_stale() now sends that buffer to the redraw above,
+                 * so this must never log; if it does, the flash is back. */
+                const bool diag_will_clear = evo_agc_runtime_backbuffer_ui_dirty();
                 /* In the player a frame is only opened by the blit. */
                 evo_agc_runtime_frame_begin();
+                if (diag_will_clear) {
+                    static int s_diag352 = 0;
+                    ++s_diag352;
+                    evo_boot_log("diag #352: steady present over a UI-dirty buffer: cleared, "
+                                 "nothing drawn (n=%d pts=%lld mid=0x%08x new_frame=%d paused=%d)",
+                                 s_diag352, (long long)current_pts,
+                                 (unsigned)evo_agc_runtime_backbuffer_probe(), (int)new_frame,
+                                 (int)is_paused);
+                }
                 evo_agc_runtime_note_draw();
                 swap = true;
             }

@@ -2509,10 +2509,34 @@ void evo_agc_runtime_note_ui_drawn(void)
  * Queried before the blit and stamped after it, both while active_backbuffer
  * still names the buffer being drawn - frame_end flips it afterwards.
  */
+/* #352 diagnostics: frame_begin will clear the buffer it opens next (it
+ * carried UI the last time it was drawn). */
+int evo_agc_runtime_backbuffer_ui_dirty(void)
+{
+    return g_agc_dev.initialized && g_agc_dev.is_player_mode &&
+           g_agc_dev.ui_dirty[g_agc_dev.active_backbuffer];
+}
+
+/* #352 diagnostics: one word from the middle of the buffer being drawn. */
+uint32_t evo_agc_runtime_backbuffer_probe(void)
+{
+    if (!g_agc_dev.initialized)
+        return 0;
+    const uint32_t *buf = (const uint32_t *)g_agc_dev.scanout_buffers[g_agc_dev.active_backbuffer];
+    return buf ? buf[scanout_tiled_bytes() / 8] : 0;
+}
+
 int evo_agc_runtime_video_slot_stale(int64_t pts_us)
 {
     if (!g_agc_dev.initialized)
         return 0;
+    /* #352: a buffer that carried UI (OSD, toast, pause, scrub) is cleared by
+     * the next frame_begin, so it no longer holds this frame even when its PTS
+     * stamp says it does. Without this, the refresh after an overlay went away
+     * (and before the next decoded frame) flipped the cleared buffer: one or
+     * two black frames, every time an overlay ended on a 24/25/30 fps file. */
+    if (g_agc_dev.is_player_mode && g_agc_dev.ui_dirty[g_agc_dev.active_backbuffer])
+        return 1;
     return g_agc_dev.video_pts[g_agc_dev.active_backbuffer] != pts_us;
 }
 
