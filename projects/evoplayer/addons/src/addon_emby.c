@@ -338,7 +338,7 @@ static void on_sign_in(int ok, int status, const char *body, size_t len, void *u
     const char *msg = "Could not reach the server";
     int good = 0;
 
-    if (ok && (status == 401 || status == 403)) {
+    if (status == 401 || status == 403) {   /* evo_net reports 4xx as ok=0 */
         msg = "Wrong user name or password";
         PROV_ERR("%s: sign-in refused (http %d)", MS_TAG(c), status);
     } else if (ok && status == 200 && body) {

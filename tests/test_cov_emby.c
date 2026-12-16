@@ -541,10 +541,9 @@ static void jellyfin_flow(int port)
 
     /* A wrong password, and a reply without a token. */
     reset();
-    /* evo_net hands a 401 to the callback with ok=0, so on_sign_in's "Wrong
-     * user name or password" branch (which wants ok=1) is never taken today:
-     * the user reads "Could not reach the server". Only the refusal is pinned. */
-    TEST_ASSERT(ms_sign_in(c, "carol", "bad", on_auth, NULL) == 0 && pump() && !s_ok && s_msg[0], "refused");
+    /* #318: evo_net hands a 401 over with ok=0; it still reads as a wrong password. */
+    TEST_ASSERT(ms_sign_in(c, "carol", "bad", on_auth, NULL) == 0 && pump() && !s_ok &&
+                !strcmp(s_msg, "Wrong user name or password"), "refused: wrong password");
     for (int i = 0; i < s_nroutes; i++)
         if (!strcmp(s_routes[i].path, "/Users/AuthenticateByName")) reroute(i, 200, "{\"Nope\":1}");
     reset();
