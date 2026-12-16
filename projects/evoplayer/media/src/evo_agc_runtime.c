@@ -2987,6 +2987,38 @@ const char *evo_agc_runtime_output_rate_name(evo_vo_rate rate)
     return (unsigned)rate < EVO_VO_RATE_COUNT ? k_vo_rates[rate].name : "?";
 }
 
+/*
+ * Research probe. In the 13.60 libSceVideoOut, sceVideoOutIsOutputSupported (0x16630)
+ * returns one bit of the HDMI device's supported-mode mask (read through
+ * libSceAvSetting sceAvControlGetDeviceInfo(0x7000, ...)): 1 = supported, 0 = not,
+ * negative only for a bad handle or argument. These are all the mode words its
+ * decoder (0x166c0) maps to a mask bit; anything else answers 0.
+ */
+void evo_agc_runtime_probe_output_modes(void)
+{
+    static const uint64_t modes[] = {
+        0x1, 0xF, 0x12, 0x14, 0x10a, 0x1000a, 0x1000c, 0x1000f, 0x2000c, 0x2000f,
+        0x40001, 0x4000d, 0xd0000005, 0xd000000a, 0xe000000a, 0xe000000d,
+        0xf000000a, 0xf000000d, UINT64_C(0xb00040001), UINT64_C(0xb0004000d),
+        UINT64_C(0xc00040001), UINT64_C(0xc0004000d),
+    };
+    if (!g_agc_dev.initialized || g_agc_dev.video_handle < 0) {
+        evo_boot_log("vomodes: no video handle");
+        return;
+    }
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; ++i) {
+        int32_t rc = sceVideoOutIsOutputSupported(g_agc_dev.video_handle, modes[i], NULL, NULL, 0);
+        evo_boot_log("vomodes: mode %#llx -> %d (0x%08x)",
+                     (unsigned long long)modes[i], rc, (unsigned)rc);
+    }
+    evo_vo_resolution_status vres;
+    memset(&vres, 0, sizeof(vres));
+    int32_t vrc = sceVideoOutGetResolutionStatus(g_agc_dev.video_handle, &vres);
+    evo_boot_log("vomodes: resolution status rc=%d full=%ux%u pane=%ux%u refresh_id=%llu",
+                 vrc, vres.full_width, vres.full_height, vres.pane_width, vres.pane_height,
+                 (unsigned long long)vres.refresh_rate);
+}
+
 int evo_agc_runtime_set_output_rate(evo_vo_rate rate)
 {
     if (!g_agc_dev.initialized || g_agc_dev.video_handle < 0 || (unsigned)rate >= EVO_VO_RATE_COUNT)

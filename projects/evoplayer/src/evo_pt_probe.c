@@ -40,11 +40,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <libavformat/avformat.h>
 
+#include "evo_agc_runtime.h"
 #include "evo_boot_trace.h"
 #include "evo_error.h"
+#include "evo_jailbreak.h"
 
 int sceKernelDlsym(int moduleHandle, const char *symbol, void **addrOut);
 int sceKernelLoadStartModule(const char *name, size_t argc, const void *argv,
@@ -118,6 +121,59 @@ static void do_info(void)
     evo_bt("ptprobe: GetHdmiMonitorInfo(1) rc=%#x", (unsigned)rc);
     if (rc >= 0)
         hexdump("monitor", buf, sizeof buf);
+}
+
+/* Read only. The HDMI device-info block libSceVideoOut builds its supported-mode
+ * mask from (13.60: 0x15c70 calls sceAvControlGetDeviceInfo(0x7000, buf) and
+ * reads the mask at buf+0x18). */
+/*
+ * sceKernelDlsym can't see sceAvControlGetDeviceInfo from the app, and a payload
+ * can't initialise libSceAvSetting (its IPMI init kills the process). EVO's own
+ * libSceVideoOut has already initialised it, so borrow that: find libSceVideoOut's
+ * base from the real address of sceVideoOutIsOutputSupported (export at +0x16630
+ * in 13.60) and read its resolved GOT slot for GetDeviceInfo (+0x2c390). Every
+ * step checks the code bytes first and gives up on a mismatch.
+ */
+int sceVideoOutIsOutputSupported(int handle, uint64_t mode, const void *a, const void *b, uint64_t c);
+int sceVideoOutOpen(int user, int bus, int index, const void *param);
+
+/* 13.60 libSceVideoOut. Its code is execute-only (a read faults and kills EVO,
+ * docs/hardware/refresh-rate-modes.md), so the base comes from two export
+ * addresses that must agree, and only the GOT (data) is read. */
+#define VO_OFF_OPEN         0x10940
+#define VO_OFF_ISSUPPORTED  0x16630
+#define VO_OFF_GOT_DEVINFO  0x2c390
+
+static void do_avdev(void)
+{
+    uintptr_t a = (uintptr_t)&sceVideoOutIsOutputSupported - VO_OFF_ISSUPPORTED;
+    uintptr_t b = (uintptr_t)&sceVideoOutOpen - VO_OFF_OPEN;
+    evo_bt("ptprobe: libSceVideoOut base via IsOutputSupported %#lx, via Open %#lx",
+           (unsigned long)a, (unsigned long)b);
+    if (a != b || (a & 0x3fff) != 0) {
+        evo_bt("ptprobe: bases disagree - not 13.60's libSceVideoOut, stopping");
+        return;
+    }
+    uintptr_t slot = *(const uintptr_t *)(a + VO_OFF_GOT_DEVINFO);
+    evo_bt("ptprobe: GetDeviceInfo GOT slot -> %#lx", (unsigned long)slot);
+    /* AvSetting's export sits at +0x6b60 in its module: a 0x4000-aligned base below it. */
+    if (!slot || ((slot - 0x6b60) & 0x3fff) != 0) {
+        evo_bt("ptprobe: slot does not look like AvSetting+0x6b60, stopping");
+        return;
+    }
+    int (*get)(int, void *) = (int (*)(int, void *))slot;
+    static const int ports[] = { 0x7000, 0x7004 };
+    for (unsigned i = 0; i < 2; ++i) {
+        static uint8_t buf[0x1000];
+        memset(buf, 0xA5, sizeof buf);
+        int rc = get(ports[i], buf);
+        unsigned n = sizeof buf;
+        while (n > 0 && buf[n - 1] == 0xA5)
+            --n;
+        evo_bt("ptprobe: AvControlGetDeviceInfo(%#x) rc=%#x wrote~%u", (unsigned)ports[i], (unsigned)rc, n);
+        if (rc >= 0)
+            hexdump(ports[i] == 0x7000 ? "avdev7000" : "avdev7004", buf, n < 0x40 ? 0x40 : (n + 31) & ~31u);
+    }
 }
 
 static void do_mode(int mode, int target)
@@ -279,6 +335,152 @@ static void do_sweep(const char *path)
     do_mode(0xff, 0xff);
 }
 
+/*
+ * avcap [arb]: can the app module itself drive the system capture service?
+ * (screen recording). Each step logs its return code and stops at the first
+ * failure:
+ *   firmware must be 13.60 (the arbitrator calls below go by offset)
+ *   load libSceAvcap2 -> sceAvcap2Initialize -> sceAvcap2GetVideoOutMode
+ *   arb: load libSceResourceArbitrator, base from sceKernelGetModuleInfo
+ *        (seg0; its code is execute-only, so it is only called, never read),
+ *        register(profile) -> request RUNNING -> poll for a channel ->
+ *        request STOP -> unregister
+ *   sceAvcap2Terminate
+ * No video is opened; nothing is encoded.
+ */
+struct ps5_sw_version { size_t size; char text[0x1c]; uint32_t version; };
+int sceKernelGetSystemSwVersion(struct ps5_sw_version *v);
+int sceKernelGetModuleInfo(int handle, void *info);
+int getpid(void);
+
+/* 13.60 libSceResourceArbitrator.sprx: unnamed entries, by offset from seg0. */
+#define RA_OFF_REGISTER     0xdb0
+#define RA_OFF_UNREGISTER   0xee0
+#define RA_OFF_REQUEST      0x10b0
+#define RA_OFF_CHECKSTATE   0x1160
+#define RA_OFF_CHANNEL      0x1840
+
+static int load_sys(const char *name)
+{
+    static const char *const roots[] = {
+        "", "/system/common/lib/", "/system/priv/lib/", "/system_ex/common_ex/lib/",
+    };
+    char path[96];
+    int h = 0;
+    for (unsigned i = 0; i < sizeof roots / sizeof roots[0]; ++i) {
+        int res = 0;
+        struct stat st;
+        snprintf(path, sizeof path, "%s%s", roots[i], name);
+        int seen = roots[i][0] ? stat(path, &st) : -2;
+        h = sceKernelLoadStartModule(path, 0, NULL, 0, NULL, &res);
+        evo_bt("ptprobe: load %s stat=%d size=%ld -> %#x (res=%#x)", path, seen,
+               seen == 0 ? (long)st.st_size : -1L, (unsigned)h, (unsigned)res);
+        if (h > 0)
+            break;
+    }
+    return h;
+}
+
+static void *sym(int h, const char *name)
+{
+    void *fn = NULL;
+    int rc = sceKernelDlsym(h, name, &fn);
+    evo_bt("ptprobe: dlsym %s rc=%#x -> %p", name, (unsigned)rc, fn);
+    return rc == 0 ? fn : NULL;
+}
+
+static void ra_callback(int id, int state, void *info)
+{
+    evo_bt("ptprobe: arbitrator callback id=%d state=%d info=%p", id, state, info);
+}
+
+static void do_arbitrator(uint32_t out_mode)
+{
+    int rh = load_sys("libSceResourceArbitrator.sprx");
+    if (rh <= 0)
+        return;
+    static uint8_t info[0x160];
+    memset(info, 0, sizeof info);
+    *(uint64_t *)info = sizeof info;
+    int rc = sceKernelGetModuleInfo(rh, info);
+    uintptr_t base = *(const uintptr_t *)(info + 0x108);
+    unsigned segs = *(const unsigned *)(info + 0x148);
+    evo_bt("ptprobe: ModuleInfo rc=%#x name='%.64s' segs=%u seg0=%#lx",
+           (unsigned)rc, (const char *)(info + 8), segs, (unsigned long)base);
+    if (rc != 0 || !base || (base & 0x3fff) != 0 ||
+        !strstr((const char *)(info + 8), "ResourceArbitrator")) {
+        evo_bt("ptprobe: arbitrator base not trusted, stopping");
+        return;
+    }
+    int (*reg)(int, void (*)(int, int, void *), void *) =
+        (int (*)(int, void (*)(int, int, void *), void *))(base + RA_OFF_REGISTER);
+    int (*unreg)(int) = (int (*)(int))(base + RA_OFF_UNREGISTER);
+    int (*request)(int, const char *, void *, int) =
+        (int (*)(int, const char *, void *, int))(base + RA_OFF_REQUEST);
+    int (*check)(int, const char *) = (int (*)(int, const char *))(base + RA_OFF_CHECKSTATE);
+    int (*channel)(int, int *, int *) = (int (*)(int, int *, int *))(base + RA_OFF_CHANNEL);
+
+    /* profile 10 = 2160p, 11 = 1440p, 14 = 1080p */
+    int profile = (out_mode & 0x08) ? 10 : (out_mode & 0x20) ? 11 : 14;
+    rc = reg(profile, ra_callback, NULL);
+    evo_bt("ptprobe: arbitrator register(%d) rc=%#x", profile, (unsigned)rc);
+    if (rc < 0)
+        return;
+    evo_bt("ptprobe: arbitrator checkstate RUNNING=%d", check(profile, "RUNNING"));
+    int req = request(profile, "RUNNING", NULL, getpid());
+    evo_bt("ptprobe: arbitrator request RUNNING rc=%#x", (unsigned)req);
+    int ch = -1, mode = 0, q = 0;
+    for (int i = 0; req >= 0 && i < 40; ++i) {
+        q = channel(profile, &ch, &mode);
+        if (q < 0 || ch >= 0)
+            break;
+        sceKernelUsleep(50 * 1000);
+    }
+    evo_bt("ptprobe: arbitrator channel=%d mode=%d last_rc=%#x", ch, mode, (unsigned)q);
+    evo_bt("ptprobe: arbitrator request STOP rc=%#x",
+           (unsigned)request(profile, "STOP", NULL, getpid()));
+    evo_bt("ptprobe: arbitrator unregister rc=%#x", (unsigned)unreg(profile));
+}
+
+static void do_avcap(int with_arb)
+{
+    struct ps5_sw_version v;
+    memset(&v, 0, sizeof v);
+    v.size = sizeof v;
+    int rc = sceKernelGetSystemSwVersion(&v);
+    evo_bt("ptprobe: fw rc=%#x version=%#x '%.28s'", (unsigned)rc, v.version, v.text);
+    /* An app sees 13.60 as 0x13590001 (a payload's kernel read gives 0x13600007). */
+    if (rc != 0 || ((v.version >> 16) != 0x1360 && v.version != 0x13590001)) {
+        evo_bt("ptprobe: not 13.60, stopping");
+        return;
+    }
+    evo_bt("ptprobe: jailbreak ensure=%d open=%d", evo_jailbreak_ensure(),
+           evo_jailbreak_is_open());
+    {
+        struct stat st;
+        evo_bt("ptprobe: stat /system/common/lib/libkernel.sprx=%d /system/priv/lib=%d",
+               stat("/system/common/lib/libkernel.sprx", &st), stat("/system/priv/lib", &st));
+    }
+    int ah = load_sys("libSceAvcap2.sprx");
+    if (ah <= 0)
+        return;
+    int (*init)(void) = (int (*)(void))sym(ah, "sceAvcap2Initialize");
+    int (*term)(void) = (int (*)(void))sym(ah, "sceAvcap2Terminate");
+    int (*outmode)(uint32_t *) = (int (*)(uint32_t *))sym(ah, "sceAvcap2GetVideoOutMode");
+    if (!init || !term || !outmode)
+        return;
+    rc = init();
+    evo_bt("ptprobe: sceAvcap2Initialize rc=%#x", (unsigned)rc);
+    if (rc < 0)
+        return;
+    uint32_t mode = 0;
+    rc = outmode(&mode);
+    evo_bt("ptprobe: sceAvcap2GetVideoOutMode rc=%#x mode=%#x", (unsigned)rc, mode);
+    if (rc >= 0 && with_arb)
+        do_arbitrator(mode);
+    evo_bt("ptprobe: sceAvcap2Terminate rc=%#x", (unsigned)term());
+}
+
 static void *probe_thread(void *arg)
 {
     char *spec = (char *)arg;
@@ -286,6 +488,11 @@ static void *probe_thread(void *arg)
 
     if (strcmp(spec, "info") == 0) {
         do_info();
+    } else if (strcmp(spec, "vomodes") == 0) {
+        evo_agc_runtime_probe_output_modes();
+        do_avdev();
+    } else if (strcmp(spec, "avcap") == 0 || strcmp(spec, "avcap arb") == 0) {
+        do_avcap(spec[5] != '\0');
     } else if (strcmp(spec, "reset") == 0) {
         do_mode(0xff, 0xff);
     } else if (strncmp(spec, "mode ", 5) == 0) {

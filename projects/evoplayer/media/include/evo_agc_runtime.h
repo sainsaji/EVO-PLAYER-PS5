@@ -263,6 +263,9 @@ evo_vo_rate               evo_agc_runtime_get_output_rate(void);
 /* 1 if IsOutputSupported accepted the rate's mode at init. */
 int                       evo_agc_runtime_supports_output_rate(evo_vo_rate rate);
 const char               *evo_agc_runtime_output_rate_name(evo_vo_rate rate);
+/* Research probe (read only): logs sceVideoOutIsOutputSupported for every mode word
+ * libSceVideoOut 13.60 accepts, and the current resolution status. */
+void                      evo_agc_runtime_probe_output_modes(void);
 /* #114: 1 while the last 120 Hz / HDR switch has not been flipped to the
  * screen yet. */
 int                       evo_agc_runtime_mode_switch_pending(void);
