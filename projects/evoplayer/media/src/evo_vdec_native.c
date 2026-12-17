@@ -991,6 +991,7 @@ struct evo_vdec_native {
     int      first_valid_logged;
     int      first_err_logged;
     int      first_pic_err_logged;
+    int      color_space;
     int      color_trc;     /* AVColorTransferCharacteristic from demuxer */
 
     /*
@@ -1829,6 +1830,7 @@ evo_vdec_native *evo_vdec_native_open(const evo_vdec_open_params *p)
     n->frame_size = slot->frame_size;
     n->disp_w     = par->width  > 0 ? (uint32_t)par->width  : 0;
     n->disp_h     = par->height > 0 ? (uint32_t)par->height : 0;
+    n->color_space = (int)par->color_space;
     n->color_trc  = (int)par->color_trc;
     /* Dolby Vision Profile 5: no HDR10 base layer, so the picture is only
      * right through the RPU. Its output is BT.2020 PQ, so the rest of EVO
@@ -2011,6 +2013,7 @@ int evo_vdec_native_receive(evo_vdec_native *v, pp_frame *out)
     out->strides[1]   = (int)best->c_stride;
     out->strides[2]   = (int)best->c_stride;
     out->pts_us       = best->pts;
+    out->color_space  = v->color_space;
     out->color_trc    = v->color_trc;
     if (v->dovi) {
         out->dovi      = dovi_for_pts(v, best->pts);
