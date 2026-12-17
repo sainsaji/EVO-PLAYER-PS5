@@ -11,6 +11,7 @@
  * the old pp_map_yuv420p10_to_8 CPU pack — 10-bit planar goes through as
  * PP_FRAME_YUV420P10 and the GL shader samples it as GL_R16.
  */
+#include "pp_p95.h"
 #include "evo_vdec.h"
 #include "evo_vdec_native.h"   /* sceVideodec2 backend (stubs off the app module) */
 #include "evo_dovi.h"
@@ -132,29 +133,7 @@ void evo_vdec_get_stats(const evo_vdec *v, evo_vdec_stats *out)
 
 uint64_t evo_vdec_decode_p95_us(const evo_vdec *v)
 {
-    uint64_t tmp[256];
-    uint32_t n, i, j, idx;
-    if (!v)
-        return 0;
-    n = v->stats.decode_ring_count;
-    if (n == 0)
-        return 0;
-    if (n > 256u)
-        n = 256u;
-    memcpy(tmp, v->stats.decode_ring, n * sizeof(uint64_t));
-    for (i = 1; i < n; i++) {          /* insertion sort, n <= 256 */
-        uint64_t val = tmp[i];
-        j = i;
-        while (j > 0 && tmp[j - 1] > val) {
-            tmp[j] = tmp[j - 1];
-            j--;
-        }
-        tmp[j] = val;
-    }
-    idx = (n * 95u) / 100u;
-    if (idx >= n)
-        idx = n - 1;
-    return tmp[idx];
+    return v ? pp_p95_us(v->stats.decode_ring, v->stats.decode_ring_count) : 0;
 }
 
 int evo_vdec_probe(void)
