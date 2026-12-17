@@ -4,6 +4,7 @@
 #include "evo_boot_log.h"
 #include "evo_direct_mem.h"
 #include "evo_dovi.h"
+#include "evo_hdr_uv.h"
 #include "evo_hw.h"
 
 #include <emmintrin.h>
@@ -3207,7 +3208,7 @@ static int stage_plane(evo_agc_transient_ring_t *ring, uint32_t slot,
     return 0;
 }
 
-static int stage_planar_uv_to_rg16(evo_agc_transient_ring_t *ring, uint32_t slot,
+static int stage_planar_uv(evo_agc_transient_ring_t *ring, uint32_t slot, int ten_bit,
                                    const uint8_t *u, int u_pitch,
                                    const uint8_t *v, int v_pitch,
                                    uint32_t cw2, uint32_t ch2,
@@ -3219,9 +3220,9 @@ static int stage_planar_uv_to_rg16(evo_agc_transient_ring_t *ring, uint32_t slot
         return -1;
     }
 
-    /* cw2 chroma pixels per row. Each pixel has a 16-bit U and a 16-bit V (4 bytes total). */
-    uint32_t row_bytes = cw2 * 4u;
-    if ((uint32_t)u_pitch < cw2 * 2u || (uint32_t)v_pitch < cw2 * 2u) {
+    const uint32_t plane_bytes = cw2 * (ten_bit ? 2u : 1u);
+    uint32_t row_bytes = plane_bytes * 2u;
+    if ((uint32_t)u_pitch < plane_bytes || (uint32_t)v_pitch < plane_bytes) {
         if (out_pitch) *out_pitch = 0;
         if (out_gpu) *out_gpu = 0;
         return -1;
@@ -3235,6 +3236,14 @@ static int stage_planar_uv_to_rg16(evo_agc_transient_ring_t *ring, uint32_t slot
         if (out_pitch) *out_pitch = pitch;
         if (out_gpu) *out_gpu = 0;
         return -1;
+    }
+
+    if (!ten_bit) {
+        evo_pack_uv8(slice.cpu, pitch, u, u_pitch, v, v_pitch, cw2, ch2);
+        evo_agc_runtime_cache_flush(slice.cpu, total_bytes);
+        *out_pitch = pitch;
+        *out_gpu = slice.gpu_addr;
+        return 0;
     }
 
     /* Interleave straight into the GPU buffer with non-temporal stores - at
@@ -4834,7 +4843,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
             pipe_id = EVO_AGC_PIPE_VIDEO_HLG;
         else
             pipe_id = EVO_AGC_PIPE_VIDEO_P010_SDR;
-    } else if (!planar && hdr_src &&
+    } else if (hdr_src &&
                g_agc_dev.pipelines[color_trc == 18 ? EVO_AGC_PIPE_NV12_HLG
                                                    : EVO_AGC_PIPE_NV12_HDR].valid) {
         pipe_id = (color_trc == 18) ? EVO_AGC_PIPE_NV12_HLG : EVO_AGC_PIPE_NV12_HDR;
@@ -4985,7 +4994,9 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
     }
 
     evo_agc_transient_slice_t desc_slice;
-    if (planar && !ten_bit) {
+    /* Select descriptors from the actual shader so that missing HDR
+     * pipelines still fall back to the three-plane SDR layout. */
+    if (planar && !ten_bit && pipe_id != EVO_AGC_PIPE_NV12_HDR && pipe_id != EVO_AGC_PIPE_NV12_HLG) {
         /* Planar 3-plane (SDR): 144 bytes descriptor table (3 * 48B) */
         if (evo_agc_transient_ring_alloc(ring, slot, 144, 16, &desc_slice) != EVO_AGC_TRANSIENT_OK) {
             evo_boot_log("agc_blit_yuv: desc_slice alloc failed");
@@ -5031,7 +5042,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         }
     } else {
         /* NV12 / P010 2-plane: 96 bytes descriptor table (2 * 48B).
-         * Used for NV12 (SDR 8-bit), NV12_10 (HDR 10-bit), and planar 10-bit (interleaved to RG16).
+         * Planar HDR uses interleaved RG8 or RG16 chroma.
          * Dolby Vision appends the DoviParams V# at dword 24 (112 bytes). */
         const size_t desc_bytes = dovi ? 112u : 96u;
         if (evo_agc_transient_ring_alloc(ring, slot, desc_bytes, 16, &desc_slice) != EVO_AGC_TRANSIENT_OK) {
@@ -5059,9 +5070,9 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         uint32_t cw2 = (uint32_t)(coded_w / 2);
         uint32_t ch2 = (uint32_t)(coded_h / 2);
 
-        if (ten_bit && planar) {
-            if (stage_planar_uv_to_rg16(ring, slot, u, u_pitch, v, v_pitch, cw2, ch2, &uv_pitch_gpu, &uv_gpu) != 0) {
-                evo_boot_log("agc_blit_yuv: stage planar UV to RG16 failed");
+        if (planar) {
+            if (stage_planar_uv(ring, slot, ten_bit, u, u_pitch, v, v_pitch, cw2, ch2, &uv_pitch_gpu, &uv_gpu) != 0) {
+                evo_boot_log("agc_blit_yuv: stage planar UV failed");
                 evo_boot_log_flush();
                 return -1;
             }
