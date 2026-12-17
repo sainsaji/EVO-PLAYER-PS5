@@ -27,7 +27,6 @@
 #include "evo_playlist_sniff.h"
 #include "evo_changelog.h"
 #include "SDL_ps5tilemap.inc"
-#include <sys/time.h>
 #include <sys/stat.h>
 #include "evo_data_path.h"
 #include "pp_playback.h"
@@ -1030,11 +1029,9 @@ static int simulate_interp_plan(uint32_t src_w, uint32_t src_h, int ten_bit, dou
     return 1;
 }
 
-static uint64_t test_now_us(void)
+static int64_t interpolation_time(void *user)
 {
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (uint64_t)tv.tv_sec * 1000000ull + (uint64_t)tv.tv_usec;
+    return *(const int64_t *)user;
 }
 
 static void test_frame_interpolation(void)
@@ -1115,6 +1112,8 @@ static void test_frame_interpolation(void)
      * Tick 3: elapsed 8334 us  -> phase 0.200
      * Tick 4: elapsed 25000 us -> phase 0.600
      */
+    int64_t simulated_pts = 0;
+    pp_clock_set_clock_source(&pb.clock, interpolation_time, &simulated_pts);
     const int64_t simulated_elapsed[5] = { 0, 16666, 33333, 8334, 25000 };
     const float expected_phase[5] = { 0.0f, 0.400f, 0.800f, 0.200f, 0.600f };
 
@@ -1126,9 +1125,7 @@ static void test_frame_interpolation(void)
             pb.next_pts_us = pb.display_pts_us + frame_dur_us;
         }
 
-        uint64_t now = test_now_us();
-        pb.clock.host_start_us = now - (uint64_t)simulated_elapsed[i];
-        pb.clock.media_start_pts_us = pb.display_pts_us;
+        simulated_pts = pb.display_pts_us + simulated_elapsed[i];
 
         int rc = pp_playback_get_interp_phase(&pb, &phase);
         TEST_ASSERT(rc == 1, "Valid phase calculation should return 1");
@@ -1141,9 +1138,7 @@ static void test_frame_interpolation(void)
     pb.prev_pts_us = 2000000 - frame_dur_us;
     pb.next_pts_us = pb.display_pts_us; /* no future frame known yet */
 
-    uint64_t now = test_now_us();
-    pb.clock.host_start_us = now - 20833; /* half frame elapsed */
-    pb.clock.media_start_pts_us = pb.display_pts_us;
+    simulated_pts = pb.display_pts_us + 20833; /* half frame elapsed */
 
     int rc = pp_playback_get_interp_phase(&pb, &phase);
     TEST_ASSERT(rc == 1, "Fallback to prev_pts_us should succeed");

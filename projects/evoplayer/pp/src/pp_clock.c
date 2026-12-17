@@ -3,14 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/time.h>
-
-static uint64_t now_us(void)
-{
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (uint64_t)tv.tv_sec * 1000000ull + (uint64_t)tv.tv_usec;
-}
+#include "pp_time.h"
 
 void pp_clock_init(pp_clock *c, int64_t max_late_us, int64_t max_early_us)
 {
@@ -36,7 +29,7 @@ void pp_clock_start(pp_clock *c, int64_t first_pts_us)
 {
     if (!c)
         return;
-    c->host_start_us = now_us();
+    c->host_start_us = pp_now_us();
     c->media_start_pts_us = first_pts_us;
     c->started = 1;
     c->paused = 0;
@@ -56,7 +49,7 @@ int64_t pp_clock_media_us(const pp_clock *c)
         if (master_us >= 0)
             return master_us;
     }
-    elapsed = now_us() - c->host_start_us;
+    elapsed = pp_now_us() - c->host_start_us;
     return c->media_start_pts_us + (int64_t)elapsed;
 }
 
@@ -76,7 +69,7 @@ void pp_clock_pause(pp_clock *c)
     if (!c || !c->started || c->paused)
         return;
     c->media_at_pause_us = pp_clock_media_us(c);
-    c->pause_host_us = now_us();
+    c->pause_host_us = pp_now_us();
     c->paused = 1;
     c->stats.pause_count++;
 }
@@ -86,7 +79,7 @@ void pp_clock_resume(pp_clock *c)
     uint64_t paused_dur;
     if (!c || !c->started || !c->paused)
         return;
-    paused_dur = now_us() - c->pause_host_us;
+    paused_dur = pp_now_us() - c->pause_host_us;
     /* Shift anchor forward so media timeline does not jump during pause. */
     c->host_start_us += paused_dur;
     c->paused = 0;
@@ -99,7 +92,7 @@ void pp_clock_reanchor(pp_clock *c, int64_t pts_us)
 {
     if (!c)
         return;
-    c->host_start_us = now_us();
+    c->host_start_us = pp_now_us();
     c->media_start_pts_us = pts_us;
     c->started = 1;
     c->paused = 0;

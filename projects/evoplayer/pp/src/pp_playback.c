@@ -16,19 +16,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/time.h>
+#include "pp_time.h"
 #include <unistd.h>
-
-static uint64_t now_us(void)
-{
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (uint64_t)tv.tv_sec * 1000000ull + (uint64_t)tv.tv_usec;
-}
 
 static uint64_t now_ms(void)
 {
-    return now_us() / 1000ull;
+    return pp_now_us() / 1000ull;
 }
 
 static pthread_mutex_t *mtx(pp_playback *pb)
@@ -391,7 +384,7 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
         syp = src->strides[0] > 0 ? src->strides[0] : (int)src->width * bpp;
     }
 
-    t0 = now_us();
+    t0 = pp_now_us();
 
     /*
      * Stash the borrowed decoder planes — no copy anywhere. push_frame is on
@@ -436,7 +429,7 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
 
     if (pb->stats.frames_converted == 1)
         pp_stage_bc_checkpoint("010_FIRST_FRAME_DECODED", "gl video path");
-    note_convert(pb, now_us() - t0);
+    note_convert(pb, pp_now_us() - t0);
     return 0;
 }
 

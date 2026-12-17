@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 extern int g_tests_run;
@@ -41,6 +42,13 @@ static void pp_clock_tests(void)
     pp_clock_init(&c, 80000, 3000);
     TEST_ASSERT(pp_clock_media_us(&c) == 0 && pp_clock_media_us(NULL) == 0, "not started");
 
+    struct timespec before, after;
+    clock_gettime(CLOCK_MONOTONIC, &before);
+    pp_clock_start(&c, 0);
+    clock_gettime(CLOCK_MONOTONIC, &after);
+    TEST_ASSERT(c.host_start_us >= (uint64_t)before.tv_sec * 1000000 + before.tv_nsec / 1000 &&
+                c.host_start_us <= (uint64_t)after.tv_sec * 1000000 + after.tv_nsec / 1000,
+                "fallback clock uses monotonic time");
     pp_clock_set_clock_source(&c, src_now, NULL);
     pp_clock_start(&c, 1000);
     g_now = 5000000;
