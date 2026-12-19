@@ -6,6 +6,7 @@
  * run on the render loop, which is the same thread. Nothing here locks.
  */
 #include "evo_sweep.h"
+#include "pp_p95.h"
 
 #include "evo_boot_log.h"
 #include "evo_agc_runtime.h"
@@ -76,31 +77,6 @@ static const char *sweep_basename(const char *p)
         return "";
     s = strrchr(p, '/');
     return s ? s + 1 : p;
-}
-
-static uint64_t sweep_p95(const uint64_t *ring, uint32_t count)
-{
-    uint64_t tmp[SWEEP_PRESENT_RING];
-    uint32_t n, i, j, idx;
-    n = count;
-    if (n == 0)
-        return 0;
-    if (n > SWEEP_PRESENT_RING)
-        n = SWEEP_PRESENT_RING;
-    memcpy(tmp, ring, n * sizeof(uint64_t));
-    for (i = 1; i < n; i++) {
-        uint64_t val = tmp[i];
-        j = i;
-        while (j > 0 && tmp[j - 1] > val) {
-            tmp[j] = tmp[j - 1];
-            j--;
-        }
-        tmp[j] = val;
-    }
-    idx = (n * 95u) / 100u;
-    if (idx >= n)
-        idx = n - 1;
-    return tmp[idx];
 }
 
 void evo_sweep_file_begin(const char *path, const char *codec_name,
@@ -224,7 +200,7 @@ void evo_sweep_file_end(const evo_vdec *v, const pp_playback_stats *ps)
     gpu_avg_ms  = g_rec.present_n
                       ? (double)g_rec.blit_us_total / (double)g_rec.present_n / 1000.0
                       : 0.0;
-    gpu_p95_ms  = (double)sweep_p95(g_rec.present_ring, g_rec.present_ring_count) / 1000.0;
+    gpu_p95_ms  = (double)pp_p95_us(g_rec.present_ring, g_rec.present_ring_count) / 1000.0;
     gpu_max_ms  = (double)g_rec.blit_us_max / 1000.0;
     swap_avg_ms = g_rec.present_n
                       ? (double)g_rec.swap_us_total / (double)g_rec.present_n / 1000.0

@@ -6,6 +6,7 @@
  */
 
 #include "pp_clock.h"
+#include "pp_p95.h"
 #include "pp_playback.h"
 
 #include <stdint.h>
@@ -297,6 +298,13 @@ static void pp_stats_tests(void)
     pp_playback pb;
     pp_playback_stats st;
     TEST_START("pp playback: publish-time p95 and its ring");
+    uint64_t costs[256];
+    for (unsigned i = 0; i < 256; ++i)
+        costs[i] = 256 - i;
+    TEST_ASSERT(pp_p95_us(costs, 300) == 244 && costs[0] == 256, "clamped count, ring unchanged");
+    TEST_ASSERT(pp_p95_us(costs, 20) == 256 && pp_p95_us(costs, 1) == 256, "small rings");
+    costs[0] = costs[1] = UINT64_MAX;
+    TEST_ASSERT(pp_p95_us(costs, 2) == UINT64_MAX, "ties at full precision");
     pp_playback_init(&pb);
     TEST_ASSERT(pp_playback_convert_p95_us(&pb) == 0 && pp_playback_convert_p95_us(NULL) == 0, "empty");
     for (uint32_t i = 0; i < 100; ++i) pb.stats.convert_ring[i] = 100 - i;   /* 100..1, unsorted */
