@@ -200,6 +200,7 @@ static int pp_map_avframe(const AVFrame *frame, pp_frame *out, int64_t pts_us)
     out->height = (uint32_t)frame->height;
     out->pts_us = pts_us;
     out->color_trc = (int)frame->color_trc;
+    out->color_space = (int)frame->colorspace;
     if (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P) {
         out->format = PP_FRAME_YUV420P;
         out->planes[0] = frame->data[0];

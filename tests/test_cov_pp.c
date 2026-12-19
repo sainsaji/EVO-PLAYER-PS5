@@ -7,6 +7,7 @@
 
 #include "pp_clock.h"
 #include "pp_playback.h"
+#include "evo_sdr_matrix.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -138,6 +139,7 @@ static pp_frame nv12(int64_t pts)
     f.strides[1] = W;
     f.pts_us = pts;
     f.color_trc = 16;
+    f.color_space = AVCOL_SPC_BT709;
     return f;
 }
 
@@ -163,10 +165,15 @@ static void pp_publish_tests(void)
     pp_playback_set_clock_source(&pb, src_now, NULL);
     g_now = 0;
     TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && pp_playback_has_display(&pb), "first frame starts the clock");
+    TEST_ASSERT(evo_sdr_use_709(AVCOL_SPC_BT709, 480), "SD tagged 709");
+    TEST_ASSERT(!evo_sdr_use_709(AVCOL_SPC_SMPTE170M, 1080) &&
+                !evo_sdr_use_709(AVCOL_SPC_BT470BG, 720), "HD tagged 601");
+    TEST_ASSERT(!evo_sdr_use_709(AVCOL_SPC_UNSPECIFIED, 576) &&
+                evo_sdr_use_709(AVCOL_SPC_UNSPECIFIED, 720), "untagged fallback");
     TEST_ASSERT(pb.stats.sample_luma == 77 && pb.stats.frames_published == 1, "first luma byte sampled");
     TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && vf.ready && !vf.held && vf.y == s_y && vf.uv == s_uv, "borrowed planes");
     TEST_ASSERT(vf.coded_w == W && vf.coded_h == CH && vf.disp_w == W - 1 && vf.disp_h == H && vf.y_pitch == W &&
-                vf.color_trc == 16 && !vf.ten_bit, "sizes");
+                vf.color_trc == 16 && vf.color_space == AVCOL_SPC_BT709 && !vf.ten_bit, "sizes");
 
     g_now = 40000;
     f = nv12(40000);
@@ -254,6 +261,7 @@ static void pp_hold_tests(void)
 
     pp_playback_pause(&pb);
     TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && vf.held && vf.y != s_y && vf.uv && vf.uv != s_uv, "held copy");
+    TEST_ASSERT(vf.color_space == AVCOL_SPC_BT709, "held frame keeps the matrix");
     TEST_ASSERT(!memcmp(vf.y, s_y, (size_t)W * CH) && !memcmp(vf.uv, s_uv, (size_t)W * CH / 2), "same pixels");
     TEST_ASSERT(vf.dovi && vf.dovi != rpu && !memcmp(vf.dovi, rpu, sizeof rpu), "RPU copied too");
     TEST_ASSERT(!pp_playback_get_interp_phase(&pb, &ph), "no interpolation while paused");

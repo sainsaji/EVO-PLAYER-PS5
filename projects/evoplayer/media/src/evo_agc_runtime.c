@@ -5,6 +5,7 @@
 #include "evo_direct_mem.h"
 #include "evo_dovi.h"
 #include "evo_hw.h"
+#include "evo_sdr_matrix.h"
 
 #include <emmintrin.h>
 #include <math.h>
@@ -4755,7 +4756,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                       const uint8_t *v,  int v_pitch,
                       int coded_w, int coded_h,
                       int disp_w, int disp_h,
-                      int view_mode, int ten_bit, int color_trc,
+                      int view_mode, int ten_bit, int color_trc, int color_space,
                       int is_direct, int64_t pts_us, const void *dovi)
 {
     if (!g_agc_dev.initialized || !y || y_pitch <= 0 || coded_w <= 0 || coded_h <= 0)
@@ -4841,12 +4842,10 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                                                    : EVO_AGC_PIPE_NV12_HDR].valid) {
         pipe_id = (color_trc == 18) ? EVO_AGC_PIPE_NV12_HLG : EVO_AGC_PIPE_NV12_HDR;
     } else {
-        /* 8-bit SDR: BT.709 above SD height (720p, 1080p and 4K are BT.709;
-         * an untagged HD stream is read that way by every player), else 601. */
+        /* A resize does not necessarily change the YUV matrix. */
         const int src_h = (disp_h > 0 && disp_h <= coded_h) ? disp_h : coded_h;
-        const int hd = src_h > 576;
         const int p709 = planar ? EVO_AGC_PIPE_VIDEO_PLANAR_709 : EVO_AGC_PIPE_VIDEO_NV12_709;
-        if (hd && g_agc_dev.pipelines[p709].valid)
+        if (evo_sdr_use_709(color_space, src_h) && g_agc_dev.pipelines[p709].valid)
             pipe_id = p709;
         else
             pipe_id = planar ? EVO_AGC_PIPE_VIDEO_PLANAR : EVO_AGC_PIPE_VIDEO_NV12;
