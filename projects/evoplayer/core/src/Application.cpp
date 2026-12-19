@@ -2271,7 +2271,10 @@ int Application::run() {
                     evo_agc_upscale_set_mode(kUpcmpModes[s_upcmp.step].mode);
                     evo_agc_upscale_set_network(kUpcmpModes[s_upcmp.step].net);
                 } else if (m_settingsService) {
-                    evo_agc_upscale_set_mode(static_cast<int>(m_settingsService->getUpscaler()));
+                    Upscaler upscaler = m_settingsService->getUpscaler();
+                    if (upscaler == Upscaler::Auto)
+                        upscaler = m_playbackController ? m_playbackController->getAutoUpscaler() : Upscaler::Sharp;
+                    evo_agc_upscale_set_mode(static_cast<int>(upscaler));
                     evo_agc_upscale_set_network(static_cast<int>(m_settingsService->getAiNetwork()));
                     evo_agc_upscale_set_restore(m_settingsService->isAiRestoreEnabled() ? 1 : 0);
                 }
