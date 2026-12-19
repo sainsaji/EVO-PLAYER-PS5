@@ -1507,7 +1507,9 @@ int evo_agc_runtime_init(int width, int height, int hdr)
     sceVideoOutSetFlipRate(g_agc_dev.video_handle, 0);
 
     int32_t sup120 = sceVideoOutIsOutputSupported(g_agc_dev.video_handle, 0x000000000000000FUL, NULL, NULL, 0);
-    g_agc_dev.supports_120hz = (sup120 >= 0) ? 1 : 0;
+    /* Returns 1 = supported, 0 = not supported (one bit of the HDMI sink's
+     * supported-mode mask); negative only for a refused call. 0 is NO. */
+    g_agc_dev.supports_120hz = (sup120 == 1) ? 1 : 0;
     evo_boot_log("agc display 120hz support probe rc=%d (%s)",
                  sup120, g_agc_dev.supports_120hz ? "YES" : "NO");
 
