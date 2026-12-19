@@ -545,6 +545,10 @@ typedef struct {
     const char* status_size;
 
     /* File Operations Action Menu */
+    int         server_setup_busy;
+    int         server_setup_error;
+    int         server_setup_shares;
+    int         server_setup_back;
     int         action_menu_open;
     int         action_menu_focused;
     const char* action_menu_target;
