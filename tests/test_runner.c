@@ -12,6 +12,7 @@
 #include <math.h>
 
 #include "evo_direct_mem.h"
+#include "evo_hdr_uv.h"
 #include "evo_draw.h"
 #include "evo_focus.h"
 #include "evo_theme.h"
@@ -937,6 +938,19 @@ static void test_iptv_huge_vod_search(void)
     TEST_PASS();
 }
 
+static void test_hdr_uv8(void)
+{
+    TEST_START("Planar HDR to NV12 respects independent chroma pitches");
+    const uint8_t u[] = {0, 128, 255, 99, 1, 2, 3};
+    const uint8_t v[] = {10, 11, 12, 88, 88, 13, 14, 15};
+    uint8_t dst[16];
+    memset(dst, 42, sizeof dst);
+    evo_pack_uv8(dst, 8, u, 4, v, 5, 3, 2);
+    const uint8_t want[] = {0, 10, 128, 11, 255, 12, 42, 42, 1, 13, 2, 14, 3, 15, 42, 42};
+    TEST_ASSERT(memcmp(dst, want, sizeof want) == 0, "UV order, values and padding");
+    TEST_PASS();
+}
+
 static void test_subtitle_sidecar_names(void)
 {
     TEST_START("External SRT filenames match the exact movie stem");
@@ -1538,6 +1552,7 @@ int main(void)
     test_iptv_provider_catalog_and_epg();
     test_iptv_huge_vod_search();
     test_iptv_broken_playlist();
+    test_hdr_uv8();
     test_subtitle_sidecar_names();
     test_xtream_scan_list();
     test_xtream_scan_huge_vod();
