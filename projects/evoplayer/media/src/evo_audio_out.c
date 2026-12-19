@@ -195,13 +195,14 @@ void *audio_output_thread(void *arg) {
          * target together is the whole point of the gate; this is the other
          * half of it.
          */
-        if ((g_pp_pb.active && g_pp_pb.seek_discarding) || pb_scrub_hold) {
+        if ((g_pp_pb.active && g_pp_pb.seek_discarding) || pb_scrub_hold || pb_prebuffer_hold) {
             /* The clocks restart at the seek target; so does the stall
              * detector, so a pre-seek reading cannot leak past the seek.
              * pb_scrub_hold parks output for the same reason it parks the two
              * decode threads: while the seek bar is being dragged the picture
              * is frozen, so audio running on would only build a lead it has to
-             * give back the moment the scrub commits. */
+             * give back the moment the scrub commits. A prebuffer hold
+             * also keeps already decoded blocks queued for release. */
             video_rel_at_wait = -1.0;
             video_stuck_iters = 0;
             usleep(2000);

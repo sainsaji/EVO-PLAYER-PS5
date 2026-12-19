@@ -547,15 +547,18 @@ static void prebuffer_check(long long deadline_ms, int ended)
     if (!ended && !timed_out && !gated_full && depth < target)
         return;
 
+    const int pcm_blocks = audio_queue_count;
+    const size_t passthrough_grains = evo_pt_queued_grains();
+    const long long played_frames = audio_samples_played;
     pb_prebuffer_hold = 0;
     {
-        char d[64];
-        snprintf(d, sizeof d, "%s packets=%d target=%d",
+        char d[160];
+        snprintf(d, sizeof d, "%s packets=%d target=%d pcm=%d pt=%zu played=%lld",
                  ended      ? "ended"
                  : timed_out  ? "deadline"
                  : gated_full ? "queue-full"
                               : "filled",
-                 depth, target);
+                 depth, target, pcm_blocks, passthrough_grains, played_frames);
         pp_stage_bc(pb_hold_is_rebuffer ? "P8_04_REBUFFER_DONE"
                                         : "P8_03_PREBUFFER_DONE", d);
     }
@@ -715,10 +718,11 @@ static void rebuffer_check(long long *deadline_ms)
     *deadline_ms = now_ms() + (long long)pb_rebuffer_max_ms;
 
     {
-        char d[64];
-        snprintf(d, sizeof d, "q=%d low=%d target=%d",
+        char d[160];
+        snprintf(d, sizeof d, "q=%d low=%d target=%d pcm=%d pt=%zu played=%lld",
                  packet_queue_count(q), pb_rebuffer_low_packets,
-                 pb_rebuffer_packets);
+                 pb_rebuffer_packets, audio_queue_count,
+                 evo_pt_queued_grains(), audio_samples_played);
         pp_stage_bc("P8_04_REBUFFER_ARM", d);
     }
 }
