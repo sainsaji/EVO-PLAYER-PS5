@@ -6,6 +6,12 @@ Reference for every user setting, how they are stored, and how to add one. The c
 
 ## The rows
 
+Under **Interface & Storage**, choose a configured provider as the startup
+screen or keep Home. Home can hide Continue Watching and Jump Back In
+independently. The two optional Library tiles can point to providers, About,
+or an individual source, or be hidden. Browse, Recent, Favorites and Settings
+stay available.
+
 Six sections, in sidebar order. A row is a **toggle** (Cross flips it), a **value**
 (Cross expands it in place to show every choice, so nothing is cycled blind; Back out of
 an open row keeps the cursor), or an **action**. Every row has a live preview card showing

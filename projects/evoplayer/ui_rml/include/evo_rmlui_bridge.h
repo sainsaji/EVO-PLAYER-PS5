@@ -366,6 +366,8 @@ typedef struct {
     int         hero_art_w;
     int         hero_art_h;
     int         hero_focused;
+    int         hero_hidden;
+    int         recent_hidden;
 
     /* "JUMP BACK IN" — the visible window, already sliced by the caller */
     int         recent_total;      /* full count, for the "n OF m" marker */
