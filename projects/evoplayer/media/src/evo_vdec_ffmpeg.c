@@ -11,6 +11,8 @@
  * the old pp_map_yuv420p10_to_8 CPU pack — 10-bit planar goes through as
  * PP_FRAME_YUV420P10 and the GL shader samples it as GL_R16.
  */
+#include "evo_deint.h"
+#include "evo_boot_log.h"
 #include "evo_vdec.h"
 #include "evo_vdec_native.h"   /* sceVideodec2 backend (stubs off the app module) */
 #include "evo_dovi.h"
@@ -48,6 +50,7 @@ struct evo_vdec {
      * RPU as side data; converted per ring slot so it lives as long as the
      * borrowed planes do. */
     int              dovi_p5;
+    int              deint_noted;     /* #188: logged the first interlaced frame */
     int              dovi_map;        /* profile 7/8: per-shot peak only */
     evo_dovi_params  dovi[FFMPEG_FRAME_RING];
 
@@ -435,6 +438,30 @@ static int vdec_receive_inner(evo_vdec *v, pp_frame *out)
         pts_us = frame->best_effort_timestamp;
     else if (frame->pts != AV_NOPTS_VALUE)
         pts_us = frame->pts;
+
+    /* #188: an interlaced 8-bit 4:2:0 frame (1080i MPEG-2 / H.264 on IPTV and
+     * DVB) shows its two fields as a comb on motion. Rebuild the bottom field
+     * where it combs. The decoder may still hold the frame as a reference, so
+     * it is made writable (copied if shared) before it is changed. */
+    if ((frame->flags & AV_FRAME_FLAG_INTERLACED) &&
+        (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P ||
+         frame->format == AV_PIX_FMT_NV12) &&
+        av_frame_make_writable(frame) == 0) {
+        const int ch = (frame->height + 1) / 2;
+        evo_deint_plane(frame->data[0], frame->linesize[0], frame->width, frame->height, 1);
+        if (frame->format == AV_PIX_FMT_NV12) {
+            evo_deint_plane(frame->data[1], frame->linesize[1], frame->width & ~1, ch, 2);
+        } else {
+            const int cw = (frame->width + 1) / 2;
+            evo_deint_plane(frame->data[1], frame->linesize[1], cw, ch, 1);
+            evo_deint_plane(frame->data[2], frame->linesize[2], cw, ch, 1);
+        }
+        if (!v->deint_noted) {
+            v->deint_noted = 1;
+            evo_boot_log("vdec: interlaced %dx%d frames, deinterlacing (evo_deint)",
+                    frame->width, frame->height);
+        }
+    }
 
     if (pp_map_avframe(frame, out, pts_us) == 0) {
         if (v->dovi_p5) {
