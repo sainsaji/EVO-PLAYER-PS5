@@ -142,7 +142,7 @@ long long now_ms(void);
 }
 
 #ifndef EVO_PLAYER_VERSION
-#define EVO_PLAYER_VERSION "v0.14.0"
+#define EVO_PLAYER_VERSION "v0.14.5"
 #endif
 
 #ifndef EVO_DIRECT_MEM_POOL_BYTES

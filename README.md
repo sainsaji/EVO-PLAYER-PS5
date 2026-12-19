@@ -8,15 +8,16 @@
 
 <sub>Captured on a PS5. Film: <i>Tears of Steel</i> © Blender Foundation, <a href="https://mango.blender.org">mango.blender.org</a>, CC BY 3.0.</sub>
 
-## What's New in v0.14.0
+## What's New in v0.14.5
 
-- **Plex works again (#222):** sign in at plex.tv/link and EVO finds your server on your home network, even with Remote Access off. Guide: [Set up a local Plex server](https://github.com/sainsaji/EVO-PLAYER-PS5/wiki/Local-Plex-Server).
-- **Download subtitles from the web (#290):** SubDL, and OpenSubtitles with your own key, from the subtitle picker; saved next to the movie.
-- **Auto play next (#267):** the next file in the folder plays when one ends.
-- **AI NETWORK = LIVE ACTION (#123):** FSRCNNX upscaling for films and TV (thanks @Andrea17982).
-- **No more freeze when opening a file (#215):** an Opening spinner, and Circle cancels.
-- **Better passthrough (#247, #251):** TrueHD and DTS-HD MA reach the receiver whole and keep going after a damaged frame (thanks @Arrdee81).
-- **Rename network servers, audio delay on the player bar, no VRR flicker in dark scenes, AVI and picture-subtitle fixes**, a smoother Home and faster provider browsing (thanks @Andrea17982). Options on a Home tile removes it (thanks @jet2230).
+- **One build for PS5 and PS5 Pro (#143):** the same package runs on both and gets the larger memory mode (base PS5 tested by @jet2230).
+- **Installable `.pkg`:** releases include a package for a package installer, and Software Update keeps it current.
+- **PS5 Media Remote (#348):** control EVO and playback without a DualSense. The phone remote gets a Lite layout with a swipe pad.
+- **YouTube casting works again (#355)** after YouTube changed how phones pair with a TV.
+- **Recordings** lists the PS5's own video captures from every game and app.
+- **AI RESTORE (#284)** cleans low-bitrate anime before upscaling, and upscaling is much cheaper while paused (#283) (thanks @Andrea17982).
+- **Subtitles remembered per file (#343)**, and SUBTITLE LANGUAGE picks the right sidecar again (#336).
+- **Fixes:** no freeze when stopping with passthrough (#350), no black flash when an overlay goes away (#352), 120 Hz offered only on 120 Hz screens (#351), plus Live TV, Plex, Emby, FTP and file fixes (thanks @Andrea17982).
 - **Known issue (#295):** media servers get your position when you stop, not while a video plays.
 
 Every release: [CHANGELOG.md](CHANGELOG.md).

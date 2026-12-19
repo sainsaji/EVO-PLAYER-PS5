@@ -5,6 +5,62 @@ into the GitHub release notes, so keep the headings in the form `## 0.1.0`.
 
 ---
 
+## 0.14.5
+
+![](https://img.shields.io/badge/Release-v0.14.5-blueviolet?style=flat-square) ![](https://img.shields.io/badge/PS5%20Hardware-Verified-0070d1?style=flat-square&logo=playstation&logoColor=white) ![](https://img.shields.io/badge/Firmware-13.60%20and%20below-blue?style=flat-square)
+
+**One build for every PS5, an installable .pkg, the PS5 Media Remote and YouTube casting fixed.** The same package now runs on a base PS5 and a PS5 Pro. EVO also ships as a `.pkg` that Software Update keeps current. The PS5 Media Remote drives EVO without a controller, Recordings shows your own PS5 captures, and casting from the YouTube app on a phone works again.
+
+Download **`PPSA99039.ffpfsc`** and deploy it with ShadowMountPlus, the **`.pkg`** for a package installer, or the folder-title **`.zip`**, then launch EVO from the Games row. Or install it straight from the console with **[ProsperoStore](https://github.com/blackbearreloaded/ProsperoStore)**. Runs on any jailbroken PS5 on firmware 13.60 and below.
+
+Questions, bugs or ideas? Join the **[EVO Player Discord](https://discord.gg/RRnsMu8db)**.
+
+### ![](https://img.shields.io/badge/INSTALL-5c6bc0?style=flat-square) Install & update
+
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **One build for PS5 and PS5 Pro (#143).** Every package asks for the Pro memory mode. A PS5 Pro gives EVO about 1.2 GiB more memory. A base PS5 on firmware 13.60 grants the same request too, so the old `-pro` package is no longer needed. It is still published under its old name so older EVO builds on a Pro find the update. Base PS5 test by @jet2230.
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **EVO as an installable `.pkg`.** Releases now include a package for a package installer, beside the `.ffpfsc` image and the `.zip`.
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **Software Update updates a `.pkg` install too.** EVO downloads and checks the release package, closes, and hands it to the console's installer, which swaps EVO in place and keeps your settings.
+
+### ![](https://img.shields.io/badge/CONTROL-00838f?style=flat-square) Remotes & casting
+
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **PS5 Media Remote (#348):** move around EVO and control playback without a DualSense.
+- ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Phone remote Lite layout:** a swipe pad, buttons that repeat while held, what EVO is showing when nothing plays, a text box when EVO asks for text, and a clear reconnecting state.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Casting from the YouTube app works again (#355).** YouTube changed how a TV pairs with a phone in December 2026, so phones could find EVO but not cast to it.
+
+### ![](https://img.shields.io/badge/PLAYBACK-e91e63?style=flat-square) Playback & upscaling
+
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **AI RESTORE (#284):** Anime4K Restore cleans the picture before the AI upscaler, a clear win on low-bitrate anime and cartoons. Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Upscaling is much cheaper while paused or scrubbing (#283):** a redraw of the same frame reuses the upscaled picture. Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Stopping a video with audio passthrough no longer freezes the screen for a second (#350).**
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **No black frame flash when a subtitle line, the player bar or a toast goes away (#352).**
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **The 120 HZ OUTPUT setting is only offered when the screen supports 120 Hz (#351).** Before, every screen was taken as 120 Hz capable.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **The next file in the background (#303), and Auto play next finds the next episode on USB drives (#335).** Thanks @Andrea17982 and @TheaCriminal.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **The scrub preview stays on the frame you are scrubbing to (#309).** Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **The player bar's resolution badge counts width:** a 1920x800 scope film says 1080p FHD, not 720p HD.
+
+### ![](https://img.shields.io/badge/SUBTITLES-00897b?style=flat-square) Subtitles
+
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **EVO remembers your subtitle choice for each file (#343):** the sidecar, online file, embedded track or OFF, with its delay and auto-sync, come back on the next play.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **SUBTITLE LANGUAGE picks the sidecar again (#336):** with French set, `Movie.fr.srt` wins over `Movie.srt`. Subtitle files match the whole movie name, so `Aliens.srt` no longer loads for `Alien.mkv` (#313).
+- ![](https://img.shields.io/badge/IMPROVED-ff8c00?style=flat-square) **Faster auto-sync (#310, #315),** and holding R2 deletes only the subtitles EVO downloaded (#302). Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Compressed web subtitles download whole (#338).**
+
+### ![](https://img.shields.io/badge/INTERFACE-7c4dff?style=flat-square) Interface, files & providers
+
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **Recordings lists the PS5's own video captures** from every game and app, read-only.
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **Save local folders to Favorites (#304)** (thanks @Andrea17982), and removing a favorite drops its row at once (#346).
+- ![](https://img.shields.io/badge/NEW-007acc?style=flat-square) **A display that does not start says so (#263):** a system notification and a line in evo.log instead of a silent black screen. Thanks @Andrea17982.
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Files:** a folder can no longer be pasted into itself, and a move keeps the files it skipped (#339, #340). Copying works with `/data` already open (#349).
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Live TV:** more broken playlist lines are read and per-channel VLC options are honoured (#306, #314, thanks @Andrea17982), a new guide address that covers no channels is not taken as working (#321), and Xtream series with a missing season number no longer crash (#317).
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **Providers:** Plex no longer loses the first detail of an item (direct play, genres, cast) (#316), and Emby says when the user name or password is wrong (#318).
+- ![](https://img.shields.io/badge/FIXED-4caf50?style=flat-square) **An edited FTP source uses its new address and login at once (#323).**
+
+### ![](https://img.shields.io/badge/KNOWN-9e9e9e?style=flat-square) Known issue
+
+- Media servers learn your position when you stop a video, not while it plays (#295).
+
+---
+
 ## 0.14.0
 
 ![](https://img.shields.io/badge/Release-v0.14.0-blueviolet?style=flat-square) ![](https://img.shields.io/badge/PS5%20Hardware-Verified-0070d1?style=flat-square&logo=playstation&logoColor=white) ![](https://img.shields.io/badge/Firmware-13.60%20and%20below-blue?style=flat-square)

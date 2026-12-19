@@ -2794,7 +2794,7 @@ static void draw_update(DrawList &list, const Context &ctx, const Rect &box, con
     flow_arrow(list, ctx, b_cur.x + b_cur.w + 12.0f, card.x + card.w - 150.0f, b_cur.cy(), true);
 
     Rect b_new{card.x + card.w - 138.0f, card.y + 18.0f, 120.0f, 36.0f};
-    flow_box(list, ctx, b_new, "v0.14.0", true, 15);
+    flow_box(list, ctx, b_new, "v0.14.5", true, 15);
 
     /* Progress bar animating with ctx.time */
     const float t = std::fmod(ctx.time * 0.20f, 1.0f);
