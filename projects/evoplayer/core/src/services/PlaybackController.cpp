@@ -90,7 +90,6 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/mastering_display_metadata.h>
-#include <libswscale/swscale.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <sys/time.h>
@@ -114,7 +113,6 @@ extern AVCodecContext *audio_ctx;
 extern evo_vdec *g_vdec;
 extern int g_vdec_force_ffmpeg;
 extern AVPacket *video_pending_pkt;
-extern struct SwsContext *play_sws;
 extern int screen;
 extern int player_paused;
 extern double media_duration_sec;
@@ -703,10 +701,6 @@ void PlaybackController::stopPlayback() {
     }
 
     /* Scaler is sized to the closed file's geometry; the next file may differ. */
-    if (play_sws) {
-        sws_freeContext(play_sws);
-        play_sws = nullptr;
-    }
     evo_playback_release_sw_scaler();
 
     if (audio_handle >= 1) {
