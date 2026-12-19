@@ -456,6 +456,12 @@ static int vdec_receive_inner(evo_vdec *v, pp_frame *out)
                 out->dovi_size = sizeof(evo_dovi_params);
             }
         }
+        /* AGC's SDR shaders expect limited-range YUV. Send full-range SDR
+         * through the existing software conversion before uploading it. */
+        if (!v->dovi_p5 && out->color_trc != AVCOL_TRC_SMPTE2084 &&
+            out->color_trc != AVCOL_TRC_ARIB_STD_B67 &&
+            (frame->color_range == AVCOL_RANGE_JPEG || frame->format == AV_PIX_FMT_YUVJ420P))
+            return 2;
         return 1;
     }
 
