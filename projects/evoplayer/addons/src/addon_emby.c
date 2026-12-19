@@ -1892,8 +1892,8 @@ void ms_report(ms_client_t *c, const char *item_id, int64_t pos_sec, int64_t dur
                  "\"PositionTicks\":%lld,\"CanSeek\":true,\"IsPaused\":%s,"
                  "\"PlayMethod\":\"%s\",\"EventName\":\"%s\"}",
                  item, source, c->play_session, pos,
-                 c->chosen_transcode && chosen ? "Transcode" : "DirectPlay",
                  evo_provider_is_paused() ? "true" : "false",
+                 c->chosen_transcode && chosen ? "Transcode" : "DirectPlay",
                  evo_provider_is_paused() ? "Pause" : "TimeUpdate");
     } else {
         path = "/Sessions/Playing/Stopped";
