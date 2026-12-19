@@ -151,8 +151,14 @@ void evo_speaker_cal_process(int16_t *pcm, int frames, int channels)
                 s_line[ch][s_line_pos] = frame[ch];
                 v = (float)s_line[ch][rd];
             }
-            v *= s_gain[ch];
-            frame[ch] = (int16_t)(v > 32767.0f ? 32767.0f : (v < -32768.0f ? -32768.0f : v));
+            /* Truncating toward zero attenuates quiet signals. Preserve
+             * unity gain exactly, including delayed samples. */
+            if (s_gain[ch] != 1.0f) {
+                v *= s_gain[ch];
+                frame[ch] = (int16_t)lrintf(clampf(v, -32768.0f, 32767.0f));
+            } else if (s_delay[ch] > 0) {
+                frame[ch] = (int16_t)v;
+            }
         }
         if (++s_line_pos >= CAL_DELAY_MAX)
             s_line_pos = 0;
