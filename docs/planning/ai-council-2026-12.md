@@ -52,8 +52,11 @@ Everything needed to pick this up in a new session.
   `git switch --detach <branch>` in the main checkout, then the usual
   `scripts/build-evoplayer.sh` / `tests/run_tests.sh`. Remove a worktree when
   its PR is merged: `git worktree remove "M:/Personal Projects/evo-wt/<name>"`.
-- The early fork PRs #1–#6 (debanding, dither, chroma siting, rate match, PCM
-  dither, black-frame fix) are still open on the fork only, not upstream.
+- The earlier video/audio PRs (black-frame fix, PCM dither, rate match, chroma
+  siting, video dither, debanding) are upstream as #328-#333 (not drafts), opened from
+  fork branches. Their duplicates on the fork were closed.
+- The fork is required: without push rights on sainsaji, every PR head branch
+  lives on it. Do not delete it while any of these PRs is open.
 
 ### Next steps, in order
 
@@ -75,7 +78,7 @@ Everything needed to pick this up in a new session.
    - Embedded SubRip packets are still cut at 767 raw bytes before cleaning
      (`prospero_sub_slot_decode_locked`), so a long embedded cue can still end
      in half a UTF-8 character. Use #369's `subtitle_utf8_char_length` there.
-   - The chroma-siting change (fork PR #4) has a setter that #370 does not see
+   - The chroma-siting change (#331) has a setter that #370 does not see
      on `main`; when both land, add chroma siting to `evo_agc_up_net_key_t`
      and clear `up.net_valid` in its setter.
    - #366's stress test was not run under TSan: TSan needs
