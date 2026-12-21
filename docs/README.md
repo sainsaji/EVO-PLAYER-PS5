@@ -93,6 +93,7 @@ ones expensive to relearn on real hardware) are in the root [CLAUDE.md](../CLAUD
 |---|---|
 | [roadmap.md](planning/roadmap.md) | Open issues by area |
 | [project-tracking.md](planning/project-tracking.md) | The GitHub Project board |
+| [ai-council-2026-12.md](planning/ai-council-2026-12.md) | Improvements four AIs proposed and approved, with their PRs |
 
 ## Top level
 
