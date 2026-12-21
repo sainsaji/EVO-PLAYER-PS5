@@ -1868,6 +1868,111 @@ static int prospero_subtitle_parse_timing(
 }
 
 
+/*
+ * Bytes of the next UTF-8 character in `text` if the complete character fits
+ * in `available` bytes, or 0 when it does not. Malformed bytes count as one
+ * byte so callers always make progress, and probing stops at the NUL.
+ */
+static size_t subtitle_utf8_char_length(
+    const char *text,
+    size_t available
+) {
+    if (
+        !text ||
+        available == 0 ||
+        !text[0]
+    ) {
+        return 0;
+    }
+
+    unsigned char lead =
+        (unsigned char)text[0];
+
+    size_t length = 1;
+
+    if (lead < 0x80) {
+        length = 1;
+    } else if (
+        lead >= 0xC2 &&
+        lead <= 0xDF
+    ) {
+        unsigned char second =
+            (unsigned char)text[1];
+
+        if (
+            second >= 0x80 &&
+            second <= 0xBF
+        ) {
+            length = 2;
+        }
+    } else if (
+        lead >= 0xE0 &&
+        lead <= 0xEF
+    ) {
+        unsigned char second =
+            (unsigned char)text[1];
+
+        int second_ok =
+            lead == 0xE0
+                ? (second >= 0xA0 && second <= 0xBF)
+                : lead == 0xED
+                    ? (second >= 0x80 && second <= 0x9F)
+                    : (second >= 0x80 && second <= 0xBF);
+
+        if (second_ok) {
+            unsigned char third =
+                (unsigned char)text[2];
+
+            if (
+                third >= 0x80 &&
+                third <= 0xBF
+            ) {
+                length = 3;
+            }
+        }
+    } else if (
+        lead >= 0xF0 &&
+        lead <= 0xF4
+    ) {
+        unsigned char second =
+            (unsigned char)text[1];
+
+        int second_ok =
+            lead == 0xF0
+                ? (second >= 0x90 && second <= 0xBF)
+                : lead == 0xF4
+                    ? (second >= 0x80 && second <= 0x8F)
+                    : (second >= 0x80 && second <= 0xBF);
+
+        if (second_ok) {
+            unsigned char third =
+                (unsigned char)text[2];
+
+            if (
+                third >= 0x80 &&
+                third <= 0xBF
+            ) {
+                unsigned char fourth =
+                    (unsigned char)text[3];
+
+                if (
+                    fourth >= 0x80 &&
+                    fourth <= 0xBF
+                ) {
+                    length = 4;
+                }
+            }
+        }
+    }
+
+    if (length > available) {
+        return 0;
+    }
+
+    return length;
+}
+
+
 static void prospero_subtitle_clean_line(
     const char *input,
     char *output,
@@ -2027,13 +2132,15 @@ static void prospero_subtitle_clean_line(
 
             if (third == 0xA6) {
                 if (
-                    write_index + 3 <
+                    write_index + 3 >=
                     output_size
                 ) {
-                    output[write_index++] = '.';
-                    output[write_index++] = '.';
-                    output[write_index++] = '.';
+                    break;
                 }
+
+                output[write_index++] = '.';
+                output[write_index++] = '.';
+                output[write_index++] = '.';
 
                 index += 2;
                 continue;
@@ -2053,17 +2160,41 @@ static void prospero_subtitle_clean_line(
          * #81: pass UTF-8 through untouched. The old code folded every byte
          * >= 128 to '?' because the bitmap caption font was ASCII-only; the
          * RmlUi caption overlay renders real Unicode (Noto / DejaVu fallback
-         * faces). Continuation bytes fall through to the copy below, so the
-         * whole sequence is preserved. The curly-quote / dash / ellipsis
-         * normalisation above still runs (harmless, and keeps lines compact).
+         * faces). Copy a whole sequence at a time, and stop when it does not
+         * fit so a later ASCII byte cannot be spliced after the dropped
+         * character. The curly-quote / dash / ellipsis normalisation above
+         * still runs (harmless, and keeps lines compact).
          */
+        {
+            size_t length =
+                subtitle_utf8_char_length(
+                    input + index,
+                    output_size - 1 - write_index
+                );
 
-        if (value == '\t') {
-            value = ' ';
+            if (length == 0) {
+                break;
+            }
+
+            if (length > 1) {
+                memcpy(
+                    output + write_index,
+                    input + index,
+                    length
+                );
+
+                write_index += length;
+                index += length - 1;
+                continue;
+            }
+
+            if (value == '\t') {
+                value = ' ';
+            }
+
+            output[write_index++] =
+                (char)value;
         }
-
-        output[write_index++] =
-            (char)value;
     }
 
     output[write_index] = 0;
@@ -2087,24 +2218,57 @@ static void prospero_subtitle_append_text(
     size_t used =
         strlen(destination);
 
-    if (
-        used > 0 &&
-        used + 1 < destination_size
-    ) {
-        destination[used++] = '\n';
-        destination[used] = 0;
-    }
-
-    if (used + 1 >= destination_size) {
+    if (used >= destination_size) {
         return;
     }
 
-    snprintf(
-        destination + used,
-        destination_size - used,
-        "%s",
-        line
-    );
+    size_t capacity =
+        destination_size - 1 - used;
+
+    size_t first_length =
+        subtitle_utf8_char_length(
+            line,
+            capacity
+        );
+
+    if (first_length == 0) {
+        return;
+    }
+
+    if (used > 0) {
+        if (first_length + 1 > capacity) {
+            return;
+        }
+
+        destination[used++] = '\n';
+        capacity--;
+    }
+
+    size_t index = 0;
+
+    while (line[index]) {
+        size_t length =
+            subtitle_utf8_char_length(
+                line + index,
+                capacity
+            );
+
+        if (length == 0) {
+            break;
+        }
+
+        memcpy(
+            destination + used,
+            line + index,
+            length
+        );
+
+        used += length;
+        index += length;
+        capacity -= length;
+    }
+
+    destination[used] = 0;
 }
 
 
@@ -2247,16 +2411,46 @@ static char *subtitle_text_gets(char *line, size_t size, SubtitleText *t) {
         return NULL;
     }
 
+    size_t start = t->pos;
+    size_t end = start;
+
+    while (t->text[end] && t->text[end] != '\n') {
+        end++;
+    }
+
+    if (t->text[end] == '\n') {
+        end++;
+    }
+
+    t->pos = end;
+
     size_t n = 0;
+    size_t index = start;
 
-    while (t->text[t->pos] && n + 1 < size) {
-        char c = t->text[t->pos++];
+    while (index < end) {
+        size_t length =
+            subtitle_utf8_char_length(
+                t->text + index,
+                size - 1 - n
+            );
 
-        line[n++] = c;
-
-        if (c == '\n') {
+        if (length == 0) {
             break;
         }
+
+        memcpy(line + n, t->text + index, length);
+
+        n += length;
+        index += length;
+    }
+
+    if (
+        n > 0 &&
+        line[n - 1] == '\r' &&
+        index < end &&
+        t->text[index] == '\n'
+    ) {
+        n--;
     }
 
     line[n] = 0;
