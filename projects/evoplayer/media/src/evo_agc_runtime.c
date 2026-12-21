@@ -1,4 +1,5 @@
 #include "evo_agc_runtime.h"
+#include "evo_agc_upscale_key.h"
 #include "evo_agc_shader_header.h"
 #include "evo_agc_pipes.h"
 #include "evo_boot_log.h"
@@ -364,10 +365,10 @@ typedef struct evo_agc_device {
          * frame, plan and picture settings. A redraw of the same frame (the
          * other scanout buffer, a subtitle or OSD frame over it) then runs
          * only the final pass. See agc_upscale_run. */
-        int          net_valid;
-        int64_t      net_pts;
-        int          net_key[14];
-        uint32_t     reused;           /* final-pass-only runs, for the us= log */
+        int                  net_valid;
+        int64_t              net_pts;
+        evo_agc_up_net_key_t net_key;
+        uint32_t             reused;   /* final-pass-only runs, for the us= log */
         /* This frame carried upscale passes; frame_end times its GPU work. */
         int          this_frame;
         uint32_t     window_frames;
@@ -2556,6 +2557,7 @@ void evo_agc_runtime_set_player_mode(int is_player)
     g_agc_dev.is_player_mode = is_player;
     /* a new file decides HDR10 by its own first frame, not the last file's */
     g_agc_dev.last_video_trc = -1;
+    g_agc_dev.up.net_valid = 0;
     evo_agc_motion_smoothing_reset();
     if (is_player) {
         /* Clear both scanout buffers once upon entering player mode so letterbox borders are dark */
@@ -2965,6 +2967,7 @@ int evo_agc_runtime_set_hdr_output(int enable)
     g_agc_dev.ui_dirty[0] = g_agc_dev.ui_dirty[1] = 1;
     g_agc_dev.video_pts[0] = g_agc_dev.video_pts[1] = INT64_MIN;
     g_agc_dev.bound_pipeline = -1;
+    g_agc_dev.up.net_valid = 0;
 
     evo_vo_output_status vout;
     memset(&vout, 0, sizeof(vout));
@@ -4030,7 +4033,8 @@ static int g_hdr_map_mode;
  * settings, runs only the final pass. Measured on a PS5 Pro, 960x540 -> 4K,
  * AI Maximum: 56 network runs a second on a 6 fps file with PGS subtitles
  * shown a third of the time, where once per source frame is enough. */
-static int agc_upscale_run(const agc_up_plan_t *pl, int64_t pts_us)
+static int agc_upscale_run(const agc_up_plan_t *pl, int pipe_id, int ten_bit,
+                           int color_trc, int has_dovi, int64_t pts_us)
 {
     static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     const uint32_t sw = pl->src_w, sh = pl->src_h;
@@ -4043,21 +4047,18 @@ static int agc_upscale_run(const agc_up_plan_t *pl, int64_t pts_us)
     agc_up_tex_t l0_tex = up_tex(&l0, 1);
     int rc = 0;
 
-    int key[14];
-    key[0] = pl->mode; key[1] = pl->net; key[2] = 0;   /* no 10-bit upscale path on main yet */
-    key[3] = (int)sw; key[4] = (int)sh;
-    key[5] = pl->x0; key[6] = pl->y0; key[7] = pl->x1; key[8] = pl->y1;
-    key[9] = g_deep_black_mode; key[10] = g_hdr_peak_nits; key[11] = g_hdr_map_mode;
-    float uvsum = pl->uv[0] + 3.0f * pl->uv[1] + 7.0f * pl->uv[2] + 13.0f * pl->uv[3];
-    memcpy(&key[12], &uvsum, sizeof(int));
-    key[13] = pl->restore;
-    /* AI Standard (net 0) never reuses: it sometimes draws a corrupted patch
-     * (issue #293), which a reuse would hold on screen while paused. It is
-     * the cheapest network, so it simply runs again. */
-    const int reuse = !(pl->mode == EVO_AGC_UPSCALE_AI && pl->net == 0) &&
-                      pts_us != INT64_MIN && g_agc_dev.up.net_valid &&
-                      g_agc_dev.up.net_pts == pts_us &&
-                      memcmp(key, g_agc_dev.up.net_key, sizeof(key)) == 0;
+    evo_agc_up_net_key_t key;
+    evo_agc_up_build_key(&key, pl->mode, pl->net, ten_bit, sw, sh,
+                         pl->x0, pl->y0, pl->x1, pl->y1, pl->uv,
+                         pipe_id, g_agc_dev.is_hdr, color_trc,
+                         g_deep_black_mode, g_hdr_peak_nits, g_hdr_map_mode,
+                         pl->restore, has_dovi);
+    /* AI Standard (net 0) never reuses (#293); Dolby Vision param blocks
+     * never reuse either. */
+    const int reuse = evo_agc_up_can_reuse(g_agc_dev.up.net_valid,
+                                           g_agc_dev.up.net_pts,
+                                           &g_agc_dev.up.net_key,
+                                           pts_us, &key);
     /* Invalid until this run's passes are recorded; set again below. */
     g_agc_dev.up.net_valid = 0;
 
@@ -4146,10 +4147,10 @@ done:
     agc_up_restore_scanout();
     if (rc == 0) {
         g_agc_dev.up.this_frame = 1;
-        if (pts_us != INT64_MIN) {
+        if (pts_us != INT64_MIN && evo_agc_up_key_reusable(&key)) {
             g_agc_dev.up.net_valid = 1;
             g_agc_dev.up.net_pts = pts_us;
-            memcpy(g_agc_dev.up.net_key, key, sizeof(key));
+            memcpy(&g_agc_dev.up.net_key, &key, sizeof(key));
         }
         if (reuse)
             g_agc_dev.up.reused++;
@@ -4659,11 +4660,12 @@ static int agc_interp_run_warp(const agc_interp_plan_t *ipl, const agc_up_plan_t
 
     if (upl) {
         agc_up_surface_t l0 = up_surface(UP_SLOT_L0, sw, sh, 0);
+        g_agc_dev.up.net_valid = 0;
         rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 0, 0,
                                 (int)sw, (int)sh, full, params, tex_warp, 3);
         if (rc == 0) {
             evo_agc_flush_color_target();
-            rc = agc_upscale_run(upl, INT64_MIN);
+            rc = agc_upscale_run(upl, EVO_AGC_PIPE_INTERP_WARP, 0, 0, 0, INT64_MIN);
         }
     } else {
         agc_up_surface_t scan;
@@ -4689,11 +4691,12 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
 
     if (upl) {
         agc_up_surface_t l0 = up_surface(UP_SLOT_L0, sw, sh, 0);
+        g_agc_dev.up.net_valid = 0;
         rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 0, 0,
                                 (int)sw, (int)sh, full, params, tex3, 3);
         if (rc == 0) {
             evo_agc_flush_color_target();
-            rc = agc_upscale_run(upl, INT64_MIN);
+            rc = agc_upscale_run(upl, EVO_AGC_PIPE_INTERP_WARP, 0, 0, 0, INT64_MIN);
         }
     } else {
         agc_up_surface_t scan;
@@ -5133,7 +5136,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                 return -1;
         }
     } else if (upscale) {
-        if (agc_upscale_run(&up_plan, pts_us) != 0)
+        if (agc_upscale_run(&up_plan, pipe_id, ten_bit, color_trc, dovi != NULL, pts_us) != 0)
             return -1;
     }
 
