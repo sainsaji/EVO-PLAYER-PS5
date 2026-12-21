@@ -30,6 +30,84 @@ Merge order: #367, then #368, then #369. Merging #366, #370 and #371 next to
 each other gives one-line conflicts (a test registration in
 `tests/test_runner.c`, an `#include` in `evo_agc_runtime.c`): keep both sides.
 
+## Continuing this work
+
+Everything needed to pick this up in a new session.
+
+### Where things are
+
+- PRs are on the original repo `sainsaji/EVO-PLAYER-PS5`, opened from branches
+  on the fork `Andrea17982/EVO-PLAYER-PS5` (push to `upstream` is disabled).
+  Never open them on the fork. Base new work on `upstream/main`
+  (`git fetch upstream`), which the fork's `main` lags behind.
+- Branches (on `origin`, same names): `fix/seek-audio-park` (#366),
+  `fix/srt-no-cue-cap` (#367), `fix/srt-overlap-lookup` (#368),
+  `fix/srt-utf8-limits` (#369), `fix/upscaler-reuse-key` (#370),
+  `perf/planar-uv-stage-cache` (#371), `fix/skip-circle-dismiss` (#372),
+  `fix/subtitle-line-wrap` (#373), `docs/ai-council-plan` (#374, this doc).
+- Local git worktrees, one per branch, in `M:\Personal Projects\evo-wt\`
+  (`A`, `B1`, `B2`, `B3`, `C1`, `C2`, `E`, `docs`). A branch checked out in a
+  worktree cannot be checked out in the main checkout too. Builds only work in
+  the main checkout (worktrees lack the FFmpeg sources). To build a branch there:
+  `git switch --detach <branch>` in the main checkout, then the usual
+  `scripts/build-evoplayer.sh` / `tests/run_tests.sh`. Remove a worktree when
+  its PR is merged: `git worktree remove "M:/Personal Projects/evo-wt/<name>"`.
+- The early fork PRs #1–#6 (debanding, dither, chroma siting, rate match, PCM
+  dither, black-frame fix) are still open on the fork only, not upstream.
+
+### Next steps, in order
+
+1. **Console check of each PR** (needs the PS5, see
+   [hardware-cycle](../console/hardware-cycle.md)): build the branch with
+   `package-app.sh --ffpfsc --usb-remote`, deploy, launch, and run the
+   "No console available. To check:" list in the PR body. If it passes, tick it
+   in the PR, drop "[untested on PS5]" from the title and mark it ready. If it
+   fails, fix on the same branch, rebuild, re-run host tests, push.
+   Suggested order: #372 and #373 (quick, visible), #366, #367–#369, #370,
+   #371.
+2. **After each merge upstream:** rebase the remaining branches on
+   `upstream/main` and `git push --force-with-lease`; for the stacked series,
+   rebase #368 onto the merged #367, then #369 onto #368.
+3. **C3** (reuse check before plane staging, section C): start only after #370
+   and #371 are measured on the console (`pace:` blit ms, `agc upscale us=`,
+   `reused=`).
+4. **Follow-ups found while implementing:**
+   - Embedded SubRip packets are still cut at 767 raw bytes before cleaning
+     (`prospero_sub_slot_decode_locked`), so a long embedded cue can still end
+     in half a UTF-8 character. Use #369's `subtitle_utf8_char_length` there.
+   - The chroma-siting change (fork PR #4) has a setter that #370 does not see
+     on `main`; when both land, add chroma siting to `evo_agc_up_net_key_t`
+     and clear `up.net_valid` in its setter.
+   - #366's stress test was not run under TSan: TSan needs
+     `vm.mmap_rnd_bits` at 28 or lower (see `tools/dualsub_host.sh`). Run it on
+     a Linux host once.
+
+### Repo hooks met on the way
+
+- Commits are blocked until a build and tests have passed. The hook does not
+  see container builds, so after a real pass add `# verified` to the commit
+  command (as `CLAUDE.md` allows).
+- Heredocs with backslash escapes are blocked: write scripts with the Write
+  tool and run them with `python3 -X utf8`.
+- A full `git diff` is blocked: use `--stat` or write the patch to a file.
+
+### How the council and the workers were run
+
+Each AI was called headless from Git Bash, with one prompt file per round:
+
+- Codex: `codex exec -m gpt-6.3-astra -c model_reasoning_effort=medium -s workspace-write --skip-git-repo-check -C <dir> "<prompt>"`
+- Antigravity: `agy -p "<prompt>" --model gemini-helium-xhigh --dangerously-skip-permissions --output-format json --add-dir <dir> --print-timeout 2900s`
+- OpenCode: `opencode run -m "opencode-go/deepseek-v4.1-flash#max" "<prompt>"` (run from `<dir>`)
+
+Wrap each call in `timeout` and run them in the background. Round 1: each wrote
+two proposals to a Markdown file. Round 2: each reviewed the others' proposals
+against the code (APPROVE/REJECT with evidence). Unanimous ones were kept.
+Implementation: each worker got one worktree on its own branch, the rules
+(no git, no build, no console, no subagents, no new libc imports, write host
+tests, write a report) and one item from this doc. Claude reviewed each diff,
+built and tested it in the main checkout, committed and opened the PR. The
+prompt files and scripts live in `scratch/collab/` (git-ignored, local only).
+
 ## Outcome
 
 Approved by all four:
