@@ -1618,15 +1618,111 @@ int prospero_embedded_subtitle_image_at(
 /* PROSPERO_EMBEDDED_SUBTITLE_MODULE_END */
 /* PROSPERO_SRT_MODULE_START */
 
-#define PROSPERO_SUBTITLE_MAX_CUES 2048
-/* PROSPERO_SUBTITLE_{TEXT_SIZE,MAX_LINES,LINE_SIZE} and the ProsperoSubtitleCue
- * type are in evo_subtitle.h now (main.c reads cues via prospero_subtitle_active_cue). */
+#define PROSPERO_SUBTITLE_MAX_CUES 32768
 
-static ProsperoSubtitleCue prospero_subtitle_cues[
-    PROSPERO_SUBTITLE_MAX_CUES
-];
+typedef struct {
+    double start_seconds;
+    double end_seconds;
+    uint32_t offset;
+    uint32_t length;
+} SubtitleEntry;
 
-int prospero_subtitle_count = 0;
+typedef struct {
+    SubtitleEntry *cues;
+    int *by_start;
+    double *prefix_end;
+    char *text;
+    int count;
+    int refs;
+} SubtitleSnapshot;
+
+static pthread_mutex_t s_external_mutex = PTHREAD_MUTEX_INITIALIZER;
+static SubtitleSnapshot *s_external;
+
+static void subtitle_snapshot_free(SubtitleSnapshot *snapshot) {
+    free(snapshot->by_start);
+    free(snapshot->prefix_end);
+    free(snapshot->cues);
+    free(snapshot->text);
+    free(snapshot);
+}
+
+static void subtitle_sort_ids(SubtitleSnapshot *snapshot, int *tmp, int lo, int hi) {
+    if (hi - lo < 2) return;
+    int mid = lo + (hi - lo) / 2;
+    subtitle_sort_ids(snapshot, tmp, lo, mid);
+    subtitle_sort_ids(snapshot, tmp, mid, hi);
+
+    int *ids = snapshot->by_start;
+    const SubtitleEntry *cues = snapshot->cues;
+    if (cues[ids[mid - 1]].start_seconds <= cues[ids[mid]].start_seconds) return;
+
+    /* Taking the left cue on ties preserves file order. */
+    int left = lo, right = mid;
+    for (int i = lo; i < hi; ++i) {
+        if (right == hi || (left < mid &&
+            cues[ids[left]].start_seconds <= cues[ids[right]].start_seconds))
+            tmp[i] = ids[left++];
+        else
+            tmp[i] = ids[right++];
+    }
+    memcpy(ids + lo, tmp + lo, (size_t)(hi - lo) * sizeof(*ids));
+}
+
+static int subtitle_build_index(SubtitleSnapshot *snapshot) {
+    int n = snapshot->count;
+    snapshot->by_start = malloc((size_t)n * sizeof(*snapshot->by_start));
+    if (!snapshot->by_start) return 0;
+    int *tmp = malloc((size_t)n * sizeof(*tmp));
+    if (!tmp) return 0;
+    for (int i = 0; i < n; ++i) snapshot->by_start[i] = i;
+    subtitle_sort_ids(snapshot, tmp, 0, n);
+    free(tmp);
+
+    snapshot->prefix_end = malloc((size_t)n * sizeof(*snapshot->prefix_end));
+    if (!snapshot->prefix_end) return 0;
+    double latest = snapshot->cues[snapshot->by_start[0]].end_seconds;
+    for (int i = 0; i < n; ++i) {
+        double end = snapshot->cues[snapshot->by_start[i]].end_seconds;
+        if (end > latest) latest = end;
+        snapshot->prefix_end[i] = latest;
+    }
+    return 1;
+}
+
+/* The published pointer owns one reference. Long scans take another so
+ * they can run without blocking the audio and render threads. */
+static SubtitleSnapshot *subtitle_snapshot_acquire(void) {
+    pthread_mutex_lock(&s_external_mutex);
+    SubtitleSnapshot *snapshot = s_external;
+    if (snapshot) snapshot->refs++;
+    pthread_mutex_unlock(&s_external_mutex);
+    return snapshot;
+}
+
+static void subtitle_snapshot_release(SubtitleSnapshot *snapshot) {
+    if (!snapshot) return;
+    pthread_mutex_lock(&s_external_mutex);
+    int last = --snapshot->refs == 0;
+    pthread_mutex_unlock(&s_external_mutex);
+    if (last) subtitle_snapshot_free(snapshot);
+}
+
+static void subtitle_snapshot_publish(SubtitleSnapshot *snapshot) {
+    pthread_mutex_lock(&s_external_mutex);
+    SubtitleSnapshot *old = s_external;
+    s_external = snapshot;
+    pthread_mutex_unlock(&s_external_mutex);
+    subtitle_snapshot_release(old);
+}
+
+int prospero_subtitle_count(void) {
+    pthread_mutex_lock(&s_external_mutex);
+    int count = s_external ? s_external->count : 0;
+    pthread_mutex_unlock(&s_external_mutex);
+    return count;
+}
+
 int prospero_subtitle_enabled = 1;
 int prospero_subtitle_face = 2;  /* 1 SMALL, 2 MEDIUM (DEFAULT), 3 LARGE, 4 EXTRA LARGE (#231) */
 
@@ -1645,7 +1741,7 @@ void prospero_subtitle_clear(void) {
     /* Media change or stop: an analysis of the old file must not land on the
      * new one, and its offset/ratio belong to the old SRT too. */
     evo_subsync_cancel();
-    prospero_subtitle_count = 0;
+    subtitle_snapshot_publish(NULL);
     prospero_subtitle_path[0] = 0;
     prospero_subtitle_external_label[0] = 0;
     prospero_subtitle_delay_ms = 0;
@@ -2186,15 +2282,22 @@ static int prospero_subtitle_load_file(
         return 0;
     }
 
-    prospero_subtitle_count = 0;
+    /* Timing lines and separators leave room for the string terminators.
+     * The decoded input is bounded by the 8 MiB source and UTF-8 conversion. */
+    size_t arena_size = strlen(src.text) + 1;
+    SubtitleSnapshot *snapshot = malloc(sizeof(*snapshot));
+    if (!snapshot) {
+        subtitle_text_close(&src);
+        return 0;
+    }
+    *snapshot = (SubtitleSnapshot){ .refs = 1, .text = malloc(arena_size) };
+    if (!snapshot->text) goto failed;
 
+    size_t used = 0;
+    int capacity = 0;
     char line[1024];
 
-    while (
-        prospero_subtitle_count <
-            PROSPERO_SUBTITLE_MAX_CUES &&
-        subtitle_text_gets(line, sizeof(line), &src)
-    ) {
+    while (subtitle_text_gets(line, sizeof(line), &src)) {
         prospero_subtitle_trim(line);
 
         if (!line[0]) {
@@ -2244,18 +2347,7 @@ static int prospero_subtitle_load_file(
             continue;
         }
 
-        ProsperoSubtitleCue *cue =
-            &prospero_subtitle_cues[
-                prospero_subtitle_count
-            ];
-
-        cue->start_seconds =
-            start_seconds;
-
-        cue->end_seconds =
-            end_seconds;
-
-        cue->text[0] = 0;
+        char text[PROSPERO_SUBTITLE_TEXT_SIZE] = {0};
 
         while (
             subtitle_text_gets(line, sizeof(line), &src)
@@ -2278,24 +2370,36 @@ static int prospero_subtitle_load_file(
 
             if (cleaned[0]) {
                 prospero_subtitle_append_text(
-                    cue->text,
-                    sizeof(cue->text),
+                    text,
+                    sizeof(text),
                     cleaned
                 );
             }
         }
 
-        if (cue->text[0]) {
-            prospero_subtitle_count++;
+        if (!text[0]) continue;
+
+        size_t length = strlen(text) + 1;
+        if (length > arena_size - used) goto failed;
+        if (snapshot->count == capacity) {
+            /* Reject oversized files instead of publishing a partial track. */
+            if (capacity >= PROSPERO_SUBTITLE_MAX_CUES) goto failed;
+            capacity = capacity ? capacity * 2 : 128;
+            SubtitleEntry *entries = realloc(snapshot->cues, (size_t)capacity * sizeof(*entries));
+            if (!entries) goto failed;
+            snapshot->cues = entries;
         }
+        memcpy(snapshot->text + used, text, length);
+        snapshot->cues[snapshot->count++] = (SubtitleEntry){
+            start_seconds, end_seconds, (uint32_t)used, (uint32_t)length
+        };
+        used += length;
     }
 
+    int count = snapshot->count;
+    if (!count) goto failed;
     subtitle_text_close(&src);
-
-    if (prospero_subtitle_count <= 0) {
-        return 0;
-    }
-
+    if (!subtitle_build_index(snapshot)) goto failed;
     snprintf(
         prospero_subtitle_path,
         sizeof(prospero_subtitle_path),
@@ -2303,7 +2407,13 @@ static int prospero_subtitle_load_file(
         path
     );
 
-    return prospero_subtitle_count;
+    subtitle_snapshot_publish(snapshot);
+    return count;
+
+failed:
+    subtitle_text_close(&src);
+    subtitle_snapshot_free(snapshot);
+    return 0;
 }
 
 
@@ -2423,37 +2533,39 @@ int prospero_subtitle_load_for_media(
 }
 
 
-const ProsperoSubtitleCue *
-prospero_subtitle_active_cue(
-    double position
-) {
+/* Caller holds s_external_mutex. Length includes the terminator. */
+static void subtitle_copy_cue(int index, ProsperoSubtitleCue *out) {
+    const SubtitleEntry *cue = &s_external->cues[index];
+    out->start_seconds = cue->start_seconds;
+    out->end_seconds = cue->end_seconds;
+    memcpy(out->text, s_external->text + cue->offset, cue->length);
+}
+
+int prospero_subtitle_active_cue(double position, ProsperoSubtitleCue *out) {
+    if (!out) return 0;
+    pthread_mutex_lock(&s_external_mutex);
     int low = 0;
-    int high =
-        prospero_subtitle_count - 1;
-
-    while (low <= high) {
-        int middle =
-            low + (high - low) / 2;
-
-        const ProsperoSubtitleCue *cue =
-            &prospero_subtitle_cues[middle];
-
-        if (
-            position <
-            cue->start_seconds
-        ) {
-            high = middle - 1;
-        } else if (
-            position >
-            cue->end_seconds
-        ) {
+    int count = s_external ? s_external->count : 0;
+    int high = count;
+    int found = 0;
+    /* The first prefix reaching position ends at the earliest cue that
+     * hasn't expired. If it hasn't started yet, no later cue has either. */
+    while (low < high) {
+        int middle = low + (high - low) / 2;
+        if (s_external->prefix_end[middle] < position)
             low = middle + 1;
-        } else {
-            return cue;
+        else
+            high = middle;
+    }
+    if (low < count) {
+        int id = s_external->by_start[low];
+        if (s_external->cues[id].start_seconds <= position) {
+            subtitle_copy_cue(id, out);
+            found = 1;
         }
     }
-
-    return NULL;
+    pthread_mutex_unlock(&s_external_mutex);
+    return found;
 }
 
 /* PROSPERO_SRT_MODULE_END */
@@ -2461,7 +2573,7 @@ prospero_subtitle_active_cue(
 
 void prospero_subtitle_toggle(void) {
     int available =
-        prospero_subtitle_count > 0 ||
+        prospero_subtitle_count() > 0 ||
         prospero_embedded_subtitle_stream_index >= 0;
 
     if (!available) {
@@ -2723,7 +2835,7 @@ int prospero_secondary_subtitle_active(void) {
     if (prospero_secondary_use_external) {
         /* One SRT cannot be both tracks. */
         return !prospero_subtitle_use_external &&
-               prospero_subtitle_count > 0;
+               prospero_subtitle_count() > 0;
     }
 
     return prospero_secondary_subtitle_stream_index >= 0;
@@ -2800,7 +2912,7 @@ int prospero_secondary_subtitle_open(
 
     if (wanted < 0) {
         if (
-            prospero_subtitle_count > 0 &&
+            prospero_subtitle_count() > 0 &&
             !prospero_subtitle_use_external
         ) {
             prospero_secondary_use_external = 1;
@@ -2849,7 +2961,7 @@ int prospero_secondary_subtitle_select(int track) {
     }
 
     if (track == -1) {
-        if (prospero_subtitle_count <= 0) {
+        if (prospero_subtitle_count() <= 0) {
             toast(
                 "SECONDARY SUBTITLES",
                 "NO EXTERNAL SRT"
@@ -2981,15 +3093,14 @@ int prospero_secondary_subtitle_text_at(
     }
 
     if (prospero_secondary_use_external) {
-        const ProsperoSubtitleCue *cue =
-            prospero_subtitle_active_cue(position);
+        ProsperoSubtitleCue cue;
 
-        if (cue && cue->text[0]) {
+        if (prospero_subtitle_active_cue(position, &cue)) {
             snprintf(
                 output,
                 output_size,
                 "%s",
-                cue->text
+                cue.text
             );
         }
     } else {
@@ -3034,7 +3145,7 @@ int prospero_subtitle_get_cue_count(int is_secondary) {
     if (is_secondary) {
         if (!prospero_secondary_subtitle_active()) return 0;
         if (prospero_secondary_use_external) {
-            return prospero_subtitle_count > 0 ? prospero_subtitle_count : 0;
+            return prospero_subtitle_count();
         }
         if (prospero_secondary_subtitle_stream_index >= 0) {
             pthread_mutex_lock(&prospero_sub_slot[1].ring_mutex);
@@ -3053,7 +3164,7 @@ int prospero_subtitle_get_cue_count(int is_secondary) {
     }
 
     if (prospero_subtitle_use_external) {
-        return prospero_subtitle_count > 0 ? prospero_subtitle_count : 0;
+        return prospero_subtitle_count();
     }
     if (prospero_embedded_subtitle_stream_index >= 0) {
         pthread_mutex_lock(&prospero_sub_slot[0].ring_mutex);
@@ -3068,10 +3179,42 @@ int prospero_subtitle_get_cue_count(int is_secondary) {
         pthread_mutex_unlock(&s_sample_pool_mutex);
         return scnt > 0 ? scnt : 0;
     }
-    if (prospero_subtitle_count > 0) {
-        return prospero_subtitle_count;
+    return prospero_subtitle_count();
+}
+
+static int subtitle_external_info(int index, double *start, double *end,
+                                  char *text, size_t size) {
+    ProsperoSubtitleCue cue;
+    pthread_mutex_lock(&s_external_mutex);
+    int found = s_external && index >= 0 && index < s_external->count;
+    if (found) subtitle_copy_cue(index, &cue);
+    pthread_mutex_unlock(&s_external_mutex);
+    if (!found) return 0;
+
+    if (start) *start = cue.start_seconds;
+    if (end) *end = cue.end_seconds;
+    snprintf(text, size, "%s", cue.text);
+    clean_sample_str(text);
+    return 1;
+}
+
+static int subtitle_external_nearest(double position, char *out, size_t size) {
+    SubtitleSnapshot *snapshot = subtitle_snapshot_acquire();
+    if (!snapshot) return 0;
+
+    int best = -1;
+    double min_diff = 1e9;
+    for (int i = 0; i < snapshot->count; ++i) {
+        double diff = fabs(snapshot->cues[i].start_seconds - position);
+        if (diff < min_diff) {
+            min_diff = diff;
+            best = i;
+        }
     }
-    return 0;
+    if (best >= 0)
+        snprintf(out, size, "%s", snapshot->text + snapshot->cues[best].offset);
+    subtitle_snapshot_release(snapshot);
+    return 1;
 }
 
 int prospero_subtitle_get_cue_info(int is_secondary, int cue_index,
@@ -3085,12 +3228,7 @@ int prospero_subtitle_get_cue_info(int is_secondary, int cue_index,
     if (is_secondary) {
         if (!prospero_secondary_subtitle_active()) return 0;
         if (prospero_secondary_use_external) {
-            if (cue_index >= prospero_subtitle_count) return 0;
-            if (start_sec) *start_sec = prospero_subtitle_cues[cue_index].start_seconds;
-            if (end_sec) *end_sec = prospero_subtitle_cues[cue_index].end_seconds;
-            snprintf(text_out, text_sz, "%s", prospero_subtitle_cues[cue_index].text);
-            clean_sample_str(text_out);
-            return 1;
+            return subtitle_external_info(cue_index, start_sec, end_sec, text_out, text_sz);
         }
         if (prospero_secondary_subtitle_stream_index >= 0) {
             pthread_mutex_lock(&prospero_sub_slot[1].ring_mutex);
@@ -3119,13 +3257,8 @@ int prospero_subtitle_get_cue_info(int is_secondary, int cue_index,
         return 0;
     }
 
-    if (prospero_subtitle_use_external || (prospero_embedded_subtitle_stream_index < 0 && prospero_subtitle_count > 0)) {
-        if (cue_index >= prospero_subtitle_count) return 0;
-        if (start_sec) *start_sec = prospero_subtitle_cues[cue_index].start_seconds;
-        if (end_sec) *end_sec = prospero_subtitle_cues[cue_index].end_seconds;
-        snprintf(text_out, text_sz, "%s", prospero_subtitle_cues[cue_index].text);
-        clean_sample_str(text_out);
-        return 1;
+    if (prospero_subtitle_use_external || prospero_embedded_subtitle_stream_index < 0) {
+        return subtitle_external_info(cue_index, start_sec, end_sec, text_out, text_sz);
     }
     if (prospero_embedded_subtitle_stream_index >= 0) {
         pthread_mutex_lock(&prospero_sub_slot[0].ring_mutex);
@@ -3302,9 +3435,9 @@ int prospero_subtitle_sample_cue_text_by_index(double clock_seconds, int cue_ind
         /* 1. Active cues at clock_seconds */
         if (prospero_subtitle_enabled && primary_out && primary_sz > 0) {
             if (prospero_subtitle_use_external) {
-                const ProsperoSubtitleCue *cue = prospero_subtitle_active_cue(clock_seconds);
-                if (cue && cue->text[0])
-                    snprintf(primary_out, primary_sz, "%s", cue->text);
+                ProsperoSubtitleCue cue;
+                if (prospero_subtitle_active_cue(clock_seconds, &cue))
+                    snprintf(primary_out, primary_sz, "%s", cue.text);
             } else if (prospero_embedded_subtitle_stream_index >= 0) {
                 prospero_embedded_subtitle_text_at(clock_seconds, primary_out, primary_sz);
             }
@@ -3312,21 +3445,9 @@ int prospero_subtitle_sample_cue_text_by_index(double clock_seconds, int cue_ind
 
         /* 2. Nearest cue in primary if still empty */
         if (prospero_subtitle_enabled && primary_out && primary_sz > 0 && primary_out[0] == 0) {
-            if (prospero_subtitle_use_external && prospero_subtitle_count > 0) {
-                int best = -1;
-                double min_diff = 1e9;
-                for (int i = 0; i < prospero_subtitle_count; ++i) {
-                    if (!prospero_subtitle_cues[i].text[0]) continue;
-                    double diff = fabs(prospero_subtitle_cues[i].start_seconds - clock_seconds);
-                    if (diff < min_diff) {
-                        min_diff = diff;
-                        best = i;
-                    }
-                }
-                if (best >= 0) {
-                    snprintf(primary_out, primary_sz, "%s", prospero_subtitle_cues[best].text);
-                }
-            } else if (prospero_embedded_subtitle_stream_index >= 0) {
+            if ((!prospero_subtitle_use_external ||
+                 !subtitle_external_nearest(clock_seconds, primary_out, primary_sz)) &&
+                prospero_embedded_subtitle_stream_index >= 0) {
                 pthread_mutex_lock(&prospero_sub_slot[0].ring_mutex);
                 int cnt = *prospero_sub_slot[0].count;
                 int best = -1;
@@ -3351,21 +3472,9 @@ int prospero_subtitle_sample_cue_text_by_index(double clock_seconds, int cue_ind
     if (prospero_secondary_subtitle_active() && secondary_out && secondary_sz > 0 && secondary_out[0] == 0) {
         prospero_secondary_subtitle_text_at(cue_time, secondary_out, secondary_sz);
         if (secondary_out[0] == 0) {
-            if (prospero_secondary_use_external && prospero_subtitle_count > 0) {
-                int best = -1;
-                double min_diff = 1e9;
-                for (int i = 0; i < prospero_subtitle_count; ++i) {
-                    if (!prospero_subtitle_cues[i].text[0]) continue;
-                    double diff = fabs(prospero_subtitle_cues[i].start_seconds - cue_time);
-                    if (diff < min_diff) {
-                        min_diff = diff;
-                        best = i;
-                    }
-                }
-                if (best >= 0) {
-                    snprintf(secondary_out, secondary_sz, "%s", prospero_subtitle_cues[best].text);
-                }
-            } else if (prospero_secondary_subtitle_stream_index >= 0) {
+            if ((!prospero_secondary_use_external ||
+                 !subtitle_external_nearest(cue_time, secondary_out, secondary_sz)) &&
+                prospero_secondary_subtitle_stream_index >= 0) {
                 pthread_mutex_lock(&prospero_sub_slot[1].ring_mutex);
                 int cnt = *prospero_sub_slot[1].count;
                 int best = -1;
@@ -3416,7 +3525,7 @@ int prospero_subtitle_sample_cue_text(double clock_seconds,
  */
 int prospero_subtitle_select_primary(int track) {
     if (track == -1) {
-        if (prospero_subtitle_count <= 0) {
+        if (prospero_subtitle_count() <= 0) {
             return 0;
         }
 
@@ -3482,7 +3591,7 @@ int prospero_subtitle_autosync_available(void)
         !evo_subsync_path_supported(current_media_path))
         return 0;
     if (prospero_subtitle_use_external)
-        return prospero_subtitle_count > 0;
+        return prospero_subtitle_count() > 0;
 
     int index = prospero_embedded_subtitle_stream_index;
     return play_fmt && index >= 0 && index < (int)play_fmt->nb_streams &&
@@ -3516,18 +3625,30 @@ void prospero_subtitle_autosync_toggle(void)
     }
 
     prospero_subtitle_autosync_track = -1;
-    int n = prospero_subtitle_count;
+    SubtitleSnapshot *snapshot = subtitle_snapshot_acquire();
+    if (!snapshot) return;
+    int n = snapshot->count;
     double *starts = (double *)malloc(sizeof(double) * (size_t)n);
     double *ends = (double *)malloc(sizeof(double) * (size_t)n);
     int started = 0;
     if (starts && ends) {
-        for (int i = 0; i < n; i++) {
-            starts[i] = prospero_subtitle_cues[i].start_seconds;
-            ends[i] = prospero_subtitle_cues[i].end_seconds;
+        /* Auto-sync uses the final end time when media duration is unknown.
+         * A long cue can outlast all the cues that start after it. */
+        int last = n - 1;
+        while (last > 0 && snapshot->cues[snapshot->by_start[last]].end_seconds <
+                           snapshot->prefix_end[n - 1])
+            --last;
+        int next = 0;
+        for (int i = 0; i < n; ++i) {
+            const SubtitleEntry *cue = &snapshot->cues[snapshot->by_start[i]];
+            int dest = i == last ? n - 1 : next++;
+            starts[dest] = cue->start_seconds;
+            ends[dest] = cue->end_seconds;
         }
         started = evo_subsync_start(current_media_path, audio_stream_index,
                                     -1, starts, ends, n);
     }
+    subtitle_snapshot_release(snapshot);
     free(starts);
     free(ends);
     if (!started)
@@ -3546,7 +3667,7 @@ void prospero_subtitle_autosync_pump(void)
     if (current_track != prospero_subtitle_autosync_track)
         return;                    /* the track changed under the run */
     if (r.status != EVO_SUBSYNC_OK ||
-        (current_track < 0 && !prospero_subtitle_count)) {
+        (current_track < 0 && !prospero_subtitle_count())) {
         toast("AUTO-SYNC", "Couldn't auto-sync - adjust manually");
         return;
     }

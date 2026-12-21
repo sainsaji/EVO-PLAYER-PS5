@@ -10,7 +10,18 @@
  * headers come from the PS5 SDK through -idirafter (see run_tests.sh).
  */
 
+#include <stdlib.h>
+
+static size_t sb_fail_growth;
+static void *sb_realloc(void *ptr, size_t size)
+{
+    if (sb_fail_growth && size == sb_fail_growth) return NULL;
+    return realloc(ptr, size);
+}
+
+#define realloc sb_realloc
 #include "../projects/evoplayer/media/src/evo_subtitle.c"
+#undef realloc
 
 #include "evo_langpref.h"
 #include "evo_data_path.h"
@@ -63,18 +74,20 @@ int start_video_playback_at(const char *path, double resume_seconds)
 /* ---- auto-sync worker (evo_subsync.c needs FFmpeg's audio decoders) ---- */
 static int    ss_running, ss_progress, ss_start_rc = 1, ss_start_calls, ss_cancel_calls;
 static int    ss_sub_stream, ss_cue_count;
-static double ss_first_start;
+static double ss_first_start, ss_last_start, ss_last_end;
 static int    ss_have_result;
 static evo_subsync_result_t ss_result;
 
 int evo_subsync_start(const char *media_path, int audio_stream, int sub_stream,
                       const double *cue_start, const double *cue_end, int cue_count)
 {
-    (void)media_path; (void)audio_stream; (void)cue_end;
+    (void)media_path; (void)audio_stream;
     ss_start_calls++;
     ss_sub_stream = sub_stream;
     ss_cue_count = cue_count;
     ss_first_start = cue_start && cue_count > 0 ? cue_start[0] : -1.0;
+    ss_last_start = cue_start && cue_count > 0 ? cue_start[cue_count - 1] : -1.0;
+    ss_last_end = cue_end && cue_count > 0 ? cue_end[cue_count - 1] : -1.0;
     if (ss_start_rc)
         ss_running = 1;
     return ss_start_rc;
@@ -297,6 +310,12 @@ static const char *SB_SRT =
     "00:00:10,000 --> 00:00:11,000\r\n"
     "\ttabbed\ttext caf\xC3\xA9 a\xC2\xA0" "b  \r\n";
 
+static int sb_active_text(double position, const char *expected)
+{
+    ProsperoSubtitleCue cue;
+    return prospero_subtitle_active_cue(position, &cue) && !strcmp(cue.text, expected);
+}
+
 static void sb_srt(void)
 {
     TEST_START("Subtitles: SRT parse, tags, entities, punctuation");
@@ -305,40 +324,224 @@ static void sb_srt(void)
     sb_write(SB_DIR "/a.srt", SB_SRT);
 
     int n = prospero_subtitle_load_external(SB_DIR "/a.srt");
-    TEST_ASSERT(n == 4 && prospero_subtitle_count == 4, "four usable cues");
+    TEST_ASSERT(n == 4 && prospero_subtitle_count() == 4, "four usable cues");
     TEST_ASSERT(!strcmp(g_test_last_toast, "SUBTITLES|Loaded 4 cues"), "toast");
     TEST_ASSERT(!strcmp(prospero_subtitle_external_path(), SB_DIR "/a.srt"), "path kept");
 
-    const ProsperoSubtitleCue *c = prospero_subtitle_active_cue(1.5);
-    TEST_ASSERT(c && !strcmp(c->text, "Hello & world"), "tags and &amp; removed");
-    TEST_ASSERT(!prospero_subtitle_active_cue(2.7), "gap between cues");
-    c = prospero_subtitle_active_cue(3.5);
-    TEST_ASSERT(c && !strcmp(c->text, "Line one\nnext\nsecond <x> y"), "\\N, two lines, &lt; &gt; &nbsp;");
-    c = prospero_subtitle_active_cue(5.5);
-    TEST_ASSERT(c && !strcmp(c->text, "\"Quote\" - it's..."), "curly quotes, dash, ellipsis folded");
-    c = prospero_subtitle_active_cue(10.5);
-    TEST_ASSERT(c && !strcmp(c->text, "tabbed text caf\xC3\xA9 a b"), "tabs, CRLF, UTF-8 kept, NBSP");
-    TEST_ASSERT(!prospero_subtitle_active_cue(8.5), "a cue that cleans to nothing is dropped");
-    TEST_ASSERT(!prospero_subtitle_active_cue(100.0), "after the last cue");
+    TEST_ASSERT(sb_active_text(1.5, "Hello & world"), "tags and &amp; removed");
+    ProsperoSubtitleCue cue;
+    TEST_ASSERT(!prospero_subtitle_active_cue(2.7, &cue), "gap between cues");
+    TEST_ASSERT(sb_active_text(3.5, "Line one\nnext\nsecond <x> y"), "\\N, two lines, &lt; &gt; &nbsp;");
+    TEST_ASSERT(sb_active_text(5.5, "\"Quote\" - it's..."), "curly quotes, dash, ellipsis folded");
+    TEST_ASSERT(sb_active_text(10.5, "tabbed text caf\xC3\xA9 a b"), "tabs, CRLF, UTF-8 kept, NBSP");
+    TEST_ASSERT(!prospero_subtitle_active_cue(8.5, &cue), "a cue that cleans to nothing is dropped");
+    TEST_ASSERT(!prospero_subtitle_active_cue(100.0, &cue), "after the last cue");
 
     TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/missing.srt") == 0, "missing file");
     sb_write(SB_DIR "/empty.srt", "1\nno timing here\n\n");
     TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/empty.srt") == 0, "no cues");
 
-    /* A file longer than the table keeps the first 2048 cues. */
-    FILE *f = fopen(SB_DIR "/long.srt", "wb");
-    for (int i = 0; i < 2100 && f; i++)
-        fprintf(f, "%d\n00:%02d:%02d,000 --> 00:%02d:%02d,500\nline %d\n\n",
-                i + 1, i / 60, i % 60, i / 60, i % 60, i);
-    if (f) fclose(f);
-    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/long.srt") == 2048, "capped at 2048");
-    c = prospero_subtitle_active_cue(2047.2);
-    TEST_ASSERT(c && !strcmp(c->text, "line 2047"), "binary search over the long table");
+    TEST_ASSERT(sb_active_text(1.5, "Hello & world"), "failed loads preserve the track");
 
     char t[32] = "  x \r\n";
     prospero_subtitle_trim(t);
     prospero_subtitle_trim(NULL);
     TEST_ASSERT(!strcmp(t, "x"), "trim");
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static int sb_matches_linear(double position)
+{
+    SubtitleSnapshot *snapshot = subtitle_snapshot_acquire();
+    if (!snapshot) return 0;
+    const SubtitleEntry *best = NULL;
+    for (int i = 0; i < snapshot->count; ++i) {
+        const SubtitleEntry *cue = &snapshot->cues[i];
+        if (cue->start_seconds <= position && position <= cue->end_seconds &&
+            (!best || cue->start_seconds < best->start_seconds))
+            best = cue;
+    }
+    ProsperoSubtitleCue actual;
+    int found = prospero_subtitle_active_cue(position, &actual);
+    int ok = best ? found && actual.start_seconds == best->start_seconds &&
+                    actual.end_seconds == best->end_seconds &&
+                    !strcmp(actual.text, snapshot->text + best->offset)
+                  : !found;
+    subtitle_snapshot_release(snapshot);
+    return ok;
+}
+
+static void sb_srt_overlap(void)
+{
+    TEST_START("Subtitles: nested, tied and unsorted SRT cues");
+    sb_reset_state();
+    mkdir(SB_DIR, 0755);
+    const char *path = SB_DIR "/overlap.srt";
+    sb_write(path, "00:00:00,000 --> 00:00:10,000\nouter\n\n"
+                   "00:00:02,000 --> 00:00:03,000\ninner\n\n"
+                   "00:00:12,000 --> 00:00:14,000\nlater\n\n"
+                   "00:00:18,000 --> 00:00:19,000\nfirst tie\n\n"
+                   "00:00:14,000 --> 00:00:15,000\nadjacent\n\n"
+                   "00:00:18,000 --> 00:00:20,000\nsecond tie\n");
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(path) == 6, "load overlaps");
+    TEST_ASSERT(sb_active_text(5, "outer") && sb_active_text(14, "later") &&
+                sb_active_text(19, "first tie") && sb_active_text(20, "second tie"),
+                "earliest active cue, inclusive endpoints and stable ties");
+    char text[64];
+    TEST_ASSERT(subtitle_external_info(3, NULL, NULL, text, sizeof text) &&
+                !strcmp(text, "first tie"), "picker keeps file order");
+    for (int i = -1; i <= 42; ++i)
+        TEST_ASSERT(sb_matches_linear(i * 0.5), "overlaps and gaps");
+
+    sb_write(path, "00:00:06,000 --> 00:00:07,000\nlate\n\n"
+                   "00:00:01,000 --> 00:00:02,000\nearly\n");
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(path) == 2, "shorter reload");
+    for (int i = -1; i <= 42; ++i)
+        TEST_ASSERT(sb_matches_linear(i * 0.5), "replacement index");
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static unsigned sb_random(uint32_t *state)
+{
+    *state = *state * 1664525u + 1013904223u;
+    return *state >> 8;
+}
+
+static void sb_srt_random(void)
+{
+    TEST_START("Subtitles: randomized SRT lookup vs linear scan");
+    sb_reset_state();
+    mkdir(SB_DIR, 0755);
+    const char *path = SB_DIR "/random.srt";
+    FILE *f = fopen(path, "wb");
+    TEST_ASSERT(f, "create random SRT");
+    uint32_t state = 42;
+    for (int i = 0; i < 257; ++i) {
+        int start = (int)(sb_random(&state) % 500);
+        int end = start + (int)(sb_random(&state) % 12);
+        fprintf(f, "00:%02d:%02d,000 --> 00:%02d:%02d,000\ncue %d\n\n",
+                start / 60, start % 60, end / 60, end % 60, i);
+    }
+    TEST_ASSERT(!fclose(f) && prospero_subtitle_load_file_quiet(path) == 257, "load random SRT");
+    for (int i = 0; i < 5000; ++i)
+        TEST_ASSERT(sb_matches_linear((sb_random(&state) % 2080) * 0.25 - 4.0), "linear lookup");
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static int sb_generate_srt(const char *path, int count)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    /* Pad sequence numbers to exercise a nearly 8 MiB file at the cap. */
+    int width = count == 32768 ? 205 : 1;
+    for (int i = 0; i < count; ++i) {
+        int h = i / 3600, m = i / 60 % 60, s = i % 60;
+        fprintf(f, "%-*d\n%02d:%02d:%02d,000 --> %02d:%02d:%02d,500\nline %d\n\n",
+                width, i + 1, h, m, s, h, m, s, i);
+    }
+    return fclose(f) == 0;
+}
+
+static void sb_long_srt(void)
+{
+    TEST_START("Subtitles: long SRT, failed growth, clear and reload");
+    sb_reset_state();
+    mkdir(SB_DIR, 0755);
+    const char *path = SB_DIR "/long.srt";
+    TEST_ASSERT(sb_generate_srt(path, 3500), "generate long SRT");
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(path) == 3500, "all cues");
+    ProsperoSubtitleCue cue;
+    TEST_ASSERT(prospero_subtitle_active_cue(3499.2, &cue) &&
+                cue.start_seconds == 3499 && cue.end_seconds == 3499.5 &&
+                !strcmp(cue.text, "line 3499"), "last cue");
+
+    TEST_ASSERT(sb_generate_srt(SB_DIR "/growth.srt", 300), "generate replacement");
+    sb_fail_growth = 256 * sizeof(SubtitleEntry);
+    int loaded = prospero_subtitle_load_file_quiet(SB_DIR "/growth.srt");
+    sb_fail_growth = 0;
+    TEST_ASSERT(!loaded && prospero_subtitle_count() == 3500 &&
+                sb_active_text(3499.2, "line 3499") &&
+                !strcmp(prospero_subtitle_external_path(), path), "growth failure keeps old track");
+
+    prospero_subtitle_clear();
+    TEST_ASSERT(!prospero_subtitle_count() && !strcmp(cue.text, "line 3499"), "copy survives clear");
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/growth.srt") == 300 &&
+                sb_active_text(299.2, "line 299") &&
+                !prospero_subtitle_active_cue(3499.2, &cue), "shorter replacement");
+    sb_reset_state();
+    TEST_PASS();
+}
+
+static void sb_srt_cap(void)
+{
+    TEST_START("Subtitles: reject SRT above the sanity cap");
+    sb_reset_state();
+    mkdir(SB_DIR, 0755);
+    const char *path = SB_DIR "/cap.srt";
+    TEST_ASSERT(sb_generate_srt(path, 32768), "generate boundary SRT");
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(path) == 32768 &&
+                sb_active_text(32767.2, "line 32767"), "exact cap accepted");
+    FILE *f = fopen(path, "ab");
+    TEST_ASSERT(f, "append cue");
+    fprintf(f, "32769\n09:06:08,000 --> 09:06:08,500\nextra\n\n");
+    fclose(f);
+    TEST_ASSERT(!prospero_subtitle_load_file_quiet(path) &&
+                prospero_subtitle_count() == 32768, "no partial success");
+    sb_reset_state();
+    TEST_PASS();
+}
+
+typedef struct {
+    int ready;
+    int stop;
+    int failed;
+} SbReader;
+
+static void *sb_srt_reader(void *arg)
+{
+    SbReader *reader = arg;
+    do {
+        ProsperoSubtitleCue cue;
+        if (prospero_subtitle_active_cue(1.2, &cue) &&
+            (cue.start_seconds != 1.0 ||
+             !((cue.end_seconds == 1.5 && !strcmp(cue.text, "line 1")) ||
+               (cue.end_seconds == 2.5 && !strcmp(cue.text, "Hello & world")))))
+            reader->failed = 1;
+        char nearest[PROSPERO_SUBTITLE_TEXT_SIZE] = {0};
+        if (subtitle_external_nearest(1.2, nearest, sizeof(nearest)) &&
+            strcmp(nearest, "line 1") && strcmp(nearest, "Hello & world"))
+            reader->failed = 1;
+        int count = prospero_subtitle_count();
+        if (count && count != 4 && count != 300) reader->failed = 1;
+        __atomic_store_n(&reader->ready, 1, __ATOMIC_RELEASE);
+    } while (!__atomic_load_n(&reader->stop, __ATOMIC_ACQUIRE));
+    return NULL;
+}
+
+static void sb_srt_race(void)
+{
+    TEST_START("Subtitles: reader racing SRT reload and clear");
+    sb_reset_state();
+    mkdir(SB_DIR, 0755);
+    sb_write(SB_DIR "/short.srt", SB_SRT);
+    TEST_ASSERT(sb_generate_srt(SB_DIR "/race.srt", 300), "generate race SRT");
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/short.srt") == 4, "initial load");
+    SbReader reader = {0};
+    pthread_t thread;
+    TEST_ASSERT(!pthread_create(&thread, NULL, sb_srt_reader, &reader), "reader thread");
+    while (!__atomic_load_n(&reader.ready, __ATOMIC_ACQUIRE)) usleep(100);
+    int ok = 1;
+    for (int i = 0; i < 50 && ok; ++i) {
+        ok = prospero_subtitle_load_file_quiet(SB_DIR "/race.srt") == 300;
+        prospero_subtitle_clear();
+        ok = ok && prospero_subtitle_load_file_quiet(SB_DIR "/short.srt") == 4;
+    }
+    __atomic_store_n(&reader.stop, 1, __ATOMIC_RELEASE);
+    pthread_join(thread, NULL);
+    TEST_ASSERT(ok && !reader.failed, "only complete snapshots observed");
     sb_reset_state();
     TEST_PASS();
 }
@@ -358,22 +561,22 @@ static void sb_sidecar(void)
 
     /* #313: the exact Movie.srt wins in Auto (rank 10 over .en's 5). */
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m/Movie.mkv") == 1, "auto: loads one");
-    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "plain"), "auto: Movie.srt");
+    TEST_ASSERT(sb_active_text(1.5, "plain"), "auto: Movie.srt");
 
     evo_langpref_set_subtitle("fra");
     TEST_ASSERT(!strcmp(evo_langpref_subtitle(), "fra"), "preference set");
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m/Movie.mkv") == 1, "pref: loads one");
     /* #336: the preferred language beats the plain Movie.srt. */
-    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "french"), "pref: Movie.fr.srt");
+    TEST_ASSERT(sb_active_text(1.5, "french"), "pref: Movie.fr.srt");
 
     mkdir(SB_DIR "/m2", 0755);
     snprintf(body, sizeof body, cue, "english"); sb_write(SB_DIR "/m2/Film.en.srt", body);
     snprintf(body, sizeof body, cue, "french");  sb_write(SB_DIR "/m2/Film.fr.srt", body);
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m2/Film.mkv") == 1, "two languages");
-    TEST_ASSERT(!strcmp(prospero_subtitle_active_cue(1.5)->text, "french"), "pref fra: Film.fr.srt");
+    TEST_ASSERT(sb_active_text(1.5, "french"), "pref fra: Film.fr.srt");
     evo_langpref_set_subtitle("");
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m2/Film.mkv") == 1 &&
-                !strcmp(prospero_subtitle_active_cue(1.5)->text, "english"), "auto: .en beats other tags");
+                sb_active_text(1.5, "english"), "auto: .en beats other tags");
 
     mkdir(SB_DIR "/m3", 0755);
     snprintf(body, sizeof body, cue, "aliens"); sb_write(SB_DIR "/m3/Aliens.srt", body);
@@ -383,9 +586,9 @@ static void sb_sidecar(void)
     mkdir(SB_DIR "/m4", 0755);
     snprintf(body, sizeof body, cue, "show"); sb_write(SB_DIR "/m4/Show.srt", body);
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m4/Show.mp4") == 1 &&
-                !strcmp(prospero_subtitle_active_cue(1.5)->text, "show"), "only the exact sidecar: found by the fallback");
+                sb_active_text(1.5, "show"), "only the exact sidecar: found by the fallback");
     TEST_ASSERT(prospero_subtitle_load_for_media(SB_DIR "/m4/None.mp4") == 0 &&
-                prospero_subtitle_count == 0 && !prospero_subtitle_external_path()[0], "no sidecar: cleared");
+                prospero_subtitle_count() == 0 && !prospero_subtitle_external_path()[0], "no sidecar: cleared");
     TEST_ASSERT(prospero_subtitle_load_for_media("smb://host/share/x.mkv") == 0, "network path: nothing");
     TEST_ASSERT(prospero_subtitle_load_for_media(NULL) == 0, "no path");
     sb_reset_state();
@@ -406,7 +609,7 @@ static void sb_delete(void)
     TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/d/Film.en.srt") == 1, "sidecar loads");
     prospero_subtitle_use_external = 1;
     prospero_subtitle_unload_external();
-    TEST_ASSERT(prospero_subtitle_count == 0 && !prospero_subtitle_enabled &&
+    TEST_ASSERT(prospero_subtitle_count() == 0 && !prospero_subtitle_enabled &&
                 !prospero_subtitle_use_external, "track off");
     TEST_ASSERT(prospero_subtitle_external_path()[0] == 0, "path cleared");
     TEST_ASSERT(access(SB_DIR "/d/Film.en.srt", F_OK) == 0, "file kept (deletion is the registry's job)");
@@ -452,7 +655,9 @@ static void sb_controls(void)
     prospero_subtitle_enabled = 1;
     prospero_subtitle_toggle();
     TEST_ASSERT(!prospero_subtitle_enabled && !strcmp(g_test_last_toast, "SUBTITLES|NO SUPPORTED TEXT TRACK"), "no track");
-    prospero_subtitle_count = 3;
+    mkdir(SB_DIR, 0755);
+    sb_write(SB_DIR "/controls.srt", SB_SRT);
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/controls.srt") == 4, "load for toggle");
     prospero_subtitle_toggle();
     TEST_ASSERT(prospero_subtitle_enabled && !strcmp(g_test_last_toast, "SUBTITLES|ON"), "on");
     prospero_subtitle_toggle();
@@ -999,7 +1204,9 @@ static void sb_autosync(void)
     snprintf(current_media_path, 512, "%s", "/mnt/usb0/film.mkv");
     TEST_ASSERT(!strcmp(prospero_subtitle_autosync_detail(d, sizeof d), "SELECT A TRACK"), "no track");
     mkdir(SB_DIR, 0755);
-    sb_write(SB_DIR "/as.srt", "1\n00:00:04,000 --> 00:00:05,000\na\n\n2\n00:00:06,000 --> 00:00:07,000\nb\n");
+    sb_write(SB_DIR "/as.srt", "00:00:06,000 --> 00:00:10,000\nb\n\n"
+                               "00:00:08,000 --> 00:00:09,000\nc\n\n"
+                               "00:00:04,000 --> 00:00:05,000\na\n");
     prospero_subtitle_load_file_quiet(SB_DIR "/as.srt");
     prospero_subtitle_use_external = 1;
     TEST_ASSERT(prospero_subtitle_autosync_available(), "SRT on a local file");
@@ -1010,8 +1217,8 @@ static void sb_autosync(void)
     TEST_ASSERT(!strcmp(g_test_last_toast, "AUTO-SYNC|Couldn't auto-sync - adjust manually"), "start refused");
     ss_start_rc = 1;
     prospero_subtitle_autosync_toggle();
-    TEST_ASSERT(ss_running && ss_sub_stream == -1 && ss_cue_count == 2 && ss_first_start == 4.0,
-                "worker gets the SRT cue times");
+    TEST_ASSERT(ss_running && ss_sub_stream == -1 && ss_cue_count == 3 && ss_first_start == 4.0 &&
+                ss_last_start == 6.0 && ss_last_end == 10.0, "worker gets latest-ending pair last");
     TEST_ASSERT(prospero_subtitle_autosync_running(), "running");
     ss_progress = 42;
     TEST_ASSERT(!strcmp(prospero_subtitle_autosync_detail(d, sizeof d), "ANALYSING... 42%"), "progress");
@@ -1096,6 +1303,11 @@ void test_cov_subtitle(void)
 {
     printf("\n[subtitles]\n");
     sb_srt();
+    sb_srt_overlap();
+    sb_srt_random();
+    sb_long_srt();
+    sb_srt_cap();
+    sb_srt_race();
     sb_sidecar();
     sb_delete();
     sb_controls();

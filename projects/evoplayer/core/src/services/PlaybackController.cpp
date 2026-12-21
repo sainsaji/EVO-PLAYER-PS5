@@ -166,7 +166,7 @@ void PlaybackController::applyOnlineSubtitles()
             return;
         }
     }
-    if (prospero_subtitle_count > 0)
+    if (prospero_subtitle_count() > 0)
         return;                       /* a sidecar is already loaded */
     if (!prospero_subtitle_enabled)
         return;                       /* AUTO SUBTITLES is off: the picker still lists them */
@@ -1690,11 +1690,11 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
      * asked for subtitles on their own (Settings > Auto Subtitles) and did not
      * just pick an embedded track. The setting was saved but never applied, so
      * a sidecar loaded and stayed off. */
-    if (prospero_subtitle_count > 0 && prospero_subtitle_requested_stream < 0) {
+    if (prospero_subtitle_count() > 0 && prospero_subtitle_requested_stream < 0) {
         auto settings = Application::getInstance().getSettingsService();
         if (!settings || settings->isAutoSubtitlesEnabled()) {
             prospero_subtitle_select_primary(-1);
-            EVO_LOGI("subtitles", "sidecar on: %d cues", prospero_subtitle_count);
+            EVO_LOGI("subtitles", "sidecar on: %d cues", prospero_subtitle_count());
         }
     }
     if (!m_source.subtitleUrl.empty()) {
@@ -2254,7 +2254,7 @@ PlaybackController::SubChoice PlaybackController::currentSubChoice() {
     SubChoice c;
     if (!prospero_subtitle_enabled) {
         c.track = RECENT_SUB_OFF;
-    } else if (prospero_subtitle_use_external && prospero_subtitle_count > 0) {
+    } else if (prospero_subtitle_use_external && prospero_subtitle_count() > 0) {
         c.track = RECENT_SUB_EXTERNAL;
         /* A media server's sidecar lands in one shared temp file that the next
          * title overwrites; it is fetched again on every open anyway. */
@@ -2313,7 +2313,7 @@ void PlaybackController::restoreSubtitleChoice(const SubChoice* rem, bool explic
                                   sizeof prospero_subtitle_external_label, "%s",
                                   rem->label.c_str());
             }
-            if (prospero_subtitle_count > 0)
+            if (prospero_subtitle_count() > 0)
                 prospero_subtitle_select_primary(-1);
         }
 
@@ -2321,7 +2321,7 @@ void PlaybackController::restoreSubtitleChoice(const SubChoice* rem, bool explic
         if (rem->track >= 0) {
             match = prospero_embedded_subtitle_stream_index == rem->track &&
                     (explicitRequest || prospero_subtitle_select_primary(rem->track));
-            if (!match && !explicitRequest && prospero_subtitle_count > 0) {
+            if (!match && !explicitRequest && prospero_subtitle_count() > 0) {
                 /* The stream is gone: the sidecar rule the open skipped for it. */
                 const ISettingsService* st = Application::getInstance().getSettingsService();
                 if (!st || st->isAutoSubtitlesEnabled())
@@ -2329,7 +2329,7 @@ void PlaybackController::restoreSubtitleChoice(const SubChoice* rem, bool explic
             }
         } else if (rem->track == RECENT_SUB_EXTERNAL) {
             const char* cur = prospero_subtitle_external_path();
-            match = prospero_subtitle_use_external && prospero_subtitle_count > 0 &&
+            match = prospero_subtitle_use_external && prospero_subtitle_count() > 0 &&
                     (rem->path.empty() || (cur && rem->path == cur));
         }
         if (match) {
