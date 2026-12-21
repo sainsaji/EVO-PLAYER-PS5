@@ -200,6 +200,38 @@ void clean_media_title(const char *path, char *line1, size_t line1_sz, char *lin
  * 1. CPU SIMD / Color Converter Tests
  * ========================================================================== */
 
+#if defined(__SSE2__)
+#include "../projects/evoplayer/media/src/evo_agc_pack_uv.h"
+
+static void test_pack_uv_rg16_row(void)
+{
+    TEST_START("AGC: planar RG16 packing vs scalar, NT off/on");
+    enum { max_width = 67 };
+    _Alignas(16) uint8_t u[2 * max_width + 1], v[2 * max_width + 3];
+    _Alignas(16) uint8_t dst[4 * max_width + 32];
+    uint32_t expected[max_width + 8];
+    for (int nt = 0; nt <= 1; ++nt) {
+        for (uint32_t width = 1; width <= max_width; ++width) {
+            memset(dst, 0xa5, sizeof dst);
+            memset(expected, 0xa5, sizeof expected);
+            for (uint32_t x = 0; x < width; ++x) {
+                uint16_t a = (x * 37u) & 1023u;
+                uint16_t b = 1023u - ((x * 53u) & 1023u);
+                memcpy(u + 1 + 2 * x, &a, sizeof a);
+                memcpy(v + 3 + 2 * x, &b, sizeof b);
+                expected[x] = (uint32_t)a | ((uint32_t)b << 16);
+            }
+            uint32_t vec = pack_uv_rg16_row(dst, u + 1, v + 3, width, nt);
+            if (nt)
+                _mm_sfence();
+            TEST_ASSERT(vec == (width & ~7u), "wrong scalar tail offset");
+            TEST_ASSERT(memcmp(dst, expected, sizeof dst) == 0, "RG16 pixels or row padding");
+        }
+    }
+    TEST_PASS();
+}
+#endif
+
 /* ==========================================================================
  * 2. Direct Memory Slab Allocator Tests
  * ========================================================================== */
@@ -1526,6 +1558,9 @@ int main(void)
     printf("  EVO Player — Automated Test Suite & Coverage Verification\n");
     printf("======================================================================\n\n");
     
+#if defined(__SSE2__)
+    test_pack_uv_rg16_row();
+#endif
     test_direct_mem_lifecycle();
     test_clean_media_title_resolution();
     test_emby_url_and_config();
