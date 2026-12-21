@@ -1510,6 +1510,7 @@ extern void test_cov_websub(void);      /* tests/test_cov_websub.c: subtitle sit
 extern void test_cov_files(void);       /* tests/test_cov_files.cpp: file browser, copy / move / delete */
 extern void run_ntfs_tests(void);       /* tests/test_ntfs.cpp: NTFS reader on output/ntfs images (skips without) */
 extern void test_cov_small(void);      /* tests/test_cov_small.cpp: page engine, cursor, input, perf, speaker cal, crash note */
+extern void test_cov_audio_queue(void); /* tests/test_cov_audio_queue.c: PCM queue atomics and seek park protocol */
 extern int test_media_remote(void);   /* tests/test_media_remote.c: PS5 Media Remote samples and edges (#238) */
 
 /* ==========================================================================
@@ -1585,6 +1586,7 @@ int main(void)
     test_cov_websub();
     test_cov_files();
     test_cov_small();
+    test_cov_audio_queue();
     if (!test_media_remote()) return 1;
     /* Last: it leaves its ntfs:// volumes mounted, which the file browser
      * would list as drives. It used to run from a static constructor, before

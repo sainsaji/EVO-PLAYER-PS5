@@ -1426,10 +1426,11 @@ void PlayerScreen::feedPerformanceHud() {
     std::snprintf(l_pipeline, sizeof(l_pipeline), "UPSCALER %s  /  SMOOTH %s  /  %s",
                   evo_agc_upscale_label(), evo_agc_motion_smoothing_label(),
                   evo_hw_model_name());
-    std::snprintf(l_queues, sizeof(l_queues), "QUEUES  video %d/96  audio %d/96  pcm %d",
+    std::snprintf(l_queues, sizeof(l_queues), "QUEUES  video %d/96  audio %d/96  pcm %d  drop %llu",
                   packet_queue_count(&video_packet_queue),
                   packet_queue_count(&audio_packet_queue),
-                  audio_queue_count);
+                  evo_audio_queue_count(),
+                  static_cast<unsigned long long>(evo_audio_queue_drops()));
     std::snprintf(l_clocks, sizeof(l_clocks), "CLOCKS  video %.2f  audio %.2f  delta %.3f",
                   evo_pb_video_clock_s(), audio_clock_seconds,
                   evo_pb_video_clock_s() - audio_clock_seconds);

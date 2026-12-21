@@ -20,6 +20,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "evo_audio_queue.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -69,16 +71,26 @@ extern "C" {
  * main.c's start_video_playback / stop_video_playback / seek path until A8.
  * ------------------------------------------------------------------------ */
 extern int                audio_handle;
-extern int                audio_accum_pos;
-extern volatile int       audio_queue_read;
-extern volatile int       audio_queue_write;
-extern volatile int       audio_queue_count;
 extern volatile long long audio_samples_played;
 extern volatile long long audio_samples_decoded;
 extern volatile double    audio_clock_seconds;
 extern volatile double    audio_pts_seconds;
 extern double             first_audio_pts_seconds;
 extern int                detected_audio_rate;
+
+/* PCM block queue accessors and reset helper. Use evo_audio_queue_reset()
+ * only when both audio threads are parked or stopped/joined. */
+int      evo_audio_queue_count(void);
+uint64_t evo_audio_queue_drops(void);
+void     evo_audio_queue_reset(void);
+void     evo_audio_queue_reset_drops(void);
+
+/* Seek park handshake shared with evo_demux.c (access via evo_audio_park_*
+ * helpers in evo_audio_queue.h). */
+extern volatile int       audio_decode_hold;
+extern volatile int       audio_decode_parked;
+extern volatile int       audio_output_parked;
+void                      evo_audio_park_reset(void);
 
 /*
  * Seek discard gate, in stream seconds, or -1.0 when no seek is settling.

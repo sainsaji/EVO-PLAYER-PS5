@@ -669,12 +669,12 @@ void PlaybackController::stopPlayback() {
     }
 
     if (audio_decode_thread_running) {
-        audio_decode_thread_running = 0;
+        __atomic_store_n(&audio_decode_thread_running, 0, __ATOMIC_RELEASE);
         pthread_join(audio_decode_thread, nullptr);
     }
 
     if (audio_thread_running) {
-        audio_thread_running = 0;
+        __atomic_store_n(&audio_thread_running, 0, __ATOMIC_RELEASE);
         pthread_join(audio_thread, nullptr);
     }
     evo_controller_speaker_stop();
@@ -682,10 +682,8 @@ void PlaybackController::stopPlayback() {
     packet_queue_clear(&video_packet_queue);
     packet_queue_clear(&audio_packet_queue);
 
-    audio_queue_count = 0;
-    audio_queue_read = 0;
-    audio_queue_write = 0;
-    audio_accum_pos = 0;
+    evo_audio_queue_reset();
+    evo_audio_park_reset();
 
     if (video_pending_pkt) {
         av_packet_free(&video_pending_pkt);
@@ -1595,10 +1593,7 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
                                                      ? audio_ctx->sample_rate
                                                      : 48000);
 
-                    audio_queue_read = 0;
-                    audio_queue_write = 0;
-                    audio_queue_count = 0;
-                    audio_accum_pos = 0;
+                    evo_audio_queue_reset();
 
                     prospero_audio_resampler_reset();
 
@@ -1875,10 +1870,12 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
     }
 
     // Start background worker threads
+    evo_audio_queue_reset_drops();
+    evo_audio_park_reset();
     demux_thread_running = 1;
     video_thread_running = (video_stream_index >= 0) ? 1 : 0;
-    audio_decode_thread_running = (audio_ctx != nullptr) ? 1 : 0;
-    audio_thread_running = (audio_handle >= 1) ? 1 : 0;
+    __atomic_store_n(&audio_decode_thread_running, (audio_ctx != nullptr) ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&audio_thread_running, (audio_handle >= 1) ? 1 : 0, __ATOMIC_RELEASE);
 
     evo_boot_log("  pb: threads demux=1 video=%d adec=%d aout=%d",
                  video_thread_running, audio_decode_thread_running,

@@ -34,6 +34,7 @@
 #include <ctime>
 #include <sys/time.h>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -45,6 +46,7 @@
 #include <cctype>
 #include <pthread.h>
 extern "C" void evo_log_alloc_state(const char *when);  /* PlaybackController.cpp */
+extern "C" uint64_t evo_audio_queue_drops(void);        /* evo_audio_out.c */
 
 /* Defined in Bridge.cpp and read by every FPS readout in the app, but
  * nothing ever assigned it - so the player pill and the rail pill both
@@ -1333,7 +1335,7 @@ struct PaceTrace {
         if (span >= 5000.0 && presents > 1) {
             evo_boot_log("pace: %.1fs presents=%d (%.1f/s) video_frames=%d (%.2f/s) | gap avg %.2f max %.2f ms"
                          " [<=12:%d 12-20:%d 20-30:%d >30:%d] | blit avg %.2f max %.2f | ui avg %.2f max %.2f"
-                         " | present avg %.2f max %.2f | held 1:%d 2:%d 3:%d 4:%d 5+:%d",
+                         " | present avg %.2f max %.2f | held 1:%d 2:%d 3:%d 4:%d 5+:%d | adrop=%llu",
                          span / 1000.0, presents, presents * 1000.0 / span,
                          frames, frames * 1000.0 / span,
                          gap_sum / (presents - 1 > 0 ? presents - 1 : 1), gap_max,
@@ -1341,7 +1343,8 @@ struct PaceTrace {
                          blits ? blit_sum / blits : 0.0, blit_max,
                          uis ? ui_sum / uis : 0.0, ui_max,
                          pres_sum / presents, pres_max,
-                         held[0], held[1], held[2], held[3], held[4]);
+                         held[0], held[1], held[2], held[3], held[4],
+                         static_cast<unsigned long long>(evo_audio_queue_drops()));
             evo_boot_log("pace:   loop max ms pumps %.1f input %.1f update %.1f decide %.1f fetch %.1f"
                          " draw %.1f present %.1f tail %.1f | slow(>30ms) iters=%d by phase:"
                          " pumps %d input %d update %d decide %d fetch %d draw %d present %d tail %d",
