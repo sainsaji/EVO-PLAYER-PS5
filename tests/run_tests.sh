@@ -149,6 +149,7 @@ SRCS=(
     "${UI}/src/evo_media_remote.c"
     "${MEDIA}/src/evo_perf_monitor.c"
     "${MEDIA}/src/evo_speaker_cal.c"
+    "${REPO_ROOT}/tests/test_cov_audio_queue.c"
     "${EVO}/src/evo_crash_note.c"
 )
 

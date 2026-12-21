@@ -670,12 +670,13 @@ int decode_next_video_frame(void)
                     char d[128];
                     pp_playback_get_stats(&g_pp_pb, &st);
                     snprintf(d, sizeof d,
-                             "ms=%llu disc=%llu pts=%.3f vrel=%.3f arel=%.3f aq=%d",
+                             "ms=%llu disc=%llu pts=%.3f vrel=%.3f arel=%.3f aq=%d adrop=%llu",
                              (unsigned long long)st.seek_to_first_frame_ms,
                              (unsigned long long)st.frames_discarded_seek,
                              (double)pf.pts_us / 1000000.0,
                              video_rel, (double)audio_clock_seconds,
-                             audio_queue_count);
+                             evo_audio_queue_count(),
+                             (unsigned long long)evo_audio_queue_drops());
                     pp_stage_bc("SEEK_SETTLE", d);
                 }
                 s_was_discarding = now_discarding;
@@ -794,5 +795,5 @@ void evo_pb_queue_depth(int *vpkts, int *apkts, int *ablocks)
 {
     if (vpkts)  *vpkts  = packet_queue_count(&video_packet_queue);
     if (apkts)  *apkts  = packet_queue_count(&audio_packet_queue);
-    if (ablocks) *ablocks = audio_queue_count;
+    if (ablocks) *ablocks = evo_audio_queue_count();
 }

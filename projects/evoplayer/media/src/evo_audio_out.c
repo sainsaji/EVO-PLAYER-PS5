@@ -78,12 +78,41 @@ long long now_ms(void);
  * ------------------------------------------------------------------------ */
 int audio_handle = -1;
 static int16_t audio_accum[2048 * EVO_AUDIO_MAX_CH];
-int audio_accum_pos = 0;
 
 static int16_t audio_queue[AUDIO_QUEUE_BLOCKS][AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
-volatile int audio_queue_read = 0;
-volatile int audio_queue_write = 0;
-volatile int audio_queue_count = 0;
+static evo_audio_queue_state g_audio_q = { 0, 0, 0, 0, 0u };
+
+/* Seek park handshake (access via evo_audio_park_* helpers). */
+volatile int audio_decode_hold = 0;
+volatile int audio_decode_parked = 1;
+volatile int audio_output_parked = 1;
+
+int evo_audio_queue_count(void)
+{
+    return evo_audio_queue_state_count(&g_audio_q);
+}
+
+uint64_t evo_audio_queue_drops(void)
+{
+    return evo_audio_queue_state_drops(&g_audio_q);
+}
+
+void evo_audio_queue_reset(void)
+{
+    evo_audio_queue_state_reset(&g_audio_q);
+}
+
+void evo_audio_queue_reset_drops(void)
+{
+    evo_audio_queue_state_reset_drops(&g_audio_q);
+}
+
+void evo_audio_park_reset(void)
+{
+    evo_audio_park_hold_set(&audio_decode_hold, 0);
+    evo_audio_park_set_parked(&audio_decode_parked, 1);
+    evo_audio_park_set_parked(&audio_output_parked, 1);
+}
 volatile long long audio_samples_played = 0;
 volatile long long audio_samples_decoded = 0;
 volatile double audio_clock_seconds = 0.0;
@@ -125,16 +154,26 @@ volatile int audio_decode_thread_running = 0;
 pthread_t audio_decode_thread;
 
 
-static void audio_queue_push(int16_t *buf) {
+/* Returns 1 when queued, 0 when dropped on the 100 ms full-queue fallback,
+ * and -1 when interrupted by stop or seek hold. */
+static int audio_queue_push(int16_t *buf) {
     int spins = 0;
     /* Wait for space instead of dropping — drops cause choppy audio on UHD */
-    while (audio_queue_count >= AUDIO_QUEUE_BLOCKS &&
-           audio_decode_thread_running && spins < 200) {
+    while (evo_audio_queue_state_count(&g_audio_q) >= AUDIO_QUEUE_BLOCKS &&
+           __atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE) &&
+           !evo_audio_park_hold_get(&audio_decode_hold) &&
+           spins < 200) {
         usleep(500);
         spins++;
     }
-    if (audio_queue_count >= AUDIO_QUEUE_BLOCKS)
-        return;
+    if (!__atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE) ||
+        evo_audio_park_hold_get(&audio_decode_hold)) {
+        return -1;
+    }
+    if (evo_audio_queue_state_count(&g_audio_q) >= AUDIO_QUEUE_BLOCKS) {
+        evo_audio_queue_state_note_drop(&g_audio_q);
+        return 0;
+    }
 
     /* #106: the Surround Studio's measured per-speaker level + delay trims.
      * A no-op unless the port is 8-channel and a profile was applied. */
@@ -164,10 +203,11 @@ static void audio_queue_push(int16_t *buf) {
         }
     }
 
-    memcpy(audio_queue[audio_queue_write], buf,
+    const int write_idx = evo_audio_queue_state_write_index(&g_audio_q);
+    memcpy(audio_queue[write_idx], buf,
            (size_t)AUDIO_BLOCK_SAMPLES * evo_audio_channels * sizeof(int16_t));
-    audio_queue_write = (audio_queue_write + 1) % AUDIO_QUEUE_BLOCKS;
-    audio_queue_count++;
+    (void)evo_audio_queue_state_commit_push(&g_audio_q, AUDIO_QUEUE_BLOCKS);
+    return 1;
 }
 
 void *audio_output_thread(void *arg) {
@@ -180,7 +220,7 @@ void *audio_output_thread(void *arg) {
      */
     double video_rel_at_wait = -1.0;
     int    video_stuck_iters = 0;
-    while (audio_thread_running) {
+    while (__atomic_load_n(&audio_thread_running, __ATOMIC_ACQUIRE)) {
         /*
          * Hold output while a seek is still discarding video.
          *
@@ -195,7 +235,8 @@ void *audio_output_thread(void *arg) {
          * target together is the whole point of the gate; this is the other
          * half of it.
          */
-        if ((g_pp_pb.active && g_pp_pb.seek_discarding) || pb_scrub_hold) {
+        if (evo_audio_park_hold_get(&audio_decode_hold) ||
+            (g_pp_pb.active && g_pp_pb.seek_discarding) || pb_scrub_hold) {
             /* The clocks restart at the seek target; so does the stall
              * detector, so a pre-seek reading cannot leak past the seek.
              * pb_scrub_hold parks output for the same reason it parks the two
@@ -204,10 +245,21 @@ void *audio_output_thread(void *arg) {
              * give back the moment the scrub commits. */
             video_rel_at_wait = -1.0;
             video_stuck_iters = 0;
+            evo_audio_park_set_parked(&audio_output_parked, 1);
             usleep(2000);
             continue;
         }
         if (screen == 2 && !player_paused && audio_handle >= 1) {
+            if (!evo_audio_park_try_enter(&audio_decode_hold, &audio_output_parked) ||
+                !__atomic_load_n(&audio_thread_running, __ATOMIC_ACQUIRE)) {
+                video_rel_at_wait = -1.0;
+                video_stuck_iters = 0;
+                evo_audio_park_set_parked(&audio_output_parked, 1);
+                if (!__atomic_load_n(&audio_thread_running, __ATOMIC_ACQUIRE))
+                    break;
+                usleep(2000);
+                continue;
+            }
             /*
              * Compare like-for-like: audio_clock is from t=0 of this session,
              * video must be relative to first video PTS (not absolute PTS).
@@ -229,6 +281,7 @@ void *audio_output_thread(void *arg) {
 
             if (video_stream_index >= 0 && first_video_pts_seconds < 0.0 &&
                 video_decode_ready && !video_decode_done) {
+                evo_audio_park_set_parked(&audio_output_parked, 1);
                 usleep(2000);
                 continue;
             }
@@ -281,6 +334,7 @@ void *audio_output_thread(void *arg) {
                 audio_clock_seconds + (double)evo_av_get_audio_delay_ms() / 1000.0 > video_rel + lead_max &&
                 video_stuck_iters < 125) {
                 video_stuck_iters++;
+                evo_audio_park_set_parked(&audio_output_parked, 1);
                 usleep(2000);
                 continue;
             }
@@ -302,8 +356,9 @@ void *audio_output_thread(void *arg) {
                     memset(pt_silence_buf, 0, (size_t)grain_bytes);
                     sceAudioOutOutput(audio_handle, pt_silence_buf);
                 }
-            } else if (audio_queue_count > 0) {
-                int16_t *cur_buf = audio_queue[audio_queue_read];
+            } else if (evo_audio_queue_state_count(&g_audio_q) > 0) {
+                const int read_idx = evo_audio_queue_state_read_index(&g_audio_q);
+                int16_t *cur_buf = audio_queue[read_idx];
                 evo_controller_speaker_feed(cur_buf, AUDIO_BLOCK_SAMPLES, evo_audio_channels, audio_clock_seconds);
                 if (evo_controller_speaker_is_phone_active()) {
                     if (evo_audio_channels >= 6) {
@@ -321,8 +376,7 @@ void *audio_output_thread(void *arg) {
                 sceAudioOutOutput(audio_handle, cur_buf);
                 audio_samples_played += AUDIO_BLOCK_SAMPLES;
                 audio_clock_seconds = (double)audio_samples_played / 48000.0;
-                audio_queue_read = (audio_queue_read + 1) % AUDIO_QUEUE_BLOCKS;
-                audio_queue_count--;
+                (void)evo_audio_queue_state_commit_pop(&g_audio_q, AUDIO_QUEUE_BLOCKS);
             } else {
                 /*
                  * Soft underrun: silence without advancing media clock.
@@ -334,9 +388,11 @@ void *audio_output_thread(void *arg) {
             /* Reset throttle tracker while paused or inactive so resume starts clean */
             video_rel_at_wait = -1.0;
             video_stuck_iters = 0;
+            evo_audio_park_set_parked(&audio_output_parked, 1);
             usleep(200);
         }
     }
+    evo_audio_park_set_parked(&audio_output_parked, 1);
     return NULL;
 }
 
@@ -431,35 +487,47 @@ static void mix_audio_frame_to_queue(
          * iteration, which also stopped the compiler vectorising it. Copy in
          * runs instead and check the flag once per run.
          */
-        while (index < converted && audio_decode_thread_running) {
+        while (index < converted &&
+               __atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE) &&
+               !evo_audio_park_hold_get(&audio_decode_hold)) {
+            int accum_pos = evo_audio_queue_state_accum_pos(&g_audio_q);
             int run = converted - index;
-            const int space = AUDIO_BLOCK_SAMPLES - audio_accum_pos;
+            int space = AUDIO_BLOCK_SAMPLES - accum_pos;
+            if (space < 0)
+                space = 0;
             if (run > space)
                 run = space;
 
-            memcpy(&audio_accum[(size_t)audio_accum_pos * ch],
-                   &samples[(size_t)index * ch],
-                   (size_t)run * (size_t)ch * sizeof(int16_t));
+            if (run > 0) {
+                memcpy(&audio_accum[(size_t)accum_pos * ch],
+                       &samples[(size_t)index * ch],
+                       (size_t)run * (size_t)ch * sizeof(int16_t));
 
-            audio_accum_pos += run;
-            audio_samples_decoded += run;
-            index += run;
+                accum_pos += run;
+                evo_audio_queue_state_set_accum_pos(&g_audio_q, accum_pos);
+                audio_samples_decoded += run;
+                index += run;
+            }
 
-            if (audio_accum_pos >= AUDIO_BLOCK_SAMPLES) {
+            if (accum_pos >= AUDIO_BLOCK_SAMPLES) {
                 while (
-                    audio_decode_thread_running &&
-                    audio_queue_count >=
+                    __atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE) &&
+                    !evo_audio_park_hold_get(&audio_decode_hold) &&
+                    evo_audio_queue_state_count(&g_audio_q) >=
                         AUDIO_QUEUE_BLOCKS - 2
                 ) {
                     usleep(1000);
                 }
 
-                if (!audio_decode_thread_running) {
+                if (!__atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE) ||
+                    evo_audio_park_hold_get(&audio_decode_hold)) {
                     break;
                 }
 
-                audio_queue_push(audio_accum);
-                audio_accum_pos = 0;
+                if (audio_queue_push(audio_accum) < 0) {
+                    break;
+                }
+                evo_audio_queue_state_set_accum_pos(&g_audio_q, 0);
             }
         }
     }
@@ -476,23 +544,44 @@ static int16_t g_adec_pcm[32 * 1024];
 
 void *audio_decode_thread_func(void *arg) {
     AVFrame *af = av_frame_alloc();
-    if (!af) return NULL;
+    if (!af) {
+        evo_audio_park_set_parked(&audio_decode_parked, 1);
+        return NULL;
+    }
 
-    while (audio_decode_thread_running) {
+    while (__atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE)) {
         /*
          * pb_prebuffer_hold parks audio alongside video at open. It has to be
          * both or neither: audio is the master clock, so letting it run while
          * video is held would advance the clock against frames that have not
          * been decoded yet, and every one of them would arrive late.
+         * audio_decode_hold parks audio exclusively for an in-place seek.
          */
-        if (player_paused || pb_prebuffer_hold || pb_scrub_hold || screen != 2) {
+        if (evo_audio_park_hold_get(&audio_decode_hold) ||
+            player_paused || pb_prebuffer_hold || pb_scrub_hold || screen != 2) {
             /* Parked - see the note on the video decode thread. */
+            evo_audio_park_set_parked(&audio_decode_parked, 1);
             usleep(5000);
             continue;
         }
 
-        while (audio_decode_thread_running && audio_queue_count > 10) {
-            usleep(1000);
+        if (!evo_audio_park_try_enter(&audio_decode_hold, &audio_decode_parked) ||
+            !__atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE)) {
+            evo_audio_park_set_parked(&audio_decode_parked, 1);
+            if (!__atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE))
+                break;
+            usleep(5000);
+            continue;
+        }
+
+        if (evo_audio_queue_state_count(&g_audio_q) > 10) {
+            evo_audio_park_set_parked(&audio_decode_parked, 1);
+            while (__atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE) &&
+                   !evo_audio_park_hold_get(&audio_decode_hold) &&
+                   evo_audio_queue_state_count(&g_audio_q) > 10) {
+                usleep(1000);
+            }
+            continue;
         }
 
         AVPacket *pkt = packet_queue_pop(&audio_packet_queue);
@@ -555,6 +644,7 @@ void *audio_decode_thread_func(void *arg) {
              * Do not terminate at EOF. The demux thread stays alive
              * so an in-place backward seek can refill this queue.
              */
+            evo_audio_park_set_parked(&audio_decode_parked, 1);
             usleep(
                 video_decode_done
                     ? 5000
@@ -566,8 +656,15 @@ void *audio_decode_thread_func(void *arg) {
 
         if (evo_pt_is_active()) {
             /* Throttle if the passthrough queue has accumulated enough grains (e.g. 64 grains ~ 340ms) */
-            while (audio_decode_thread_running && evo_pt_queued_grains() > 64) {
+            while (__atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE) &&
+                   !evo_audio_park_hold_get(&audio_decode_hold) &&
+                   evo_pt_queued_grains() > 64) {
                 usleep(2000);
+            }
+            if (!__atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE) ||
+                evo_audio_park_hold_get(&audio_decode_hold)) {
+                av_packet_free(&pkt);
+                continue;
             }
             if (pkt->pts != AV_NOPTS_VALUE && play_fmt && audio_stream_index >= 0) {
                 audio_pts_seconds = (double)pkt->pts *
@@ -621,15 +718,21 @@ void *audio_decode_thread_func(void *arg) {
                                 anchor_resume_base();
                             }
                         }
-                        mix_audio_frame_to_queue(af);
+                        if (!evo_audio_park_hold_get(&audio_decode_hold)) {
+                            mix_audio_frame_to_queue(af);
+                        }
                     }
                     av_frame_unref(af);
                 }
             }
         }
 
-        if (!handled_natively && avcodec_send_packet(audio_ctx, pkt) == 0) {
-            while (audio_decode_thread_running && avcodec_receive_frame(audio_ctx, af) == 0) {
+        if (!handled_natively &&
+            !evo_audio_park_hold_get(&audio_decode_hold) &&
+            avcodec_send_packet(audio_ctx, pkt) == 0) {
+            while (__atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE) &&
+                   !evo_audio_park_hold_get(&audio_decode_hold) &&
+                   avcodec_receive_frame(audio_ctx, af) == 0) {
                 if (af->pts != AV_NOPTS_VALUE && play_fmt && audio_stream_index >= 0) {
                     audio_pts_seconds = af->pts * av_q2d(play_fmt->streams[audio_stream_index]->time_base);
                     if (first_audio_pts_seconds < 0.0) {
@@ -646,6 +749,7 @@ void *audio_decode_thread_func(void *arg) {
         av_packet_free(&pkt);
     }
 
+    evo_audio_park_set_parked(&audio_decode_parked, 1);
     av_frame_free(&af);
     return NULL;
 }
