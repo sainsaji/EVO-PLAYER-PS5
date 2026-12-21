@@ -936,8 +936,8 @@ bool PlayerScreen::hasActiveOverlay() const {
         if (playback && !playback->isMusicMode()) {
             double subPos = prospero_subtitle_position(subtitleClockSeconds());
             if (prospero_subtitle_use_external) {
-                const ProsperoSubtitleCue* cue = prospero_subtitle_active_cue(subPos);
-                if (cue && cue->text[0]) return true;
+                ProsperoSubtitleCue cue;
+                if (prospero_subtitle_active_cue(subPos, &cue)) return true;
             } else {
                 char activeSubText[PROSPERO_EMBEDDED_SUBTITLE_TEXT_SIZE] = {0};
                 prospero_embedded_subtitle_text_at(subPos, activeSubText, sizeof(activeSubText));
@@ -1502,9 +1502,9 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
         }
 
         if (prospero_subtitle_use_external) {
-            const ProsperoSubtitleCue* cue = prospero_subtitle_active_cue(subPos);
-            if (cue && cue->text[0]) {
-                std::snprintf(activeSubText, sizeof(activeSubText), "%s", cue->text);
+            ProsperoSubtitleCue cue;
+            if (prospero_subtitle_active_cue(subPos, &cue)) {
+                std::snprintf(activeSubText, sizeof(activeSubText), "%s", cue.text);
             }
         } else {
             prospero_embedded_subtitle_text_at(subPos, activeSubText, sizeof(activeSubText));

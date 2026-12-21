@@ -65,7 +65,6 @@ extern double            requested_resume_seek_pos;
 extern long long         controls_last_used_ms;
 extern int               prospero_subtitle_enabled;
 extern int               prospero_subtitle_use_external;
-extern int               prospero_subtitle_count;
 extern int               prospero_embedded_subtitle_stream_index;
 extern int               prospero_subtitle_requested_stream;
 extern char              current_media_path[512];
