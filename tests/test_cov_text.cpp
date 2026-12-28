@@ -69,6 +69,18 @@ void text_reader_load_and_fold()
     TEST_PASS();
 }
 
+void text_reader_all_tabs()
+{
+    TEST_START("Text reader: a file of tabs fits the buffer");
+    std::string tabs(4096, '\t');
+    std::string p = write_tmp("tabs.txt", tabs.data(), tabs.size());
+    evo_text_doc d;
+    TEST_ASSERT(evo_text_load(&d, p.c_str()) == EVO_TEXT_OK, "load");
+    TEST_ASSERT(std::string(d.buf, d.buf_len) == std::string(4096 * 4, ' '), "four spaces each");
+    evo_text_free(&d);
+    TEST_PASS();
+}
+
 void text_reader_errors()
 {
     TEST_START("Text reader: missing, empty, binary, NULL");
@@ -354,6 +366,7 @@ void hls_parse_master_codecs()
 extern "C" void test_cov_text(void)
 {
     text_reader_load_and_fold();
+    text_reader_all_tabs();
     text_reader_errors();
     text_reader_wrap_and_scroll();
     text_reader_truncates_big_file();
