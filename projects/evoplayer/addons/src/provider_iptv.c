@@ -1153,8 +1153,9 @@ static void parse_xmltv(const char *body, size_t len)
             guide_channels++;
 
             char icon_src[256] = {0};
-            const char *ic = strstr(hdr_end, "<icon");
-            if (ic && ic < ce) {
+            const char *ic = hdr_end;
+            while ((ic = memchr(ic, '<', (size_t)(ce - ic))) && strncmp(ic, "<icon", 5) != 0) ic++;
+            if (ic) {
                 const char *ic_end = memchr(ic, '>', (size_t)(ce - ic));
                 if (ic_end) {
                     tag_attr(ic, ic_end, "src", icon_src, sizeof icon_src);
