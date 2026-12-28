@@ -63,31 +63,39 @@ static int is_dbcs(enum cs cs) {
 
 /* ---- UTF-8 ------------------------------------------------------------- */
 
-static int valid_utf8(const unsigned char *p, size_t n) {
-    size_t i = 0;
-    while (i < n) {
-        unsigned char c = p[i];
-        size_t extra;
-        if (c < 0x80) {
-            ++i;
-            continue;
-        } else if (c >= 0xC2 && c <= 0xDF) {
-            extra = 1;
-        } else if (c >= 0xE0 && c <= 0xEF) {
-            extra = 2;
-        } else if (c >= 0xF0 && c <= 0xF4) {
-            extra = 3;
-        } else {
+/* Length of the UTF-8 character at p, 0 when it is not one. */
+static size_t utf8_len(const unsigned char *p, size_t left) {
+    unsigned char c = p[0];
+    size_t extra;
+    if (c < 0x80)
+        return 1;
+    if (c >= 0xC2 && c <= 0xDF)
+        extra = 1;
+    else if (c >= 0xE0 && c <= 0xEF)
+        extra = 2;
+    else if (c >= 0xF0 && c <= 0xF4)
+        extra = 3;
+    else
+        return 0;
+    if (extra >= left)
+        return 0;
+    for (size_t k = 1; k <= extra; ++k)
+        if ((p[k] & 0xC0) != 0x80)
             return 0;
-        }
-        if (i + extra >= n)
-            return 0;
-        for (size_t k = 1; k <= extra; ++k)
-            if ((p[i + k] & 0xC0) != 0x80)
-                return 0;
-        i += extra + 1;
+    return extra + 1;
+}
+
+/* UTF-8, allowing one stray byte per five good multi-byte characters: a pasted
+ * legacy quote or a cut end. Legacy text is nowhere near that ratio. */
+static int looks_utf8(const unsigned char *p, size_t n) {
+    size_t good = 0, bad = 0;
+    for (size_t i = 0; i < n;) {
+        size_t len = utf8_len(p + i, n - i);
+        good += len > 1;
+        bad += len == 0;
+        i += len ? len : 1;
     }
-    return 1;
+    return bad * 5 <= good;
 }
 
 static size_t put_utf8(char *out, unsigned long cp) {
@@ -417,12 +425,24 @@ static char *convert_utf16(const unsigned char *p, size_t n, int big) {
     return out;
 }
 
-static char *copy_bytes(const unsigned char *p, size_t n) {
-    char *out = (char *)malloc(n + 1);
+/* A copy with U+FFFD in place of each stray byte. */
+static char *copy_utf8(const unsigned char *p, size_t n) {
+    char *out = (char *)malloc(n * 3 + 1);
     if (!out)
         return NULL;
-    memcpy(out, p, n);
-    out[n] = 0;
+    size_t w = 0;
+    for (size_t i = 0; i < n;) {
+        size_t len = utf8_len(p + i, n - i);
+        if (len) {
+            memcpy(out + w, p + i, len);
+            w += len;
+            i += len;
+        } else {
+            w += put_utf8(out + w, 0xFFFD);
+            ++i;
+        }
+    }
+    out[w] = 0;
     return out;
 }
 
@@ -454,7 +474,7 @@ char *evo_charset_to_utf8(const unsigned char *data, size_t len, const char *pat
         else if (even * 2 > pairs && odd == 0)
             cs = CS_UTF16BE;
     }
-    if (cs == CS_NONE && valid_utf8(data, len))
+    if (cs == CS_NONE && looks_utf8(data, len))
         cs = CS_UTF8;
     if (cs == CS_NONE) {
         cs = hint_from_path(path);
@@ -474,7 +494,7 @@ char *evo_charset_to_utf8(const unsigned char *data, size_t len, const char *pat
         *out_name = cs_names[cs]; /* NOSONAR: cs_names has an entry per enum cs value */
     switch (cs) {
     case CS_UTF8:
-        return copy_bytes(data, len);
+        return copy_utf8(data, len);
     case CS_UTF16LE:
         return convert_utf16(data, len, 0);
     case CS_UTF16BE:
