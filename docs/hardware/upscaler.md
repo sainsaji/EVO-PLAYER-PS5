@@ -202,7 +202,7 @@ asks two libkernel queries through `sceKernelDlsym`:
 It logs:
 
 ```
-hw: ps5 pro=<0|1|?> trinity_mode=<0|1|?> authentic=<0|1|?>
+hw: ps5 pro=<0|1|?> trinity_mode=<0|1|?> authentic=<0|1|?> pro_pool=<0|1|?> (direct N MB)
 ```
 
 **On the dev PS5 Pro (FW 12.70) this always reports `?`, and there is no
@@ -221,10 +221,17 @@ details in [psml-research.md](psml-research.md#experiment-log)):
   it gives a Pro +1.19 GiB of direct memory, and every build sets it, see
   [memory-budget.md](memory-budget.md).)
 
-So "unknown" is the normal state:
-- **Auto** treats unknown as a base PS5 (Standard network).
-- The UI says **NOT DETECTED** / "PS5 model unknown".
-- **AI NETWORK** is the way to get Large or Maximum on a Pro.
+**What works instead: the memory pool.** Every package asks for the Pro memory
+mode (bit 22) and only a Pro grants it: the direct pool is 12928 MB on a Pro
+against 11712 MB without it. So `evo_hw_probe()` reads
+`sceKernelGetDirectMemorySize()`, and a pool above 12288 MB means a PS5 Pro.
+That is the `pro_pool=` part of the boot line.
+
+- **Auto** picks Large on a Pro, Standard on a base PS5. It does not pick
+  Maximum; **AI NETWORK** overrides it.
+- The CONSOLE row says **PS5 PRO** or **PS5**. NOT DETECTED only when the
+  pool cannot be read.
+- A `--no-pro-memory` build on a Pro reads as a base PS5.
 
 The model shows in Settings → System & Diagnostics → **CONSOLE**, the Media
 Info renderer line and the stats overlay.
