@@ -404,14 +404,9 @@ static void mix_audio_frame_to_queue(
         output_buffer_cap = need;
     }
 
-    uint8_t *output_planes[1] = {
-        output_buffer
-    };
-
     int converted =
-        swr_convert(
-            prospero_audio_resampler_ctx(),
-            output_planes,
+        prospero_audio_resampler_convert(
+            (int16_t *)output_buffer,
             output_capacity,
             (const uint8_t * const *)
                 frame->extended_data,

@@ -42,7 +42,13 @@ int prospero_audio_resampler_configure(const AVFrame *frame,
                                        int out_channels,
                                        const AVCodecContext *audio_ctx);
 
-/* The live SwrContext (NULL until configured) — for swr_convert / swr_get_delay. */
+/* Convert to interleaved S16 for the port, dithered when the source has more than
+ * 16 bits. Returns frames written (at most `capacity`), or a negative value. */
+int prospero_audio_resampler_convert(int16_t *out, int capacity,
+                                     const uint8_t *const *in, int frames);
+
+/* The live SwrContext (NULL until configured) — for swr_get_delay. Do not call
+ * swr_convert on it: its output may be float. */
 SwrContext *prospero_audio_resampler_ctx(void);
 
 /* Sample rate the context was last configured for (0 until configured). */
