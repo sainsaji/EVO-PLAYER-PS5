@@ -80,6 +80,8 @@ SRCS=(
     "${REPO_ROOT}/tests/test_cov_xtream.c"   # includes provider_xtream.c to reach its statics
     "${REPO_ROOT}/tests/test_cov_xtream_epg.c"   # includes xtream_epg.c to reach its statics
     "${MEDIA}/src/evo_audio_gain.c"
+    "${MEDIA}/src/evo_audio_dither.c"
+    "${REPO_ROOT}/tests/test_audio_dither.c"
     "${MEDIA}/src/evo_langpref.c"
     "${ADDONS}/src/provider_emby.c"
     "${ADDONS}/src/provider_jellyfin.c"

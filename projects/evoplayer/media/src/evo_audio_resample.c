@@ -9,10 +9,12 @@
  * `static const int`. Everything else is byte-for-byte the original.
  */
 #include "evo_audio_resample.h"
+#include "evo_audio_dither.h"
 
 #include <string.h>
 
 #include <libavutil/channel_layout.h>
+#include <libavutil/mem.h>
 #include <libavutil/opt.h>
 
 /* ---------------------------------------------------------------------------
@@ -41,6 +43,10 @@ static enum AVSampleFormat prospero_audio_input_format =
 
 static int prospero_audio_input_rate = 0;
 static int prospero_audio_output_channels = 0;
+/* The source has more than 16 bits: swresample gives float and
+ * prospero_audio_resampler_convert() dithers it down to the S16 port. */
+static int prospero_audio_dither_on = 0;
+static evo_audio_dither prospero_audio_dither;
 static int prospero_audio_upmix_enabled = 0;
 static int prospero_audio_was_upmixing = 0;
 static const int prospero_audio_output_rate = PROSPERO_AUDIO_OUTPUT_RATE;
@@ -188,11 +194,14 @@ int prospero_audio_resampler_configure(
             ? (AVChannelLayout)AV_CHANNEL_LAYOUT_7POINT1
             : (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
 
+    const int dither_on =
+        av_get_bytes_per_sample((enum AVSampleFormat)frame->format) > 2;
+
     if (
         swr_alloc_set_opts2(
             &prospero_audio_swr,
             &output_layout,
-            AV_SAMPLE_FMT_S16,
+            dither_on ? AV_SAMPLE_FMT_FLT : AV_SAMPLE_FMT_S16,
             prospero_audio_output_rate,
             &input_layout,
             (enum AVSampleFormat)frame->format,
@@ -298,6 +307,7 @@ int prospero_audio_resampler_configure(
 
     prospero_audio_output_channels =
         out_channels;
+    prospero_audio_dither_on = dither_on;
 
     av_channel_layout_uninit(
         &input_layout
@@ -306,6 +316,37 @@ int prospero_audio_resampler_configure(
     return 1;
 }
 
+
+int prospero_audio_resampler_convert(int16_t *out, int capacity,
+                                     const uint8_t *const *in, int frames) {
+    /* Grow-only, used by the audio decode thread alone. */
+    static float *wide;
+    static size_t wide_cap;
+
+    if (!prospero_audio_swr || !out || capacity <= 0)
+        return -1;
+
+    uint8_t *planes[1] = { (uint8_t *)out };
+    if (prospero_audio_dither_on) {
+        const size_t need = (size_t)capacity *
+            (size_t)prospero_audio_output_channels * sizeof(float);
+        if (need > wide_cap) {
+            float *grown = (float *)av_realloc(wide, need);
+            if (!grown)
+                return -1;
+            wide = grown;
+            wide_cap = need;
+        }
+        planes[0] = (uint8_t *)wide;
+    }
+
+    const int converted =
+        swr_convert(prospero_audio_swr, planes, capacity, in, frames);
+    if (converted > 0 && prospero_audio_dither_on)
+        evo_audio_dither_s16(&prospero_audio_dither, wide, out, converted,
+                             prospero_audio_output_channels);
+    return converted;
+}
 
 SwrContext *prospero_audio_resampler_ctx(void) {
     return prospero_audio_swr;
