@@ -580,9 +580,9 @@ static void map_meta(int a, cJSON *m, evo_provider_item_t *it)
         size_t b = 0;
         it->facts[0] = '\0';
         if (year[0]) b += (size_t)snprintf(it->facts + b, sizeof it->facts - b, "%s", year);
-        if (jstr(m, "runtime")[0])
+        if (jstr(m, "runtime")[0] && b < sizeof it->facts)
             b += (size_t)snprintf(it->facts + b, sizeof it->facts - b, "%s%s", b ? "  \xC2\xB7  " : "", jstr(m, "runtime"));
-        if (genres[0])
+        if (genres[0] && b < sizeof it->facts)
             snprintf(it->facts + b, sizeof it->facts - b, "%s%s", b ? "  \xC2\xB7  " : "", genres);
     }
     const char *poster = jstr(m, "poster");
@@ -1432,8 +1432,8 @@ static void build_details(cJSON *meta, evo_provider_row_t *rows, int *n, int max
     if (rating[0]) b += (size_t)snprintf(buf + b, sizeof buf - b, "%s/10 IMDb", rating);
     else if (rnum > 0) b += (size_t)snprintf(buf + b, sizeof buf - b, "%.1f/10 IMDb", rnum);
     const char *rel = jstr(meta, "releaseInfo")[0] ? jstr(meta, "releaseInfo") : jstr(meta, "year");
-    if (rel[0]) b += (size_t)snprintf(buf + b, sizeof buf - b, "%s%s", b ? " · " : "", rel);
-    if (jstr(meta, "runtime")[0]) b += (size_t)snprintf(buf + b, sizeof buf - b, "%s%s", b ? " · " : "", jstr(meta, "runtime"));
+    if (rel[0] && b < sizeof buf) b += (size_t)snprintf(buf + b, sizeof buf - b, "%s%s", b ? " · " : "", rel);
+    if (jstr(meta, "runtime")[0] && b < sizeof buf) b += (size_t)snprintf(buf + b, sizeof buf - b, "%s%s", b ? " · " : "", jstr(meta, "runtime"));
     if (b) prow(rows, n, max, "Rating", buf);
 
     join_field(cJSON_GetObjectItem(meta, "genres"), buf, sizeof buf, 8);
