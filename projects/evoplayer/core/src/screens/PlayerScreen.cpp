@@ -438,7 +438,8 @@ bool find_next_network(const std::string& url, std::string& nextUrl, std::string
     NetworkStorageService& svc = NetworkStorageService::getInstance();
     const NetworkProtocol proto = ftp ? NetworkProtocol::FTP : NetworkProtocol::SMB;
     const NetworkShare* share = nullptr;
-    for (const NetworkShare& sh : svc.getShares())
+    const std::vector<NetworkShare> shares = svc.getShares();
+    for (const NetworkShare& sh : shares)
         if (sh.protocol == proto && sh.port == port && lower(sh.host) == lower(host)) { share = &sh; break; }
     if (!share) return false;
 
