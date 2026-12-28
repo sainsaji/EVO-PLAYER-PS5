@@ -556,6 +556,9 @@ void BrowserScreen::handleActionRename(const std::string& newName) {
                 browser->refresh();
                 resetSelection();
             }
+        } else if (errno == EEXIST) {
+            toast("RENAME", "That name already exists");
+            evo_feedback(EVO_FB_ERROR);
         } else {
             toast("ERROR", "Rename failed");
             evo_feedback(EVO_FB_ERROR);
@@ -729,6 +732,11 @@ void BrowserScreen::performAction(int actionIndex) {
             const ClipboardItem& clip = transferService->getClipboard();
             if (clip.isDirectory && transfer_dest_inside_source(clip.path, destDir)) {
                 toast("PASTE", "Can't paste a folder into itself");
+                evo_feedback(EVO_FB_ERROR);
+                return;
+            }
+            if (clip.action == ClipboardAction::Cut && transfer_dest_is_own_folder(clip.path, destDir)) {
+                toast("PASTE", "It is already in this folder");
                 evo_feedback(EVO_FB_ERROR);
                 return;
             }
