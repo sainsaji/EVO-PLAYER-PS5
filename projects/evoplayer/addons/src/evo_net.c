@@ -1054,6 +1054,19 @@ static int parse_url(const char *url, char *host, size_t host_size,
     return 0;
 }
 
+/* Headers that carry a login. They go only to the host the request was made
+ * for: a redirect to another host gets the request without them. */
+static int header_is_credential(const char *h)
+{
+    static const char *const names[] = {
+        "Authorization:", "X-Emby-Token:", "X-MediaBrowser-Token:", "X-Emby-Authorization:",
+        "X-Plex-Token:", "Cookie:", "Proxy-Authorization:",
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (strncasecmp(h, names[i], strlen(names[i])) == 0) return 1;
+    return 0;
+}
+
 static int execute_http(const char *method,
                         const char *url,
                         const char *post_data,
@@ -1081,6 +1094,9 @@ static int execute_http(const char *method,
     const char *current_post_data = post_data;
     int redirect_count = 0;
     int fresh_only = 0;   /* a pooled connection just failed: open a new one */
+    int drop_credentials = 0;   /* a redirect left the original host */
+    char origin_host[EVO_NET_MAX_HOST] = {0};
+    int origin_port = 0, origin_https = 0;
 
     while (1) {
         char host[EVO_NET_MAX_HOST] = {0};
@@ -1092,12 +1108,27 @@ static int execute_http(const char *method,
         if (pres != 0) {
             return (pres == -2) ? EVO_NET_ERR_TOO_LONG : EVO_NET_ERR_INVALID_URL;
         }
+        if (!origin_host[0]) {
+            snprintf(origin_host, sizeof origin_host, "%s", host);
+            origin_port = port;
+            origin_https = is_https;
+        } else if (strcasecmp(host, origin_host) != 0 || port != origin_port ||
+                   is_https != origin_https) {
+            drop_credentials = 1;
+        }
 
         int sock = -1;
         void *pooled_ssl = NULL;
         const int ka = keepalive_on();
         const int reused = ka && !fresh_only && pool_take(host, port, is_https, &sock, &pooled_ssl);
         fresh_only = 0;
+        if (reused) {
+            struct timeval tv;
+            tv.tv_sec = t_timeout_sec > 0 ? t_timeout_sec : EVO_NET_TIMEOUT_SEC;
+            tv.tv_usec = 0;
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        }
 
         if (!reused) {
             struct addrinfo hints, *res = NULL;
@@ -1223,7 +1254,7 @@ static int execute_http(const char *method,
 
         if (!build_err && headers && header_count > 0) {
             for (int i = 0; i < header_count; i++) {
-                if (headers[i]) {
+                if (headers[i] && !(drop_credentials && header_is_credential(headers[i]))) {
                     if (dynbuf_append_fmt(&req_buf, "%s\r\n", headers[i]) != 0) {
                         build_err = 1;
                         break;
@@ -1405,6 +1436,7 @@ static int execute_http(const char *method,
                         if (content_length < 0 && sscanf(buf, "HTTP/1.%*d %d", &st) == 1 &&
                             ((st >= 100 && st < 200) || st == 204 || st == 304))
                             content_length = 0;
+                        if (strcmp(current_method, "HEAD") == 0) content_length = 0;
                     }
                 }
             }
@@ -1481,6 +1513,20 @@ static int execute_http(const char *method,
             close(sock);
             fresh_only = 1;
             continue;
+        }
+
+        /* The connection closed before the end the reply announced (its
+         * Content-Length, or the last chunk): half an answer, which a caller
+         * would parse or cache as if it were whole. */
+        if (headers_parsed && !body_complete && (content_length >= 0 || chunked)) {
+            PROV_WARN("net: reply from %s cut off after %zu of %lld body bytes", host,
+                      total - header_len, (long long)content_length);
+            free(buf);
+#ifndef NO_OPENSSL
+            if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
+#endif
+            close(sock);
+            return EVO_NET_ERR_TRUNCATED;
         }
 
         const int keep = ka && body_complete && !server_close;
@@ -2056,6 +2102,7 @@ void evo_net_describe_failure(int err, int status, const char *url, char *out, s
     case EVO_NET_ERR_DOWNGRADE:   what = "redirect from https to http refused"; break;
     case EVO_NET_ERR_CHUNKED:     what = "the server's reply was malformed"; break;
     case EVO_NET_ERR_BODY_LIMIT:  what = "the reply is too large (over 64 MB)"; break;
+    case EVO_NET_ERR_TRUNCATED:   what = "the connection closed before the reply was complete"; break;
     default:
         snprintf(tmp, sizeof tmp, "network error %d", err);
         what = tmp;

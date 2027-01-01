@@ -64,6 +64,7 @@
  *  -15 (EVO_NET_ERR_DOWNGRADE)   : Insecure redirect downgrade (HTTPS to HTTP) rejected.
  *  -16 (EVO_NET_ERR_CHUNKED)     : Malformed HTTP chunked-transfer encoding stream.
  *  -17 (EVO_NET_ERR_BODY_LIMIT)  : Response body exceeded hard limit (EVO_NET_MAX_BODY).
+ *  -18 (EVO_NET_ERR_TRUNCATED)   : The connection closed before the announced end of the body.
  */
 #ifndef EVO_NET_H
 #define EVO_NET_H
@@ -107,6 +108,7 @@ extern "C" {
 #define EVO_NET_ERR_DOWNGRADE  -15
 #define EVO_NET_ERR_CHUNKED    -16
 #define EVO_NET_ERR_BODY_LIMIT -17
+#define EVO_NET_ERR_TRUNCATED  -18
 
 typedef void (*evo_net_cb)(int success, int status_code, const char *body, size_t body_len, void *user_data);
 

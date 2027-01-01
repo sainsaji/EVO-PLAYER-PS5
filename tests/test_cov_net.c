@@ -66,7 +66,15 @@ static stub_route s_routes[] = {
     { "GET",  "/live/master.m3u8",
       "HTTP/1.1 200 OK\r\nContent-Length: 78\r\n\r\n"
       "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720\n720/index.m3u8\n", 0, 0 },
+    /* #394: appended, so the indices above stay put. */
+    { "GET",  "/cut",       "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"
+                            "0123456789012345678901234567890123456789012345678901234567890123456789"
+                            "012345678901234567890123456789", 0, 1 },
+    { "GET",  "/cutchunk",  "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n", 0, 1 },
+    { "GET",  "/away",      NULL, 0, 0 },   /* filled in with the port: to "localhost" */
 };
+#define ROUTE_AWAY ((int)(sizeof s_routes / sizeof s_routes[0]) - 1)
+static char s_away_resp[256];
 
 static char s_abs_resp[256];
 
@@ -174,6 +182,38 @@ static void net_sync(int port)
     snprintf(url, sizeof url, "http://127.0.0.1:%d/to-https", port);
     rc = get(url, &body, &len, &status);
     TEST_ASSERT(rc == EVO_NET_ERR_CONNECT, "followed to https (port 1 refuses)");
+
+    /* #394: a login goes only to the host it was given for. */
+    {
+        const char *hdrs[] = { "X-Emby-Token: secret", "Authorization: Basic eA==", "X-Test: 2" };
+        snprintf(url, sizeof url, "http://127.0.0.1:%d/root", port);
+        rc = evo_net_http_get_sync(url, hdrs, 3, &body, &len, &status);
+        TEST_ASSERT(rc == EVO_NET_OK && !strcmp(body, "hello"), "same-host redirect");
+        free(body); body = NULL;
+        stub_last_request(req, sizeof req);
+        TEST_ASSERT(strstr(req, "X-Emby-Token: secret") && strstr(req, "Authorization: Basic"),
+                    "same host keeps the login");
+        snprintf(url, sizeof url, "http://127.0.0.1:%d/away", port);
+        rc = evo_net_http_get_sync(url, hdrs, 3, &body, &len, &status);
+        TEST_ASSERT(rc == EVO_NET_OK && !strcmp(body, "hello"), "redirect to another host");
+        free(body); body = NULL;
+        stub_last_request(req, sizeof req);
+        TEST_ASSERT(strstr(req, "Host: localhost:") && !strstr(req, "X-Emby-Token") &&
+                    !strstr(req, "Authorization") && strstr(req, "X-Test: 2\r\n"),
+                    "another host gets no login, other headers kept");
+    }
+    /* #394: a reply cut off before its end is an error, not a short success. */
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/cut", port);
+    rc = get(url, &body, &len, &status);
+    TEST_ASSERT(rc == EVO_NET_ERR_TRUNCATED && body == NULL, "cut-off Content-Length body");
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/cutchunk", port);
+    rc = get(url, &body, &len, &status);
+    TEST_ASSERT(rc == EVO_NET_ERR_TRUNCATED && body == NULL, "chunked body without its last chunk");
+    {
+        char msg[200];
+        evo_net_describe_failure(EVO_NET_ERR_TRUNCATED, 0, url, msg, sizeof msg);
+        TEST_ASSERT(strstr(msg, "closed before the reply was complete") != NULL, "described");
+    }
 
     /* Old and odd servers. */
     snprintf(url, sizeof url, "http://127.0.0.1:%d/old", port);
@@ -473,6 +513,9 @@ void test_cov_net(void)
     snprintf(s_abs_resp, sizeof s_abs_resp,
              "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/ok\r\nContent-Length: 0\r\n\r\n", port);
     s_routes[6].resp = s_abs_resp;
+    snprintf(s_away_resp, sizeof s_away_resp,
+             "HTTP/1.1 302 Found\r\nLocation: http://localhost:%d/ok\r\nContent-Length: 0\r\n\r\n", port);
+    s_routes[ROUTE_AWAY].resp = s_away_resp;
 
     net_sync(port);
     net_describe();
