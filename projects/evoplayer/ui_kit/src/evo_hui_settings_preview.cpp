@@ -256,12 +256,14 @@ void draw_upscaling(DrawList &list, const Context &ctx, const Rect &box, const S
 
     std::vector<std::string> labels = pv.choices;
     if (labels.empty())
-        labels = {"OFF", "SHARP", "AI"};
+        labels = {"OFF", "SHARP", "AI", "AUTO"};
     for (std::string &l : labels)
         l = ui::upper(l);
 
-    const int sel = std::clamp(pv.index, 0, 2);
-    const std::string choice_name = (sel < static_cast<int>(labels.size())) ? labels[sel] : (sel == 1 ? "SHARP" : "AI");
+    const int count = std::clamp(static_cast<int>(labels.size()), 1, 4);
+    const int sel = std::clamp(pv.index, 0, count - 1);
+    const bool automatic = sel == 3;
+    const std::string choice_name = automatic ? "AI EXAMPLE" : labels[sel];
     const bool is_off = (sel == 0);
 
     const float img_w = a.w;
@@ -269,11 +271,10 @@ void draw_upscaling(DrawList &list, const Context &ctx, const Rect &box, const S
     const Rect img_rect{a.x, a.top, img_w, img_h};
 
     const std::uint32_t tex_off = ctx.textures.icon(kUpImages[0]);
-    const std::uint32_t tex_sel = ctx.textures.icon(kUpImages[sel]);
+    const std::uint32_t tex_sel = ctx.textures.icon(kUpImages[automatic ? 2 : sel]);
 
     draw_photo_wipe(list, ctx, img_rect, tex_off, tex_sel, "OFF", choice_name, !is_off);
 
-    const int count = 3;
     const float gap = 12.0f;
     const float thumb_w = std::floor((a.w - static_cast<float>(count - 1) * gap) / static_cast<float>(count));
     const float thumb_h = std::round(thumb_w * 9.0f / 16.0f);
@@ -284,14 +285,18 @@ void draw_upscaling(DrawList &list, const Context &ctx, const Rect &box, const S
         const Rect thumb_r{a.x + static_cast<float>(i) * (thumb_w + gap), thumb_y, thumb_w, thumb_h};
         const bool sel_thumb = (i == sel);
         list.rounded_rect(thumb_r, 6.0f, kWhite.with_alpha(0.04f));
-        if (const std::uint32_t t = ctx.textures.icon(kUpImages[i]))
+        if (i == 3) {
+            ui::text(list, ctx.fonts.semibold, "AI / SHARP", thumb_r.cx(), thumb_r.cy() + 5.0f,
+                     14, ctx.palette.text_muted, Align::center);
+        } else if (const std::uint32_t t = ctx.textures.icon(kUpImages[i])) {
             list.image(t, thumb_r, ::hui::gfx::kFullUv, kWhite.with_alpha(sel_thumb ? 1.0f : 0.75f), 6.0f);
+        }
         list.bordered_rect(thumb_r, 6.0f, Color::rgb(0x000000, 0.0f), sel_thumb ? 2.0f : 1.0f,
                            sel_thumb ? ctx.palette.accent : ctx.palette.border);
         if (sel_thumb)
             list.glow(thumb_r, 6.0f, 6.0f, ctx.palette.accent.with_alpha(0.35f));
 
-        const std::string &lbl = (i < static_cast<int>(labels.size())) ? labels[i] : (i == 0 ? "OFF" : (i == 1 ? "SHARP" : "AI"));
+        const std::string &lbl = labels[i];
         ui::text(list, ctx.fonts.semibold, lbl, thumb_r.cx(), thumb_y + thumb_h + 18.0f, 15,
                  sel_thumb ? ctx.palette.accent : ctx.palette.text_muted, Align::center);
     }

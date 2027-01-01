@@ -119,6 +119,7 @@ SRCS=(
     "${MEDIA}/src/evo_dovi_fel.c"
     "${REPO_ROOT}/tests/test_av_speed.cpp"
     "${MEDIA}/src/evo_hevc_au.c"
+    "${MEDIA}/src/evo_anime_detect.c"
     "${REPO_ROOT}/tests/test_cast_dial.cpp"
     "${REPO_ROOT}/tests/test_cov_cast.c"   # includes evo_cast_receiver.c to reach its statics
     # The cast receiver plays links through the full-length resolver, which

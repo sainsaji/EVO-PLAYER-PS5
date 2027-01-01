@@ -2313,7 +2313,10 @@ int Application::run() {
                     evo_agc_upscale_set_mode(kUpcmpModes[s_upcmp.step].mode);
                     evo_agc_upscale_set_network(kUpcmpModes[s_upcmp.step].net);
                 } else if (m_settingsService) {
-                    evo_agc_upscale_set_mode(static_cast<int>(m_settingsService->getUpscaler()));
+                    Upscaler upscaler = m_settingsService->getUpscaler();
+                    if (upscaler == Upscaler::Auto)
+                        upscaler = m_playbackController ? m_playbackController->getAutoUpscaler() : Upscaler::Sharp;
+                    evo_agc_upscale_set_mode(static_cast<int>(upscaler));
                     /* MAXIMUM+ is the Maximum network with Restore forced on. */
                     const AiNetwork net = m_settingsService->getAiNetwork();
                     const bool plus = (net == AiNetwork::MaximumPlus);
