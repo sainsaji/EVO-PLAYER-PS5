@@ -1,4 +1,5 @@
 #include "evo_agc_runtime.h"
+#include "evo_agc_pack_uv.h"
 #include "evo_agc_shader_header.h"
 #include "evo_agc_pipes.h"
 #include "evo_boot_log.h"
@@ -253,6 +254,9 @@ typedef struct evo_agc_device {
     struct {
         const uint8_t *src;
         int            src_pitch;
+        int            planar_rg16;
+        const uint8_t *src2;
+        int            src2_pitch;
         uint32_t       width, height, bpp;
         int64_t        pts_us;
         uint64_t       frame_staged;
@@ -3169,7 +3173,7 @@ static int stage_plane(evo_agc_transient_ring_t *ring, uint32_t slot,
     const int cacheable = (cache_slot >= 0 && cache_slot < 3 && pts_us != INT64_MIN);
     if (cacheable) {
         const typeof(g_agc_dev.stage_cache[0]) *c = &g_agc_dev.stage_cache[cache_slot];
-        if (c->valid && c->src == src && c->src_pitch == src_pitch &&
+        if (c->valid && !c->planar_rg16 && c->src == src && c->src_pitch == src_pitch &&
             c->width == width && c->height == height && c->bpp == bpp &&
             c->pts_us == pts_us &&
             (g_agc_dev.frame_counter - c->frame_staged) < 2u) {
@@ -3194,6 +3198,7 @@ static int stage_plane(evo_agc_transient_ring_t *ring, uint32_t slot,
         typeof(g_agc_dev.stage_cache[0]) *c = &g_agc_dev.stage_cache[cache_slot];
         c->src = src;
         c->src_pitch = src_pitch;
+        c->planar_rg16 = 0;
         c->width = width;
         c->height = height;
         c->bpp = bpp;
@@ -3212,7 +3217,7 @@ static int stage_plane(evo_agc_transient_ring_t *ring, uint32_t slot,
 static int stage_planar_uv_to_rg16(evo_agc_transient_ring_t *ring, uint32_t slot,
                                    const uint8_t *u, int u_pitch,
                                    const uint8_t *v, int v_pitch,
-                                   uint32_t cw2, uint32_t ch2,
+                                   uint32_t cw2, uint32_t ch2, int64_t pts_us,
                                    uint32_t *out_pitch, uint64_t *out_gpu)
 {
     if (!ring || !u || !v || u_pitch <= 0 || v_pitch <= 0 || cw2 == 0 || ch2 == 0) {
@@ -3227,6 +3232,19 @@ static int stage_planar_uv_to_rg16(evo_agc_transient_ring_t *ring, uint32_t slot
         if (out_pitch) *out_pitch = 0;
         if (out_gpu) *out_gpu = 0;
         return -1;
+    }
+
+    /* Only 10-bit planar frames use RG16. Slot 1 also holds ordinary U
+     * and interleaved UV, including P010 with the same bytes per pixel. */
+    typeof(g_agc_dev.stage_cache[0]) *c = &g_agc_dev.stage_cache[1];
+    if (pts_us != INT64_MIN && c->valid && c->planar_rg16 &&
+        c->src == u && c->src_pitch == u_pitch &&
+        c->src2 == v && c->src2_pitch == v_pitch &&
+        c->width == cw2 && c->height == ch2 && c->pts_us == pts_us &&
+        (g_agc_dev.frame_counter - c->frame_staged) < 2u) {
+        if (out_pitch) *out_pitch = c->gpu_pitch;
+        if (out_gpu) *out_gpu = c->gpu_addr;
+        return 0;
     }
 
     uint32_t pitch = (row_bytes + 255u) & ~255u;
@@ -3245,28 +3263,34 @@ static int stage_planar_uv_to_rg16(evo_agc_transient_ring_t *ring, uint32_t slot
     uint8_t *dst = (uint8_t *)slice.cpu;
     const int nt = nt_stores_enabled() && ((uintptr_t)dst & 15u) == 0u &&
                    (pitch & 15u) == 0u;
-    const uint32_t vec = nt ? (cw2 & ~3u) : 0u;
     for (uint32_t r = 0; r < ch2; ++r) {
-        const uint16_t * __restrict src_u = (const uint16_t *)(u + (size_t)r * (size_t)u_pitch);
-        const uint16_t * __restrict src_v = (const uint16_t *)(v + (size_t)r * (size_t)v_pitch);
-        uint32_t * __restrict dst_row = (uint32_t *)(dst + (size_t)r * (size_t)pitch);
-        for (uint32_t c = 0; c < vec; c += 4u) {
-            const __m128i q = _mm_set_epi32(
-                (int)((uint32_t)src_u[c + 3] | ((uint32_t)src_v[c + 3] << 16)),
-                (int)((uint32_t)src_u[c + 2] | ((uint32_t)src_v[c + 2] << 16)),
-                (int)((uint32_t)src_u[c + 1] | ((uint32_t)src_v[c + 1] << 16)),
-                (int)((uint32_t)src_u[c + 0] | ((uint32_t)src_v[c + 0] << 16)));
-            _mm_stream_si128((__m128i *)(dst_row + c), q);
-        }
-        for (uint32_t c = vec; c < cw2; ++c)
-            dst_row[c] = (uint32_t)src_u[c] | ((uint32_t)src_v[c] << 16);
-        if (vec < cw2)
-            evo_agc_runtime_cache_flush(dst_row + vec, (size_t)(cw2 - vec) * 4u);
+        const uint8_t *src_u = u + (size_t)r * (size_t)u_pitch;
+        const uint8_t *src_v = v + (size_t)r * (size_t)v_pitch;
+        uint8_t *dst_row = dst + (size_t)r * pitch;
+        const uint32_t vec = pack_uv_rg16_row(dst_row, src_u, src_v, cw2, nt);
+        if (nt && vec < cw2)
+            evo_agc_runtime_cache_flush(dst_row + vec * 4u, (size_t)(cw2 - vec) * 4u);
     }
     if (nt)
         _mm_sfence();
     else
         evo_agc_runtime_cache_flush(slice.cpu, total_bytes);
+
+    if (pts_us != INT64_MIN) {
+        c->planar_rg16 = 1;
+        c->src = u;
+        c->src_pitch = u_pitch;
+        c->src2 = v;
+        c->src2_pitch = v_pitch;
+        c->width = cw2;
+        c->height = ch2;
+        c->bpp = 4u;
+        c->pts_us = pts_us;
+        c->frame_staged = g_agc_dev.frame_counter;
+        c->gpu_pitch = pitch;
+        c->gpu_addr = slice.gpu_addr;
+        c->valid = 1;
+    }
 
     if (out_pitch) *out_pitch = pitch;
     if (out_gpu) *out_gpu = slice.gpu_addr;
@@ -5062,7 +5086,8 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         uint32_t ch2 = (uint32_t)(coded_h / 2);
 
         if (ten_bit && planar) {
-            if (stage_planar_uv_to_rg16(ring, slot, u, u_pitch, v, v_pitch, cw2, ch2, &uv_pitch_gpu, &uv_gpu) != 0) {
+            if (stage_planar_uv_to_rg16(ring, slot, u, u_pitch, v, v_pitch,
+                                        cw2, ch2, pts_us, &uv_pitch_gpu, &uv_gpu) != 0) {
                 evo_boot_log("agc_blit_yuv: stage planar UV to RG16 failed");
                 evo_boot_log_flush();
                 return -1;
