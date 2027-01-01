@@ -103,6 +103,18 @@ selection on the played item (#214). See [../../CHANGELOG.md](../../CHANGELOG.md
 | #176 | Trakt sync for Nuvio and Stremio (watched state and progress) |
 | #213 | More network sources: SMB (landed in v0.13.5) and DLNA/UPnP |
 
+## Plugins
+
+Lua plugins with a Marketplace; the catalog lives in [sainsaji/evo-plugins](https://github.com/sainsaji/evo-plugins). Label `plugins`. Order: #397 first, then #398 and #400, then #399 and #401.
+
+| # | Story |
+|---|---|
+| #397 | Lua runtime, sandbox and plugin folder (`medium`) |
+| #398 | The hooks a plugin can provide: sources, subtitles, metadata, scrobbling, skip, playback, audio, events |
+| #399 | Themes as plugins: colours, fonts, backgrounds, icons |
+| #400 | Marketplace in EVO: browse, install, update, remove, with icons |
+| #401 | Ship existing features as built-in plugins (subtitle sites, themes, skip from chapters, next-episode rules) |
+
 ## Interface and console
 
 | # | Story |
