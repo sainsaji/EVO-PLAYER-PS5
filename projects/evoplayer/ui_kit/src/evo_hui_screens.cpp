@@ -478,6 +478,8 @@ void HomeScreen::set(const evo_rmlui_launch_params_t &p)
     }
     hero_ = next;
     hero_focused_ = p.hero_focused != 0;
+    hero_hidden_ = p.hero_hidden != 0;
+    recent_hidden_ = p.recent_hidden != 0;
 
     recent_total_ = p.recent_total;
     recent_cursor_ = p.recent_cursor;
@@ -511,15 +513,27 @@ void HomeScreen::enter()
     ring_snapped_ = false;
 }
 
+float HomeScreen::recent_y() const
+{
+    return hero_hidden_ ? 340.0f : kRecentY;
+}
+
+float HomeScreen::library_y() const
+{
+    if (!recent_.empty()) return hero_hidden_ ? 640.0f : kLibraryY;
+    if (hero_hidden_) return 340.0f;
+    return recent_hidden_ ? kRecentY + 60.0f : kLibraryY;
+}
+
 Rect HomeScreen::recent_rect(int index) const
 {
-    return {kLeft + static_cast<float>(index) * (kCardW + kCardGap) - recent_scroll_.offset(), kRecentY,
+    return {kLeft + static_cast<float>(index) * (kCardW + kCardGap) - recent_scroll_.offset(), recent_y(),
             kCardW, kCardH};
 }
 
 Rect HomeScreen::library_rect(int index) const
 {
-    return {kLeft + static_cast<float>(index) * (kLibW + kLibGap), kLibraryY, kLibW, kLibH};
+    return {kLeft + static_cast<float>(index) * (kLibW + kLibGap), library_y(), kLibW, kLibH};
 }
 
 Rect HomeScreen::focus_rect() const
@@ -646,7 +660,7 @@ void HomeScreen::draw(DrawList &list, const Context &ctx) const
 {
     const ui::Fonts &fonts = ctx.fonts;
     const Palette &p = ctx.palette;
-    const std::uint32_t hero_tex = art_texture(ctx, hero_.art, hero_.art_w, hero_.art_h, hero_.title);
+    const std::uint32_t hero_tex = hero_hidden_ ? 0 : art_texture(ctx, hero_.art, hero_.art_w, hero_.art_h, hero_.title);
     draw_backdrop(list, ctx, hero_tex, 1.0f);
 
     /* Top right: clock and version. */
@@ -660,8 +674,9 @@ void HomeScreen::draw(DrawList &list, const Context &ctx) const
         list.pop_opacity();
     }
 
-    /* Hero, cross-fading when the title changes. */
-    {
+    if (hero_hidden_) {
+        ui::text(list, fonts.display, "Home", kLeft, 220, 60, kWhite);
+    } else {
         const float in = tween::stagger(age_, 1, 0.08f, 0.6f);
         list.push_opacity(in);
         if (hero_fade_.running)
@@ -696,6 +711,7 @@ void HomeScreen::draw(DrawList &list, const Context &ctx) const
         const float in = tween::stagger(age_, 3, 0.09f, 0.6f);
         list.push_opacity(in);
         const float dy = 40.0f * (1.0f - in);
+        const float kRecentY = recent_y();
         ui::text(list, fonts.semibold, "JUMP BACK IN", kLeft, kRecentY - 30 + dy, 20,
                  recent_cursor_ >= 0 ? kWhite : p.text_muted, Align::left, 3.0f);
         if (recent_total_ > static_cast<int>(recent_.size()) || recent_cursor_ >= 0)
@@ -755,7 +771,7 @@ void HomeScreen::draw(DrawList &list, const Context &ctx) const
         bool any_focus = false;
         for (const Tile &t : library_)
             any_focus = any_focus || t.focused;
-        ui::text(list, fonts.semibold, "LIBRARY", kLeft, kLibraryY - 26 + dy, 20,
+        ui::text(list, fonts.semibold, "LIBRARY", kLeft, library_y() - 26 + dy, 20,
                  any_focus ? kWhite : p.text_muted, Align::left, 3.0f);
         for (std::size_t i = 0; i < library_.size(); ++i)
         {
