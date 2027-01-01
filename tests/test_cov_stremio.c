@@ -220,6 +220,16 @@ static void st_seasons_episodes(void)
     emit_episodes(1, "series", 1, items_cb, NULL);
     TEST_ASSERT(got_count == 1 && !strcmp(got[0].title, "Pilot") && !strcmp(got[0].overview, "Start."), "name/overview");
 
+    cJSON_Delete(S->meta);
+    S->meta = cJSON_Parse("{\"meta\":{\"videos\":[{\"season\":3},{\"id\":\"a\"},"
+                          "{\"id\":\"b\",\"episode\":2},{\"id\":\"c\",\"episode\":1}]}}");
+    emit_episodes(1, "series", 1, items_cb, NULL);
+    TEST_ASSERT(got_count == 3 && !strcmp(got[0].title, "Episode 1") &&
+                !strcmp(got[1].title, "Episode 2") && !strcmp(got[1].id, "e:1:series:a") &&
+                !strcmp(got[2].id, "e:1:series:b"), "fallback index and duplicate order");
+    emit_episodes(1, "series", 9, items_cb, NULL);
+    TEST_ASSERT(got_ok && got_count == 0, "empty season");
+
     /* Art fallbacks without a series poster. */
     evo_provider_item_t it;
     evo_provider_item_clear(&it);
