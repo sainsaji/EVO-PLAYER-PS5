@@ -200,6 +200,7 @@ ADDON_SRCS := \
     addons/src/evo_plugin_lua.c \
     addons/src/evo_plugin_host.c \
     addons/src/evo_plugin_glue.c \
+    addons/src/evo_plugin_events.c \
     $(LUA_SRCS)
 
 # QuickJS-NG v0.17.0 amalgamation (MIT), unchanged: third-party code, so no

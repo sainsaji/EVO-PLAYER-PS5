@@ -1497,6 +1497,35 @@ int Application::run() {
 
         evo_net_poll();
         evo_plugins_poll();
+        /* #398: playback changes -> scrobbler / events plugins. */
+        if (evo_plugins_has_kind("scrobbler") || evo_plugins_has_kind("events")) {
+            evo_plugin_playback_t ev{};
+            char safe[768];
+            if (IPlaybackController* pbc = getPlaybackController(); pbc && pbc->isActive()) {
+                const PlaybackSource& src = pbc->getSource();
+                /* Plugins may reach the network: no credentials, no query
+                 * (provider tokens ride there), provider items by id only. */
+                if (src.isProvider()) {
+                    std::snprintf(safe, sizeof safe, "evo://%s/%s", src.provider.c_str(), src.item_id.c_str());
+                } else {
+                    evo_url_sanitize(src.url.c_str(), safe, sizeof safe);
+                    if (std::strstr(safe, "://")) safe[std::strcspn(safe, "?#")] = 0;
+                }
+                ev.active = 1;
+                ev.paused = pbc->isPaused() ? 1 : 0;
+                ev.eof = evo_pb_is_eof();
+                ev.live = src.is_live ? 1 : 0;
+                ev.position = pbc->getPositionSeconds();
+                ev.duration = pbc->getDurationSeconds();
+                ev.title = src.title.c_str();
+                ev.path = safe;
+                ev.provider = src.provider.c_str();
+                ev.item_id = src.item_id.c_str();
+            }
+            evo_plugin_events_tick(&ev, static_cast<long long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count()));
+        }
         g_pace.sub(0);    /* #344 pumps: net */
         /* #90: completed provider UI bundle refreshes. Next to evo_net_poll
          * because a refresh finishes inside one of its callbacks and this is

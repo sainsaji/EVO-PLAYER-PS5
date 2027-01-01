@@ -172,6 +172,38 @@ typedef void (*evo_plugin_result_cb)(int ok, const char *json, const char *err, 
 int  evo_plugins_call(const char *id, const char *fn, const char *args_json,
                       evo_plugin_result_cb cb, void *user);
 
+/* 1 if a running plugin declares `kind` in its manifest (skip building the
+ * arguments when nobody listens). Any thread. */
+int  evo_plugins_has_kind(const char *kind);
+/* Queues fn(args) on every running plugin that declares `kind`; no result.
+ * A plugin without fn ignores it. Returns how many took it. Any thread. */
+int  evo_plugins_notify(const char *kind, const char *fn, const char *args_json);
+
+/* #398 scrobbler + events hooks. EVO hands over the playback state once a
+ * frame; evo_plugin_events.c turns the changes into on_start / on_pause /
+ * on_resume / on_progress / on_finished / on_stop (kind "scrobbler") and
+ * on_event(name, media) (kind "events"). Strings are copied. */
+typedef struct evo_plugin_playback {
+    int         active;            /* a file is open */
+    int         paused;
+    int         eof;               /* reached the end */
+    int         live;
+    double      position;          /* seconds */
+    double      duration;          /* seconds; 0 = unknown */
+    const char *title;             /* what the OSD shows */
+    const char *path;              /* file path or URL, tokens already removed */
+    const char *provider;          /* "" = local file */
+    const char *item_id;           /* the provider's id, "" = local */
+} evo_plugin_playback_t;
+
+void evo_plugin_events_tick(const evo_plugin_playback_t *pb, long long now_ms);
+/* on_event("app_started", {version}) once. */
+void evo_plugin_events_app_started(const char *evo_version);
+/* Host tests: where the events go instead of evo_plugins_notify(); NULL
+ * restores it, and the watcher forgets what it saw. */
+typedef int (*evo_plugin_notify_fn)(const char *kind, const char *fn, const char *args_json);
+void evo_plugin_events_set_sink_for_test(evo_plugin_notify_fn fn);
+
 /* Registers an embedded plugin; call before evo_plugins_init(). The strings
  * must outlive the registry (string literals). */
 int  evo_plugins_add_builtin(const char *manifest_json, const char *main_lua,

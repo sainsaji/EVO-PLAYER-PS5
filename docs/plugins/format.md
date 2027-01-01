@@ -42,7 +42,7 @@ built-in's id is ignored.
 | `version` | Required, semver (`1.0.0`, `1.0.0-beta`). |
 | `api` | Required, a whole number no higher than EVO's plugin API (today 1). |
 | `author`, `description` | Optional. |
-| `kinds` | Optional list of the roles the plugin fills (#398 defines them). |
+| `kinds` | Optional list of the roles the plugin fills; see [hooks.md](hooks.md). |
 | `permissions` | `network:<host>` (exact host; `*.host` also covers `host`; `*` is any host), `settings`, `playback`. Anything else is refused. |
 | `min_evo` | Optional semver; an older EVO does not load the plugin. |
 
@@ -93,7 +93,9 @@ so they get its connect deadline and read timeouts.
 function `fn`; the JSON array in `args_json` becomes its arguments. The first
 return value comes back JSON-encoded to `cb` on the main thread during
 `evo_plugins_poll()`, the way `evo_net` callbacks come back in
-`evo_net_poll()`. The #398 hooks are built on this.
+`evo_net_poll()`. The hooks ([hooks.md](hooks.md)) are built on this:
+`evo_plugins_notify(kind, fn, args_json)` queues a call with no result on every
+running plugin that declares `kind`.
 
 ## Where the code is
 
@@ -104,6 +106,7 @@ return value comes back JSON-encoded to `cb` on the main thread during
 | `addons/src/evo_plugin_lua.c` | The sandboxed state and the `evo` table |
 | `addons/src/evo_plugin_host.c` | Folder scan, worker threads, watchdog, `state.conf` (the on/off switches) |
 | `addons/src/evo_plugin_glue.c` | EVO's services: `evo_net`, `evo.log`, toasts |
+| `addons/src/evo_plugin_events.c` | Playback state -> `scrobbler` and `events` hooks |
 | `addons/src/lua/` | Lua 5.4.7, unchanged; `evo_lua_user.h` is force-included |
 | `core/src/screens/SettingsScreen.cpp` | Settings -> Plugins (`buildPluginDefs`) |
 | `tests/test_cov_plugin.c` | Host tests: manifest, sandbox, limits, permissions, registry |

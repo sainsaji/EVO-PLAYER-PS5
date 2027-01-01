@@ -28,6 +28,9 @@
 #define MANIFEST_MAX    (64u * 1024u)
 #define WATCHDOG_MS     60000
 #define CALL_ERRORS_MAX 5
+/* Jobs waiting per plugin; past it a call or event is refused, so a plugin
+ * stuck in a slow HTTP call cannot pile up progress events. */
+#define QUEUE_MAX 64
 #define WORKER_STACK    (1024u * 1024u)
 
 typedef struct job {
@@ -45,6 +48,7 @@ typedef struct worker {
     pthread_mutex_t mu;
     pthread_cond_t  cv;
     job_t          *head, *tail;
+    int             depth;        /* jobs in head..tail, under mu */
     int             stop;
     int             rec;
     unsigned        gen;
@@ -265,6 +269,7 @@ static void fail_pending(worker_t *w, const char *why)
     pthread_mutex_lock(&w->mu);
     job_t *j = w->head;
     w->head = w->tail = NULL;
+    w->depth = 0;
     pthread_mutex_unlock(&w->mu);
     while (j) {
         job_t *next = j->next;
@@ -363,6 +368,7 @@ static void *worker_main(void *arg)
         job_t *j = w->head;
         w->head = j->next;
         if (!w->head) w->tail = NULL;
+        --w->depth;
         pthread_mutex_unlock(&w->mu);
 
         pthread_mutex_lock(&g_mu);
@@ -698,11 +704,8 @@ int evo_plugins_set_enabled(const char *id, int on)
     return 0;
 }
 
-int evo_plugins_call(const char *id, const char *fn, const char *args_json,
-                     evo_plugin_result_cb cb, void *user)
+static int enqueue(int i, const char *fn, const char *args_json, evo_plugin_result_cb cb, void *user)
 {
-    const int i = find_id(id ? id : "");
-    if (i < 0 || !fn) return -1;
     job_t *j = (job_t *)calloc(1, sizeof *j);
     if (!j) return -1;
     j->fn = strdup(fn);
@@ -715,15 +718,60 @@ int evo_plugins_call(const char *id, const char *fn, const char *args_json,
     pthread_mutex_lock(&g_mu);
     worker_t *w = g_recs[i].w;
     const int st = g_recs[i].info.state;
-    const int ok = w && (st == EVO_PLUGIN_STATE_RUNNING || st == EVO_PLUGIN_STATE_LOADING);
+    int ok = w && (st == EVO_PLUGIN_STATE_RUNNING || st == EVO_PLUGIN_STATE_LOADING);
     if (ok) {
         pthread_mutex_lock(&w->mu);
-        if (w->tail) w->tail->next = j; else w->head = j;
-        w->tail = j;
-        pthread_cond_signal(&w->cv);
+        ok = w->depth < QUEUE_MAX;
+        if (ok) {
+            if (w->tail) w->tail->next = j; else w->head = j;
+            w->tail = j;
+            ++w->depth;
+            pthread_cond_signal(&w->cv);
+        }
         pthread_mutex_unlock(&w->mu);
     }
     pthread_mutex_unlock(&g_mu);
     if (!ok) { free(j->fn); free(j->args); free(j); return -1; }
     return 0;
+}
+
+int evo_plugins_call(const char *id, const char *fn, const char *args_json,
+                     evo_plugin_result_cb cb, void *user)
+{
+    const int i = find_id(id ? id : "");
+    if (i < 0 || !fn) return -1;
+    return enqueue(i, fn, args_json, cb, user);
+}
+
+static int rec_has_kind(const rec_t *r, const char *kind)
+{
+    for (int k = 0; k < r->m.kind_count; ++k)
+        if (strcmp(r->m.kinds[k], kind) == 0) return 1;
+    return 0;
+}
+
+static int rec_takes_calls(const rec_t *r)    /* under g_mu */
+{
+    const int st = r->info.state;
+    return r->w && (st == EVO_PLUGIN_STATE_RUNNING || st == EVO_PLUGIN_STATE_LOADING);
+}
+
+int evo_plugins_has_kind(const char *kind)
+{
+    if (!g_inited || !kind) return 0;
+    int any = 0;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < g_count && !any; ++i)
+        any = rec_takes_calls(&g_recs[i]) && rec_has_kind(&g_recs[i], kind);
+    pthread_mutex_unlock(&g_mu);
+    return any;
+}
+
+int evo_plugins_notify(const char *kind, const char *fn, const char *args_json)
+{
+    if (!g_inited || !kind || !fn) return 0;
+    int n = 0;
+    for (int i = 0; i < g_count; ++i)
+        if (rec_has_kind(&g_recs[i], kind) && enqueue(i, fn, args_json, NULL, NULL) == 0) ++n;
+    return n;
 }

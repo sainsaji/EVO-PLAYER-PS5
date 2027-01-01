@@ -163,6 +163,7 @@ SRCS=(
     "${ADDONS}/src/evo_plugin_manifest.c"
     "${ADDONS}/src/evo_plugin_lua.c"
     "${ADDONS}/src/evo_plugin_host.c"
+    "${ADDONS}/src/evo_plugin_events.c"
 )
 for f in lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes \
          lparser lstate lstring ltable ltm lundump lvm lzio lauxlib lbaselib \

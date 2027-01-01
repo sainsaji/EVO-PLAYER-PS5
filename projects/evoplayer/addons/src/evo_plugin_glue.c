@@ -47,4 +47,5 @@ void evo_plugins_start_evo(void)
     evo_plugin_ops_t ops = {glue_http, glue_log, glue_toast, ver};
     const int n = evo_plugins_init(&ops);
     evo_boot_log("plugins: %d found in %s", n, evo_data_path("plugins"));
+    evo_plugin_events_app_started(ver);
 }

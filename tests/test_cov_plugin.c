@@ -507,6 +507,137 @@ static void t_registry(void)
     TEST_PASS();
 }
 
+/* ---- #398 scrobbler / events hooks ---- */
+
+static char g_ev_log[4096];
+static int  g_ev_count;
+static int fake_sink(const char *kind, const char *fn, const char *args)
+{
+    size_t n = strlen(g_ev_log);
+    snprintf(g_ev_log + n, sizeof g_ev_log - n, "%s.%s%s\n", kind, fn,
+             strcmp(fn, "on_event") == 0 ? strchr(args, '"') : "");
+    ++g_ev_count;
+    return 1;
+}
+
+static int ev_has(const char *s) { return strstr(g_ev_log, s) != NULL; }
+
+static void t_events_watcher(void)
+{
+    TEST_START("plugin: playback changes become scrobbler and events calls");
+    evo_plugin_events_set_sink_for_test(fake_sink);
+    g_ev_log[0] = 0;
+    g_ev_count = 0;
+    evo_plugin_playback_t pb = {0};
+    pb.active = 1;
+    pb.duration = 100.0;
+    pb.title = "";
+    pb.path = "/mnt/usb0/Movie (2020).mkv";
+    pb.provider = "";
+    pb.item_id = "";
+
+    evo_plugin_events_tick(&pb, 1000);
+    TEST_ASSERT(ev_has("scrobbler.on_start\n"), g_ev_log);
+    TEST_ASSERT(ev_has("events.on_event\"playback_started\",{\"title\":\"Movie (2020).mkv\",\"file\":\"Movie (2020).mkv\""), g_ev_log);
+
+    pb.position = 5.0;
+    evo_plugin_events_tick(&pb, 5000);
+    TEST_ASSERT(g_ev_count == 2, "nothing between ticks under 10 s");
+    evo_plugin_events_tick(&pb, 11000);
+    TEST_ASSERT(ev_has("scrobbler.on_progress\n") && g_ev_count == 3, "progress after 10 s, scrobblers only");
+
+    pb.paused = 1;
+    evo_plugin_events_tick(&pb, 12000);
+    TEST_ASSERT(ev_has("scrobbler.on_pause\n") && ev_has("\"playback_paused\""), g_ev_log);
+    evo_plugin_events_tick(&pb, 40000);
+    TEST_ASSERT(!strstr(strstr(g_ev_log, "on_pause"), "on_progress"), "no progress while paused");
+    pb.paused = 0;
+    evo_plugin_events_tick(&pb, 41000);
+    TEST_ASSERT(ev_has("scrobbler.on_resume\n") && ev_has("\"playback_resumed\""), g_ev_log);
+
+    pb.active = 0;
+    evo_plugin_events_tick(&pb, 42000);
+    TEST_ASSERT(ev_has("scrobbler.on_stop\n") && !ev_has("on_finished"), "early stop is not finished");
+    TEST_ASSERT(ev_has("\"playback_stopped\"") && ev_has("\"finished\":false"), g_ev_log);
+
+    /* a new file plays to the end */
+    g_ev_log[0] = 0;
+    pb.active = 1;
+    pb.position = 0.0;
+    pb.path = "https://cdn.example.com/show/ep1.mp4";
+    pb.title = "Show S01E01";
+    evo_plugin_events_tick(&pb, 50000);
+    TEST_ASSERT(ev_has("\"title\":\"Show S01E01\",\"file\":\"ep1.mp4\""), g_ev_log);
+    pb.position = 99.0;
+    pb.eof = 1;
+    evo_plugin_events_tick(&pb, 51000);
+    TEST_ASSERT(ev_has("scrobbler.on_finished\n") && ev_has("\"playback_finished\""), g_ev_log);
+    evo_plugin_events_tick(&pb, 70000);    /* sits on the last frame */
+    TEST_ASSERT(!ev_has("on_progress"), "progress after finished");
+    pb.active = 0;
+    evo_plugin_events_tick(&pb, 52000);
+    TEST_ASSERT(ev_has("scrobbler.on_stop\n"), g_ev_log);
+    {
+        const char *fin = strstr(g_ev_log, "scrobbler.on_finished");
+        const char *stop = strstr(g_ev_log, "scrobbler.on_stop");
+        TEST_ASSERT(fin && stop && fin < stop && !strstr(fin + 1, "scrobbler.on_finished"), "finished once, before stop");
+    }
+
+    /* stopped in the credits counts as finished; a file change stops the old one */
+    g_ev_log[0] = 0;
+    pb.active = 1; pb.eof = 0; pb.position = 10.0; pb.path = "/a.mkv";
+    evo_plugin_events_tick(&pb, 60000);
+    pb.position = 97.0;
+    evo_plugin_events_tick(&pb, 60100);
+    pb.path = "/b.mkv"; pb.position = 0.0;
+    evo_plugin_events_tick(&pb, 60200);
+    TEST_ASSERT(ev_has("scrobbler.on_finished\nevents.on_event\"playback_finished\""), g_ev_log);
+    TEST_ASSERT(ev_has("playback_stopped") && strstr(g_ev_log, "\"file\":\"b.mkv\""), "next file starts");
+
+    g_ev_log[0] = 0;
+    evo_plugin_events_app_started("0.14.5");
+    TEST_ASSERT(strcmp(g_ev_log, "events.on_event\"app_started\",{\"version\":\"0.14.5\"}]\n") == 0, g_ev_log);
+    evo_plugin_events_set_sink_for_test(NULL);
+    TEST_PASS();
+}
+
+static int cond_scrob_running(void)
+{
+    return state_of("org.evo.scrob") == EVO_PLUGIN_STATE_RUNNING && state_of("org.evo.plain") == EVO_PLUGIN_STATE_RUNNING;
+}
+
+static void t_notify_kinds(void)
+{
+    TEST_START("plugin: notify reaches only plugins of that kind");
+    system("rm -rf " ROOT);
+    mkdir(ROOT, 0777);
+    make_plugin("org.evo.scrob",
+                "{\"id\":\"org.evo.scrob\",\"name\":\"S\",\"version\":\"1.0.0\",\"api\":1,\"kinds\":[\"scrobbler\"]}",
+                "n = 0 last = ''\n"
+                "function on_start(m) n = n + 1 last = m.title end\n"
+                "function count() return n .. ':' .. last end\n");
+    make_plugin("org.evo.plain",
+                "{\"id\":\"org.evo.plain\",\"name\":\"P\",\"version\":\"1.0.0\",\"api\":1}",
+                "n = 0 function on_start() n = n + 1 end function count() return n end\n");
+    evo_plugins_set_root_for_test(ROOT, "0.14.0");
+    evo_plugins_init(&kOps);
+    TEST_ASSERT(wait_for(cond_scrob_running, 3000), "plugins did not start");
+    TEST_ASSERT(evo_plugins_has_kind("scrobbler") && !evo_plugins_has_kind("events"), "has_kind");
+    TEST_ASSERT(evo_plugins_notify("scrobbler", "on_start", "[{\"title\":\"X\"}]") == 1, "one scrobbler");
+    /* a missing hook is not an error: 6 of them must not disable the plugin */
+    for (int i = 0; i < 6; ++i) evo_plugins_notify("scrobbler", "on_pause", "[{}]");
+    g_cb_count = 0;
+    TEST_ASSERT(evo_plugins_call("org.evo.scrob", "count", NULL, on_result, NULL) == 0, "queue");
+    TEST_ASSERT(wait_for(cond_one_cb, 3000) && strcmp(g_cb_json, "\"1:X\"") == 0, g_cb_json);
+    TEST_ASSERT(state_of("org.evo.scrob") == EVO_PLUGIN_STATE_RUNNING, "missing hooks disabled it");
+    g_cb_count = 0;
+    TEST_ASSERT(evo_plugins_call("org.evo.plain", "count", NULL, on_result, NULL) == 0, "queue plain");
+    TEST_ASSERT(wait_for(cond_one_cb, 3000) && strcmp(g_cb_json, "0") == 0, "a plugin without the kind got it");
+    evo_plugins_shutdown();
+    usleep(50000);
+    TEST_PASS();
+}
+
 void test_cov_plugin(void)
 {
     printf("\n--- Plugins (#397) ---\n");
@@ -521,4 +652,6 @@ void test_cov_plugin(void)
     t_json_and_log();
     t_settings_and_require();
     t_registry();
+    t_events_watcher();
+    t_notify_kinds();
 }
