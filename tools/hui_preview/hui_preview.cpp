@@ -735,6 +735,13 @@ int main(int argc, char **argv)
                                op.skip_label = "Skip intro"; }},
         {"osd_skip_next", 4, [&] { clear_focus(); op.chrome_hidden = 1; op.alpha = 0;
                                     op.skip_label = "Next episode"; }},
+        /* A cue line wider than the screen wraps instead of losing both ends. */
+        {"osd_captions_long", 4, [&] { clear_focus(); op.skip_label = nullptr;
+                                        op.subtitle_text = "I told you a hundred times that we should never have come back to this "
+                                                           "town, but you never listen to anything I say, do you?";
+                                        op.subtitle_text2 = "Je te l'ai dit cent fois, nous n'aurions jamais du revenir dans cette "
+                                                            "ville, mais tu n'ecoutes jamais rien de ce que je dis."; }},
+        {"osd_captions_long_xl", 4, [&] { clear_focus(); op.subtitle_face = 4; op.subtitle_text2 = nullptr; }},
         {"subtitles", 5, [&] { clear_focus(); }},
         {"mediainfo", 6, [&] { clear_focus(); }},
         {"settings_sidebar", 3, [&] { clear_focus(); fill_settings_fixture(sp, 0); }},

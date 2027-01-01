@@ -153,6 +153,76 @@ const ui::FontRef &caption_font(const ui::Fonts &fonts, int style)
     }
 }
 
+/* Widest a caption line may be: the screen less the OSD margins. */
+constexpr float kCaptionMaxW = 1920.0f - 2.0f * kMargin;
+
+/* Bytes in the UTF-8 sequence that starts with `lead` (1 for a stray byte). */
+std::size_t utf8_len(unsigned char lead)
+{
+    if (lead >= 0xF0)
+        return 4;
+    if (lead >= 0xE0)
+        return 3;
+    if (lead >= 0xC0)
+        return 2;
+    return 1;
+}
+
+/*
+ * Captions as the screen shows them. A cue line is drawn centred, so one wider
+ * than the screen lost its first and last words off both edges. Wrap at spaces
+ * the way the subtitle preview does, balanced so two lines come out about the
+ * same width, then break whatever is still too wide (a long word, or CJK text
+ * with no spaces) between characters.
+ */
+std::vector<std::string> wrap_captions(const std::vector<std::string> &in, const ui::FontRef &font, float sz)
+{
+    std::vector<std::string> out;
+    for (const std::string &text : in)
+    {
+        if (font.measure(text, sz) <= kCaptionMaxW)
+        {
+            out.push_back(text);
+            continue;
+        }
+        std::vector<std::string> lines = font.font->wrap(text, sz, kCaptionMaxW);
+        if (lines.size() > 1)
+        {
+            const float even = font.measure(text, sz) / static_cast<float>(lines.size()) * 1.15f;
+            std::vector<std::string> balanced = font.font->wrap(text, sz, std::min(even, kCaptionMaxW));
+            if (balanced.size() == lines.size())
+                lines = std::move(balanced);
+        }
+        for (const std::string &line : lines)
+        {
+            if (font.measure(line, sz) <= kCaptionMaxW)
+            {
+                out.push_back(line);
+                continue;
+            }
+            std::string cur;
+            for (std::size_t i = 0; i < line.size();)
+            {
+                const std::size_t n = std::min(utf8_len(static_cast<unsigned char>(line[i])), line.size() - i);
+                const std::string next = cur + line.substr(i, n);
+                if (!cur.empty() && font.measure(next, sz) > kCaptionMaxW)
+                {
+                    out.push_back(cur);
+                    cur = line.substr(i, n);
+                }
+                else
+                {
+                    cur = next;
+                }
+                i += n;
+            }
+            if (!cur.empty())
+                out.push_back(cur);
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 void OsdScreen::set(const evo_playback_osd_params_t &p)
@@ -541,16 +611,18 @@ void OsdScreen::draw_captions(DrawList &list, const Context &ctx, float chrome) 
         }
     }
     if (!sub_lines_.empty())
-        top = block(sub_lines_, bottom, size, kSub1[std::clamp(raw_.subtitle_color, 0, 3)], raw_.subtitle_background);
+        top = block(wrap_captions(sub_lines_, font, size), bottom, size,
+                    kSub1[std::clamp(raw_.subtitle_color, 0, 3)], raw_.subtitle_background);
     if (!sub2_lines_.empty())
     {
         const Color ink = kSub2[std::clamp(raw_.subtitle2_color, 0, 2)];
         const float sz2_base = caption_size(raw_.subtitle2_face > 0 ? raw_.subtitle2_face : raw_.subtitle_face);
         const float sz2 = sz2_base * 0.85f;
+        const std::vector<std::string> lines2 = wrap_captions(sub2_lines_, font, sz2);
         if (raw_.subtitle2_position == 1)
-            block(sub2_lines_, 120.0f + static_cast<float>(sub2_lines_.size()) * sz2 * 1.25f, sz2, ink, raw_.subtitle2_background);
+            block(lines2, 120.0f + static_cast<float>(lines2.size()) * sz2 * 1.25f, sz2, ink, raw_.subtitle2_background);
         else
-            block(sub2_lines_, top - 12.0f, sz2, ink, raw_.subtitle2_background);
+            block(lines2, top - 12.0f, sz2, ink, raw_.subtitle2_background);
     }
     (void)line_h;
 }
