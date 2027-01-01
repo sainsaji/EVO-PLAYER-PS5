@@ -1629,6 +1629,8 @@ typedef struct {
 
 typedef struct {
     SubtitleEntry *cues;
+    int *by_start;
+    double *prefix_end;
     char *text;
     int count;
     int refs;
@@ -1638,9 +1640,54 @@ static pthread_mutex_t s_external_mutex = PTHREAD_MUTEX_INITIALIZER;
 static SubtitleSnapshot *s_external;
 
 static void subtitle_snapshot_free(SubtitleSnapshot *snapshot) {
+    free(snapshot->by_start);
+    free(snapshot->prefix_end);
     free(snapshot->cues);
     free(snapshot->text);
     free(snapshot);
+}
+
+static void subtitle_sort_ids(SubtitleSnapshot *snapshot, int *tmp, int lo, int hi) {
+    if (hi - lo < 2) return;
+    int mid = lo + (hi - lo) / 2;
+    subtitle_sort_ids(snapshot, tmp, lo, mid);
+    subtitle_sort_ids(snapshot, tmp, mid, hi);
+
+    int *ids = snapshot->by_start;
+    const SubtitleEntry *cues = snapshot->cues;
+    if (cues[ids[mid - 1]].start_seconds <= cues[ids[mid]].start_seconds) return;
+
+    /* Taking the left cue on ties preserves file order. */
+    int left = lo, right = mid;
+    for (int i = lo; i < hi; ++i) {
+        if (right == hi || (left < mid &&
+            cues[ids[left]].start_seconds <= cues[ids[right]].start_seconds))
+            tmp[i] = ids[left++];
+        else
+            tmp[i] = ids[right++];
+    }
+    memcpy(ids + lo, tmp + lo, (size_t)(hi - lo) * sizeof(*ids));
+}
+
+static int subtitle_build_index(SubtitleSnapshot *snapshot) {
+    int n = snapshot->count;
+    snapshot->by_start = malloc((size_t)n * sizeof(*snapshot->by_start));
+    if (!snapshot->by_start) return 0;
+    int *tmp = malloc((size_t)n * sizeof(*tmp));
+    if (!tmp) return 0;
+    for (int i = 0; i < n; ++i) snapshot->by_start[i] = i;
+    subtitle_sort_ids(snapshot, tmp, 0, n);
+    free(tmp);
+
+    snapshot->prefix_end = malloc((size_t)n * sizeof(*snapshot->prefix_end));
+    if (!snapshot->prefix_end) return 0;
+    double latest = snapshot->cues[snapshot->by_start[0]].end_seconds;
+    for (int i = 0; i < n; ++i) {
+        double end = snapshot->cues[snapshot->by_start[i]].end_seconds;
+        if (end > latest) latest = end;
+        snapshot->prefix_end[i] = latest;
+    }
+    return 1;
 }
 
 /* The published pointer owns one reference. Long scans take another so
@@ -2352,6 +2399,7 @@ static int prospero_subtitle_load_file(
     int count = snapshot->count;
     if (!count) goto failed;
     subtitle_text_close(&src);
+    if (!subtitle_build_index(snapshot)) goto failed;
     snprintf(
         prospero_subtitle_path,
         sizeof(prospero_subtitle_path),
@@ -2497,19 +2545,23 @@ int prospero_subtitle_active_cue(double position, ProsperoSubtitleCue *out) {
     if (!out) return 0;
     pthread_mutex_lock(&s_external_mutex);
     int low = 0;
-    int high = s_external ? s_external->count - 1 : -1;
+    int count = s_external ? s_external->count : 0;
+    int high = count;
     int found = 0;
-    while (low <= high) {
+    /* The first prefix reaching position ends at the earliest cue that
+     * hasn't expired. If it hasn't started yet, no later cue has either. */
+    while (low < high) {
         int middle = low + (high - low) / 2;
-        const SubtitleEntry *cue = &s_external->cues[middle];
-        if (position < cue->start_seconds) {
-            high = middle - 1;
-        } else if (position > cue->end_seconds) {
+        if (s_external->prefix_end[middle] < position)
             low = middle + 1;
-        } else {
-            subtitle_copy_cue(middle, out);
+        else
+            high = middle;
+    }
+    if (low < count) {
+        int id = s_external->by_start[low];
+        if (s_external->cues[id].start_seconds <= position) {
+            subtitle_copy_cue(id, out);
             found = 1;
-            break;
         }
     }
     pthread_mutex_unlock(&s_external_mutex);
@@ -3580,9 +3632,18 @@ void prospero_subtitle_autosync_toggle(void)
     double *ends = (double *)malloc(sizeof(double) * (size_t)n);
     int started = 0;
     if (starts && ends) {
-        for (int i = 0; i < n; i++) {
-            starts[i] = snapshot->cues[i].start_seconds;
-            ends[i] = snapshot->cues[i].end_seconds;
+        /* Auto-sync uses the final end time when media duration is unknown.
+         * A long cue can outlast all the cues that start after it. */
+        int last = n - 1;
+        while (last > 0 && snapshot->cues[snapshot->by_start[last]].end_seconds <
+                           snapshot->prefix_end[n - 1])
+            --last;
+        int next = 0;
+        for (int i = 0; i < n; ++i) {
+            const SubtitleEntry *cue = &snapshot->cues[snapshot->by_start[i]];
+            int dest = i == last ? n - 1 : next++;
+            starts[dest] = cue->start_seconds;
+            ends[dest] = cue->end_seconds;
         }
         started = evo_subsync_start(current_media_path, audio_stream_index,
                                     -1, starts, ends, n);
