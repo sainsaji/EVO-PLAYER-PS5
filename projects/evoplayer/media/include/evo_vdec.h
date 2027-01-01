@@ -55,6 +55,7 @@ typedef struct {
     evo_vdec_backend backend;      /* requested; may be downgraded          */
     int   codec_id;                /* AVCodecID from the demuxer            */
     int   width, height;
+    float stream_sample_aspect;    /* explicit stream/container ratio, or 0 */
     const uint8_t *extradata; int extradata_size;   /* SPS/PPS etc.         */
     void *avctx_params;            /* AVCodecParameters* for the ffmpeg path */
 

@@ -33,6 +33,7 @@
 #include "pp_playback.h"
 #include "evo_subtitle_sidecar.h"
 #include "evo_hevc_au.h"
+#include "pp_video_geometry.h"
 #include "evo_audio_gain.h"
 #include "evo_langpref.h"
 #include "evo_stremio_account.h"
@@ -1032,6 +1033,23 @@ static void test_hevc_base_layer(void)
     TEST_PASS();
 }
 
+static void test_anamorphic_geometry(void)
+{
+    TEST_START("Anamorphic video geometry");
+    float x, y;
+    pp_video_quad_scale(720, 576, 64.0f / 45.0f, 1920, 1080, PP_ASPECT_FIT, &x, &y);
+    TEST_ASSERT(fabsf(x - 1.0f) < 0.0001f && fabsf(y - 1.0f) < 0.0001f, "16:9 PAL fills a 16:9 panel");
+    pp_video_quad_scale(720, 576, 16.0f / 15.0f, 1920, 1080, PP_ASPECT_FIT, &x, &y);
+    TEST_ASSERT(fabsf(x - 0.75f) < 0.0001f && y == 1.0f, "4:3 PAL pillarboxes");
+    pp_video_quad_scale(720, 576, 16.0f / 15.0f, 1920, 1080, PP_ASPECT_FILL, &x, &y);
+    TEST_ASSERT(x == 1.0f && fabsf(y - 4.0f / 3.0f) < 0.0001f, "4:3 PAL fill crops vertically");
+    pp_video_quad_scale(720, 576, 16.0f / 15.0f, 1920, 1080, PP_ASPECT_STRETCH, &x, &y);
+    TEST_ASSERT(x == 1.0f && y == 1.0f, "stretch covers the panel");
+    pp_video_quad_scale(1920, 1080, NAN, 1920, 1080, PP_ASPECT_FIT, &x, &y);
+    TEST_ASSERT(x == 1.0f && y == 1.0f, "invalid pixel aspect falls back to square");
+    TEST_PASS();
+}
+
 /* ==========================================================================
  * IPTV #180: a broken entry is skipped, the rest of the playlist loads
  * ========================================================================== */
@@ -1625,6 +1643,7 @@ int main(void)
     test_hdr_uv8();
     test_subtitle_sidecar_names();
     test_hevc_base_layer();
+    test_anamorphic_geometry();
     test_xtream_scan_list();
     test_xtream_scan_huge_vod();
     test_frame_interpolation();
