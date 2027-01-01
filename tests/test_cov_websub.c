@@ -704,6 +704,22 @@ static void ws_record_and_sidecars(void)
     TEST_ASSERT(evo_websub_db_get("SITE|u5", out, sizeof out) && !strcmp(out, "/p/new.srt"), "replaced");
     remove(evo_data_path("websub_downloads.json"));
 
+    /* #388: a record over 16 KB is read whole, not cut and then replaced. */
+    char lk[320], lp[320];
+    for (int i = 0; i < 150; i++) {
+        snprintf(lk, sizeof lk, "SITE|https://subs.example/download/%d/%0200d", i, 0);
+        snprintf(lp, sizeof lp, "/mnt/usb0/Movies/A Rather Long Film Title (2024)/%03d.%0120d.en.srt", i, 0);
+        evo_websub_db_put(lk, lp);
+    }
+    snprintf(lk, sizeof lk, "SITE|https://subs.example/download/%d/%0200d", 0, 0);
+    TEST_ASSERT(evo_websub_db_get(lk, out, sizeof out) && strstr(out, "/000."), "first of 150 long entries kept");
+    snprintf(lk, sizeof lk, "SITE|https://subs.example/download/%d/%0200d", 149, 0);
+    TEST_ASSERT(evo_websub_db_get(lk, out, sizeof out), "last kept");
+    /* #388: the shared data-dir file is never recorded as anyone's copy. */
+    evo_websub_db_put("SITE|shared-a", evo_data_path("websub_pick.srt"));
+    TEST_ASSERT(!evo_websub_db_get("SITE|shared-a", out, sizeof out), "shared pick file not recorded");
+    remove(evo_data_path("websub_downloads.json"));
+
     mkdir(WS_DIR "/s", 0755);
     const char *names[] = {"Film.srt", "Film.en.srt", "Film.en.2.srt", "Filmography.srt", "Film.txt", "Other.srt"};
     for (int i = 0; i < 6; i++) {
