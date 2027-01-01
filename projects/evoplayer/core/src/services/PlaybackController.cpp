@@ -90,7 +90,6 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/mastering_display_metadata.h>
-#include <libswscale/swscale.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <sys/time.h>
@@ -114,7 +113,6 @@ extern AVCodecContext *audio_ctx;
 extern evo_vdec *g_vdec;
 extern int g_vdec_force_ffmpeg;
 extern AVPacket *video_pending_pkt;
-extern struct SwsContext *play_sws;
 extern int screen;
 extern int player_paused;
 extern double media_duration_sec;
@@ -166,7 +164,7 @@ void PlaybackController::applyOnlineSubtitles()
             return;
         }
     }
-    if (prospero_subtitle_count > 0)
+    if (prospero_subtitle_count() > 0)
         return;                       /* a sidecar is already loaded */
     if (!prospero_subtitle_enabled)
         return;                       /* AUTO SUBTITLES is off: the picker still lists them */
@@ -669,12 +667,12 @@ void PlaybackController::stopPlayback() {
     }
 
     if (audio_decode_thread_running) {
-        audio_decode_thread_running = 0;
+        __atomic_store_n(&audio_decode_thread_running, 0, __ATOMIC_RELEASE);
         pthread_join(audio_decode_thread, nullptr);
     }
 
     if (audio_thread_running) {
-        audio_thread_running = 0;
+        __atomic_store_n(&audio_thread_running, 0, __ATOMIC_RELEASE);
         pthread_join(audio_thread, nullptr);
     }
     evo_controller_speaker_stop();
@@ -682,10 +680,8 @@ void PlaybackController::stopPlayback() {
     packet_queue_clear(&video_packet_queue);
     packet_queue_clear(&audio_packet_queue);
 
-    audio_queue_count = 0;
-    audio_queue_read = 0;
-    audio_queue_write = 0;
-    audio_accum_pos = 0;
+    evo_audio_queue_reset();
+    evo_audio_park_reset();
 
     if (video_pending_pkt) {
         av_packet_free(&video_pending_pkt);
@@ -703,10 +699,6 @@ void PlaybackController::stopPlayback() {
     }
 
     /* Scaler is sized to the closed file's geometry; the next file may differ. */
-    if (play_sws) {
-        sws_freeContext(play_sws);
-        play_sws = nullptr;
-    }
     evo_playback_release_sw_scaler();
 
     if (audio_handle >= 1) {
@@ -1595,10 +1587,7 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
                                                      ? audio_ctx->sample_rate
                                                      : 48000);
 
-                    audio_queue_read = 0;
-                    audio_queue_write = 0;
-                    audio_queue_count = 0;
-                    audio_accum_pos = 0;
+                    evo_audio_queue_reset();
 
                     prospero_audio_resampler_reset();
 
@@ -1690,11 +1679,11 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
      * asked for subtitles on their own (Settings > Auto Subtitles) and did not
      * just pick an embedded track. The setting was saved but never applied, so
      * a sidecar loaded and stayed off. */
-    if (prospero_subtitle_count > 0 && prospero_subtitle_requested_stream < 0) {
+    if (prospero_subtitle_count() > 0 && prospero_subtitle_requested_stream < 0) {
         auto settings = Application::getInstance().getSettingsService();
         if (!settings || settings->isAutoSubtitlesEnabled()) {
             prospero_subtitle_select_primary(-1);
-            EVO_LOGI("subtitles", "sidecar on: %d cues", prospero_subtitle_count);
+            EVO_LOGI("subtitles", "sidecar on: %d cues", prospero_subtitle_count());
         }
     }
     if (!m_source.subtitleUrl.empty()) {
@@ -1875,10 +1864,12 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
     }
 
     // Start background worker threads
+    evo_audio_queue_reset_drops();
+    evo_audio_park_reset();
     demux_thread_running = 1;
     video_thread_running = (video_stream_index >= 0) ? 1 : 0;
-    audio_decode_thread_running = (audio_ctx != nullptr) ? 1 : 0;
-    audio_thread_running = (audio_handle >= 1) ? 1 : 0;
+    __atomic_store_n(&audio_decode_thread_running, (audio_ctx != nullptr) ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&audio_thread_running, (audio_handle >= 1) ? 1 : 0, __ATOMIC_RELEASE);
 
     evo_boot_log("  pb: threads demux=1 video=%d adec=%d aout=%d",
                  video_thread_running, audio_decode_thread_running,
@@ -2254,7 +2245,7 @@ PlaybackController::SubChoice PlaybackController::currentSubChoice() {
     SubChoice c;
     if (!prospero_subtitle_enabled) {
         c.track = RECENT_SUB_OFF;
-    } else if (prospero_subtitle_use_external && prospero_subtitle_count > 0) {
+    } else if (prospero_subtitle_use_external && prospero_subtitle_count() > 0) {
         c.track = RECENT_SUB_EXTERNAL;
         /* A media server's sidecar lands in one shared temp file that the next
          * title overwrites; it is fetched again on every open anyway. */
@@ -2313,7 +2304,7 @@ void PlaybackController::restoreSubtitleChoice(const SubChoice* rem, bool explic
                                   sizeof prospero_subtitle_external_label, "%s",
                                   rem->label.c_str());
             }
-            if (prospero_subtitle_count > 0)
+            if (prospero_subtitle_count() > 0)
                 prospero_subtitle_select_primary(-1);
         }
 
@@ -2321,7 +2312,7 @@ void PlaybackController::restoreSubtitleChoice(const SubChoice* rem, bool explic
         if (rem->track >= 0) {
             match = prospero_embedded_subtitle_stream_index == rem->track &&
                     (explicitRequest || prospero_subtitle_select_primary(rem->track));
-            if (!match && !explicitRequest && prospero_subtitle_count > 0) {
+            if (!match && !explicitRequest && prospero_subtitle_count() > 0) {
                 /* The stream is gone: the sidecar rule the open skipped for it. */
                 const ISettingsService* st = Application::getInstance().getSettingsService();
                 if (!st || st->isAutoSubtitlesEnabled())
@@ -2329,7 +2320,7 @@ void PlaybackController::restoreSubtitleChoice(const SubChoice* rem, bool explic
             }
         } else if (rem->track == RECENT_SUB_EXTERNAL) {
             const char* cur = prospero_subtitle_external_path();
-            match = prospero_subtitle_use_external && prospero_subtitle_count > 0 &&
+            match = prospero_subtitle_use_external && prospero_subtitle_count() > 0 &&
                     (rem->path.empty() || (cur && rem->path == cur));
         }
         if (match) {

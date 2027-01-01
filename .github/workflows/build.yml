@@ -342,7 +342,7 @@ jobs:
           restore-keys: ${{ runner.os }}-sonar
 
       - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@v8
+        uses: SonarSource/sonarqube-scan-action@v9
         if: env.SONAR_TOKEN != ''
         continue-on-error: true
         env:

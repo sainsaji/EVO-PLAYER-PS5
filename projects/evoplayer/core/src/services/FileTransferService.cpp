@@ -15,6 +15,7 @@
 #include <sys/time.h>
 #include <utime.h>
 #include <errno.h>
+#include <strings.h>
 #include <queue>
 #include <condition_variable>
 
@@ -163,6 +164,10 @@ bool FileTransferService::startMove(const std::string& srcPath, const std::strin
         EVO_LOGW("transfer", "startMove: refused, '%s' is inside '%s' (#339)", dstDir.c_str(), srcPath.c_str());
         return false;
     }
+    if (transfer_dest_is_own_folder(srcPath, dstDir)) {
+        EVO_LOGW("transfer", "startMove: refused, '%s' is already in '%s'", srcPath.c_str(), dstDir.c_str());
+        return false;
+    }
 
     m_activeOp = FileOpType::Move;
     m_activeSrc = srcPath;
@@ -241,6 +246,25 @@ bool FileTransferService::startPaste(const std::string& targetDir) {
     return false;
 }
 
+/* Would renaming `oldName` to `newName` in `dir` replace another file? On a
+ * drive that ignores case, "a.mkv" -> "A.mkv" finds the file itself: then no
+ * entry is spelled exactly like the new name. */
+static bool renameTargetTaken(const std::string& dir, const std::string& oldName, const std::string& newName) {
+    struct stat st;
+    const std::string prefix = dir.empty() ? "" : dir + "/";
+    if (lstat((prefix + newName).c_str(), &st) != 0) return false;
+    if (strcasecmp(oldName.c_str(), newName.c_str()) != 0) return true;
+
+    evo_dir_t* d = evo_opendir(dir.empty() ? "." : dir.c_str());
+    if (!d) return true;
+    bool taken = false;
+    struct dirent* de;
+    while (!taken && (de = evo_readdir(d)) != nullptr)
+        taken = newName == de->d_name;
+    evo_closedir(d);
+    return taken;
+}
+
 bool FileTransferService::renameItem(const std::string& oldPath, const std::string& newName) {
     if (oldPath.empty() || newName.empty()) return false;
 
@@ -249,6 +273,13 @@ bool FileTransferService::renameItem(const std::string& oldPath, const std::stri
     size_t lastSlash = oldPath.find_last_of('/');
     std::string parentDir = (lastSlash != std::string::npos && lastSlash > 0) ? oldPath.substr(0, lastSlash) : "";
     std::string newPath = parentDir.empty() ? newName : (parentDir + "/" + newName);
+
+    const std::string oldName = (lastSlash != std::string::npos) ? oldPath.substr(lastSlash + 1) : oldPath;
+    if (renameTargetTaken(parentDir, oldName, newName)) {
+        EVO_LOGW("transfer", "renameItem: refused, '%s' already exists", newPath.c_str());
+        errno = EEXIST;   /* the browser tells the user why */
+        return false;
+    }
 
     if (rename(oldPath.c_str(), newPath.c_str()) == 0) {
         EVO_LOGI("transfer", "renameItem '%s' -> '%s' succeeded", oldPath.c_str(), newPath.c_str());
@@ -431,7 +462,10 @@ bool FileTransferService::scanTree(const std::string& rootPath, std::vector<File
             std::string itemFull = rootPath + "/" + itemRel;
 
             struct stat st;
-            if (stat(itemFull.c_str(), &st) != 0) continue;
+            if (stat(itemFull.c_str(), &st) != 0) {
+                m_skippedSources.insert(itemFull);   /* not copied (a dead link): a move must keep it */
+                continue;
+            }
 
             FileEntry fe;
             fe.relPath = itemRel;
@@ -801,7 +835,7 @@ bool FileTransferService::executeMove(const std::string& src, const std::string&
  * that still holds one (rmdir refuses a folder that is not empty). */
 void FileTransferService::deleteMovedSources(const std::string& path) {
     struct stat st;
-    if (stat(path.c_str(), &st) != 0) return;
+    if (lstat(path.c_str(), &st) != 0) return;   /* a link goes, not what it points to */
 
     if (!S_ISDIR(st.st_mode)) {
         if (m_skippedSources.find(path) == m_skippedSources.end())
@@ -823,7 +857,7 @@ void FileTransferService::deleteMovedSources(const std::string& path) {
 
 bool FileTransferService::recursiveDelete(const std::string& path) {
     struct stat st;
-    if (stat(path.c_str(), &st) != 0) return true;
+    if (lstat(path.c_str(), &st) != 0) return true;   /* a link goes, not what it points to */
 
     /* #342: say why a delete failed. EACCES/EPERM on a file another app owns
      * means EVO was not lifted - see the "jailbreak: lift" line at launch. */

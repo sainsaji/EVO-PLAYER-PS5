@@ -221,6 +221,7 @@ static int prospero_process_seek_request(void) {
      * unsynchronized anyway. The hold belongs to the seek alone.
      */
     video_decode_hold = 1;
+    evo_audio_park_hold_set(&audio_decode_hold, 1);
     usleep(5000);
     if (video_thread_running) {
         int waited_ms = 0;
@@ -236,211 +237,258 @@ static int prospero_process_seek_request(void) {
         }
     }
 
-    
-    /*
-     * Clear EOF immediately. This wakes the video and audio decoder
-     * loops while the seek and queue reset are being completed.
-     */
-    video_decode_done = 0;
-    video_decode_ready = 1;
-    dbg_read_fail = 0;
+    int audio_decode_ok = 1;
+    int audio_output_ok = 1;
+    const int adec_run = __atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE);
+    const int aout_run = __atomic_load_n(&audio_thread_running, __ATOMIC_ACQUIRE);
+    int adec_waited_ms = 0;
+    int aout_waited_ms = 0;
+    if (adec_run) {
+        audio_decode_ok = 0;
+        while (adec_waited_ms < 2000) {
+            if (evo_audio_park_is_parked(&audio_decode_parked)) {
+                audio_decode_ok = 1;
+                break;
+            }
+            usleep(1000);
+            adec_waited_ms++;
+        }
+    }
+    if (aout_run) {
+        audio_output_ok = 0;
+        while (aout_waited_ms < 250) {
+            if (evo_audio_park_is_parked(&audio_output_parked)) {
+                audio_output_ok = 1;
+                break;
+            }
+            usleep(1000);
+            aout_waited_ms++;
+        }
+    }
+    if (!audio_decode_ok || !audio_output_ok || adec_waited_ms > 50 || aout_waited_ms > 50) {
+        char d[96];
+        snprintf(d, sizeof d, "decode=%d/%d(%dms) output=%d/%d(%dms)",
+                 audio_decode_ok, adec_run, adec_waited_ms,
+                 audio_output_ok, aout_run, aout_waited_ms);
+        pp_stage_bc("SEEK_AUDIO_PARK", d);
+    }
 
-packet_queue_clear(
-        &video_packet_queue
-    );
-
-    packet_queue_clear(
-        &audio_packet_queue
-    );
-
-    if (video_pending_pkt) {
-        av_packet_free(
-            &video_pending_pkt
+    int result = -1;
+    if (!audio_decode_ok || !audio_output_ok) {
+        /* Refuse to clear queues, flush live decoders/resampler, or reposition
+         * while an audio thread may still be using them; fail via the normal
+         * seek recovery below so playback stays at the old position. */
+        toast(
+            "SEEK",
+            "Decoder seek failed"
         );
-
-        video_pending_pkt = NULL;
-    }
-
-    if (video_video_pending_pkt) {
-        av_packet_free(
-            &video_video_pending_pkt
-        );
-
-        video_video_pending_pkt = NULL;
-    }
-
-    audio_queue_count = 0;
-    audio_queue_read = 0;
-    audio_queue_write = 0;
-    audio_accum_pos = 0;
-    if (evo_pt_is_active()) {
-        evo_pt_reset();
-    }
-    evo_controller_speaker_flush();
-
-    double decoder_seek_seconds =
-        target_seconds;
-
-    /*
-     * No extra backstep. AVSEEK_FLAG_BACKWARD already lands on the keyframe at
-     * or before this timestamp, which is exactly what an inter-frame codec
-     * needs to restart. The 0.5 s that used to be subtracted here only widened
-     * the run-up the decoder then has to chew through and throw away - and
-     * when the target sat just after a keyframe it pushed the seek back a
-     * whole extra GOP, which is what made a longer seek hitch harder than a
-     * short one.
-     */
-
-    int seek_stream =
-        video_stream_index >= 0
-            ? video_stream_index
-            : audio_stream_index;
-
-    AVRational time_base =
-        play_fmt->streams[
-            seek_stream
-        ]->time_base;
-
-    int64_t seek_timestamp =
-        (int64_t)(
-            decoder_seek_seconds /
-            av_q2d(time_base)
-        );
-
-    /* #94: a seek in a raw .obu (no index - the demuxer scans forward from
-     * the last keyframe it has seen) took EVO down with nothing after it in
-     * evo.log. This line and the ms= on SEEK_AVFRAME bracket the call. */
-    {
-        char d[112];
-        snprintf(d, sizeof d, "fmt=%s ts=%lld target=%.3f",
-                 play_fmt->iformat ? play_fmt->iformat->name : "?",
-                 (long long)seek_timestamp, target_seconds);
-        pp_stage_bc("SEEK_BEGIN", d);
-    }
-    const int64_t seek_t0 = av_gettime_relative();
-
-    int result =
-        av_seek_frame(
-            play_fmt,
-            seek_stream,
-            seek_timestamp,
-            AVSEEK_FLAG_BACKWARD
-        );
-
-    /* Big files (14 GB GTA trailer) whose stream index doesn't cover the byte
-     * range can fail the timestamp seek; fall back to a byte seek. */
-    if (result < 0) {
-        result = av_seek_frame(play_fmt, seek_stream, seek_timestamp,
-                               AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
-    }
-    {
-        char d[112];
-        snprintf(d, sizeof d, "rc=%d ts=%lld strm=%d target=%.3f ms=%lld",
-                 result, (long long)seek_timestamp, seek_stream, target_seconds,
-                 (long long)((av_gettime_relative() - seek_t0) / 1000));
-        pp_stage_bc("SEEK_AVFRAME", d);   /* #32 diagnostics -> /mnt/usb0/evo.log */
-    }
-
-    if (result >= 0) {
+    } else {
         /*
-         * av_seek_frame() already flushes the demuxer before it repositions,
-         * then sets the stream's running dts to the timestamp it landed on.
-         * Flushing again here resets that dts. A container stamps its own
-         * packets so it never mattered - but a stream with no timestamps (raw
-         * .obu, AVFMT_NOTIMESTAMPS) has only that dts, and after the extra
-         * flush restarted at 0: every frame then read as before the target
-         * and the whole seek was decoded and thrown away in the dark (#94,
-         * Chimera: a jump to 118 s discarded 1005 frames and never played).
+         * Clear EOF immediately. This wakes the video and audio decoder
+         * loops while the seek and queue reset are being completed.
          */
-        if (!(play_fmt->iformat->flags & AVFMT_NOTIMESTAMPS))
-            avformat_flush(play_fmt);
+        video_decode_done = 0;
+        video_decode_ready = 1;
+        dbg_read_fail = 0;
 
-        evo_vdec_flush(g_vdec);   /* video codec + scratch frame/packet (A6) */
-        if (g_adec) {
-            evo_adec_flush(g_adec);
-        }
+        packet_queue_clear(
+            &video_packet_queue
+        );
 
-        if (audio_ctx) {
-            avcodec_flush_buffers(
-                audio_ctx
+        packet_queue_clear(
+            &audio_packet_queue
+        );
+
+        if (video_pending_pkt) {
+            av_packet_free(
+                &video_pending_pkt
             );
+
+            video_pending_pkt = NULL;
         }
 
-        prospero_audio_resampler_reset();
+        if (video_video_pending_pkt) {
+            av_packet_free(
+                &video_video_pending_pkt
+            );
 
+            video_video_pending_pkt = NULL;
+        }
+
+        evo_audio_queue_reset();
         if (evo_pt_is_active()) {
             evo_pt_reset();
         }
         evo_controller_speaker_flush();
 
-        if (
-            prospero_embedded_subtitle_ctx
-        ) {
-            avcodec_flush_buffers(
-                prospero_embedded_subtitle_ctx
-            );
-        }
-
-        prospero_embedded_subtitle_reset();
-
-        /*
-         * The UI position is base offset plus the new audio clock.
-         */
-        resume_base_offset_seconds =
+        double decoder_seek_seconds =
             target_seconds;
-        resume_base_anchor_pending = -1.0;
 
         /*
-         * Arm the audio discard window before the decode threads are let go,
-         * so the run-up between the keyframe this seek landed on and the
-         * target is dropped on the audio side too. Both clocks then restart
-         * from the target and the picture resumes without waiting for audio.
+         * No extra backstep. AVSEEK_FLAG_BACKWARD already lands on the keyframe at
+         * or before this timestamp, which is exactly what an inter-frame codec
+         * needs to restart. The 0.5 s that used to be subtracted here only widened
+         * the run-up the decoder then has to chew through and throw away - and
+         * when the target sat just after a keyframe it pushed the seek back a
+         * whole extra GOP, which is what made a longer seek hitch harder than a
+         * short one.
          */
-        if (target_seconds > 0.05)
-            audio_seek_discard_until = target_seconds;
-        else
-            audio_seek_discard_until = -1.0;
 
-        audio_samples_played = 0;
-        audio_samples_decoded = 0;
+        int seek_stream =
+            video_stream_index >= 0
+                ? video_stream_index
+                : audio_stream_index;
 
-        audio_clock_seconds = 0.0;
-        audio_pts_seconds = 0.0;
-        video_clock_seconds = 0.0;
+        AVRational time_base =
+            play_fmt->streams[
+                seek_stream
+            ]->time_base;
 
-        first_audio_pts_seconds = -1.0;
-        first_video_pts_seconds = -1.0;
-
-        video_decode_done = 0;
-        dbg_read_fail = 0;
-
-        /*
-         * Older builds allowed the audio decoder thread to exit at
-         * EOF. Restart it if this session reached EOF before seeking.
-         */
-        if (
-            audio_ctx &&
-            !audio_decode_thread_running
-        ) {
-            audio_decode_thread_running = 1;
-
-            pthread_create(
-                &audio_decode_thread,
-                NULL,
-                audio_decode_thread_func,
-                NULL
+        int64_t seek_timestamp =
+            (int64_t)(
+                decoder_seek_seconds /
+                av_q2d(time_base)
             );
+
+        /* #94: a seek in a raw .obu (no index - the demuxer scans forward from
+         * the last keyframe it has seen) took EVO down with nothing after it in
+         * evo.log. This line and the ms= on SEEK_AVFRAME bracket the call. */
+        {
+            char d[112];
+            snprintf(d, sizeof d, "fmt=%s ts=%lld target=%.3f",
+                     play_fmt->iformat ? play_fmt->iformat->name : "?",
+                     (long long)seek_timestamp, target_seconds);
+            pp_stage_bc("SEEK_BEGIN", d);
+        }
+        const int64_t seek_t0 = av_gettime_relative();
+
+        result =
+            av_seek_frame(
+                play_fmt,
+                seek_stream,
+                seek_timestamp,
+                AVSEEK_FLAG_BACKWARD
+            );
+
+        /* Big files (14 GB GTA trailer) whose stream index doesn't cover the byte
+         * range can fail the timestamp seek; fall back to a byte seek. */
+        if (result < 0) {
+            result = av_seek_frame(play_fmt, seek_stream, seek_timestamp,
+                                   AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
+        }
+        {
+            char d[112];
+            snprintf(d, sizeof d, "rc=%d ts=%lld strm=%d target=%.3f ms=%lld",
+                     result, (long long)seek_timestamp, seek_stream, target_seconds,
+                     (long long)((av_gettime_relative() - seek_t0) / 1000));
+            pp_stage_bc("SEEK_AVFRAME", d);   /* #32 diagnostics -> /mnt/usb0/evo.log */
         }
 
-    } else {
-        audio_seek_discard_until = -1.0;
-        toast(
-            "SEEK",
-            "Decoder seek failed"
-        );
+        if (result >= 0) {
+            /*
+             * av_seek_frame() already flushes the demuxer before it repositions,
+             * then sets the stream's running dts to the timestamp it landed on.
+             * Flushing again here resets that dts. A container stamps its own
+             * packets so it never mattered - but a stream with no timestamps (raw
+             * .obu, AVFMT_NOTIMESTAMPS) has only that dts, and after the extra
+             * flush restarted at 0: every frame then read as before the target
+             * and the whole seek was decoded and thrown away in the dark (#94,
+             * Chimera: a jump to 118 s discarded 1005 frames and never played).
+             */
+            if (!(play_fmt->iformat->flags & AVFMT_NOTIMESTAMPS))
+                avformat_flush(play_fmt);
+
+            evo_vdec_flush(g_vdec);   /* video codec + scratch frame/packet (A6) */
+            if (g_adec) {
+                evo_adec_flush(g_adec);
+            }
+
+            if (audio_ctx) {
+                avcodec_flush_buffers(
+                    audio_ctx
+                );
+            }
+
+            prospero_audio_resampler_reset();
+
+            if (evo_pt_is_active()) {
+                evo_pt_reset();
+            }
+            evo_controller_speaker_flush();
+
+            if (
+                prospero_embedded_subtitle_ctx
+            ) {
+                avcodec_flush_buffers(
+                    prospero_embedded_subtitle_ctx
+                );
+            }
+
+            prospero_embedded_subtitle_reset();
+
+            /*
+             * The UI position is base offset plus the new audio clock.
+             */
+            resume_base_offset_seconds =
+                target_seconds;
+            resume_base_anchor_pending = -1.0;
+
+            /*
+             * Arm the audio discard window before the decode threads are let go,
+             * so the run-up between the keyframe this seek landed on and the
+             * target is dropped on the audio side too. Both clocks then restart
+             * from the target and the picture resumes without waiting for audio.
+             */
+            if (target_seconds > 0.05)
+                audio_seek_discard_until = target_seconds;
+            else
+                audio_seek_discard_until = -1.0;
+
+            audio_samples_played = 0;
+            audio_samples_decoded = 0;
+
+            audio_clock_seconds = 0.0;
+            audio_pts_seconds = 0.0;
+            video_clock_seconds = 0.0;
+
+            first_audio_pts_seconds = -1.0;
+            first_video_pts_seconds = -1.0;
+
+            video_decode_done = 0;
+            dbg_read_fail = 0;
+
+            /*
+             * Older builds allowed the audio decoder thread to exit at
+             * EOF. Restart it if this session reached EOF before seeking.
+             */
+            if (
+                audio_ctx &&
+                !__atomic_load_n(&audio_decode_thread_running, __ATOMIC_ACQUIRE)
+            ) {
+                evo_audio_park_set_parked(&audio_decode_parked, 1);
+                __atomic_store_n(&audio_decode_thread_running, 1, __ATOMIC_RELEASE);
+
+                if (pthread_create(
+                        &audio_decode_thread,
+                        NULL,
+                        audio_decode_thread_func,
+                        NULL
+                    ) != 0) {
+                    __atomic_store_n(&audio_decode_thread_running, 0, __ATOMIC_RELEASE);
+                }
+            }
+
+        } else {
+            audio_seek_discard_until = -1.0;
+            toast(
+                "SEEK",
+                "Decoder seek failed"
+            );
+        }
     }
 
     prospero_seek_in_progress = 0;
+    evo_audio_park_hold_set(&audio_decode_hold, 0);
     video_decode_hold = 0;
 
     pp_playback_notify_seek_end(

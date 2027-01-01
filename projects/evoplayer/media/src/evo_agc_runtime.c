@@ -1,4 +1,6 @@
 #include "evo_agc_runtime.h"
+#include "evo_agc_upscale_key.h"
+#include "evo_agc_pack_uv.h"
 #include "evo_agc_shader_header.h"
 #include "evo_agc_pipes.h"
 #include "evo_boot_log.h"
@@ -253,6 +255,9 @@ typedef struct evo_agc_device {
     struct {
         const uint8_t *src;
         int            src_pitch;
+        int            planar_rg16;
+        const uint8_t *src2;
+        int            src2_pitch;
         uint32_t       width, height, bpp;
         int64_t        pts_us;
         uint64_t       frame_staged;
@@ -364,10 +369,10 @@ typedef struct evo_agc_device {
          * frame, plan and picture settings. A redraw of the same frame (the
          * other scanout buffer, a subtitle or OSD frame over it) then runs
          * only the final pass. See agc_upscale_run. */
-        int          net_valid;
-        int64_t      net_pts;
-        int          net_key[14];
-        uint32_t     reused;           /* final-pass-only runs, for the us= log */
+        int                  net_valid;
+        int64_t              net_pts;
+        evo_agc_up_net_key_t net_key;
+        uint32_t             reused;   /* final-pass-only runs, for the us= log */
         /* This frame carried upscale passes; frame_end times its GPU work. */
         int          this_frame;
         uint32_t     window_frames;
@@ -1507,7 +1512,9 @@ int evo_agc_runtime_init(int width, int height, int hdr)
     sceVideoOutSetFlipRate(g_agc_dev.video_handle, 0);
 
     int32_t sup120 = sceVideoOutIsOutputSupported(g_agc_dev.video_handle, 0x000000000000000FUL, NULL, NULL, 0);
-    g_agc_dev.supports_120hz = (sup120 >= 0) ? 1 : 0;
+    /* Returns 1 = supported, 0 = not supported (one bit of the HDMI sink's
+     * supported-mode mask); negative only for a refused call. 0 is NO. */
+    g_agc_dev.supports_120hz = (sup120 == 1) ? 1 : 0;
     evo_boot_log("agc display 120hz support probe rc=%d (%s)",
                  sup120, g_agc_dev.supports_120hz ? "YES" : "NO");
 
@@ -2554,6 +2561,7 @@ void evo_agc_runtime_set_player_mode(int is_player)
     g_agc_dev.is_player_mode = is_player;
     /* a new file decides HDR10 by its own first frame, not the last file's */
     g_agc_dev.last_video_trc = -1;
+    g_agc_dev.up.net_valid = 0;
     evo_agc_motion_smoothing_reset();
     if (is_player) {
         /* Clear both scanout buffers once upon entering player mode so letterbox borders are dark */
@@ -2963,6 +2971,7 @@ int evo_agc_runtime_set_hdr_output(int enable)
     g_agc_dev.ui_dirty[0] = g_agc_dev.ui_dirty[1] = 1;
     g_agc_dev.video_pts[0] = g_agc_dev.video_pts[1] = INT64_MIN;
     g_agc_dev.bound_pipeline = -1;
+    g_agc_dev.up.net_valid = 0;
 
     evo_vo_output_status vout;
     memset(&vout, 0, sizeof(vout));
@@ -3167,7 +3176,7 @@ static int stage_plane(evo_agc_transient_ring_t *ring, uint32_t slot,
     const int cacheable = (cache_slot >= 0 && cache_slot < 3 && pts_us != INT64_MIN);
     if (cacheable) {
         const typeof(g_agc_dev.stage_cache[0]) *c = &g_agc_dev.stage_cache[cache_slot];
-        if (c->valid && c->src == src && c->src_pitch == src_pitch &&
+        if (c->valid && !c->planar_rg16 && c->src == src && c->src_pitch == src_pitch &&
             c->width == width && c->height == height && c->bpp == bpp &&
             c->pts_us == pts_us &&
             (g_agc_dev.frame_counter - c->frame_staged) < 2u) {
@@ -3192,6 +3201,7 @@ static int stage_plane(evo_agc_transient_ring_t *ring, uint32_t slot,
         typeof(g_agc_dev.stage_cache[0]) *c = &g_agc_dev.stage_cache[cache_slot];
         c->src = src;
         c->src_pitch = src_pitch;
+        c->planar_rg16 = 0;
         c->width = width;
         c->height = height;
         c->bpp = bpp;
@@ -3210,7 +3220,7 @@ static int stage_plane(evo_agc_transient_ring_t *ring, uint32_t slot,
 static int stage_planar_uv_to_rg16(evo_agc_transient_ring_t *ring, uint32_t slot,
                                    const uint8_t *u, int u_pitch,
                                    const uint8_t *v, int v_pitch,
-                                   uint32_t cw2, uint32_t ch2,
+                                   uint32_t cw2, uint32_t ch2, int64_t pts_us,
                                    uint32_t *out_pitch, uint64_t *out_gpu)
 {
     if (!ring || !u || !v || u_pitch <= 0 || v_pitch <= 0 || cw2 == 0 || ch2 == 0) {
@@ -3225,6 +3235,19 @@ static int stage_planar_uv_to_rg16(evo_agc_transient_ring_t *ring, uint32_t slot
         if (out_pitch) *out_pitch = 0;
         if (out_gpu) *out_gpu = 0;
         return -1;
+    }
+
+    /* Only 10-bit planar frames use RG16. Slot 1 also holds ordinary U
+     * and interleaved UV, including P010 with the same bytes per pixel. */
+    typeof(g_agc_dev.stage_cache[0]) *c = &g_agc_dev.stage_cache[1];
+    if (pts_us != INT64_MIN && c->valid && c->planar_rg16 &&
+        c->src == u && c->src_pitch == u_pitch &&
+        c->src2 == v && c->src2_pitch == v_pitch &&
+        c->width == cw2 && c->height == ch2 && c->pts_us == pts_us &&
+        (g_agc_dev.frame_counter - c->frame_staged) < 2u) {
+        if (out_pitch) *out_pitch = c->gpu_pitch;
+        if (out_gpu) *out_gpu = c->gpu_addr;
+        return 0;
     }
 
     uint32_t pitch = (row_bytes + 255u) & ~255u;
@@ -3243,28 +3266,34 @@ static int stage_planar_uv_to_rg16(evo_agc_transient_ring_t *ring, uint32_t slot
     uint8_t *dst = (uint8_t *)slice.cpu;
     const int nt = nt_stores_enabled() && ((uintptr_t)dst & 15u) == 0u &&
                    (pitch & 15u) == 0u;
-    const uint32_t vec = nt ? (cw2 & ~3u) : 0u;
     for (uint32_t r = 0; r < ch2; ++r) {
-        const uint16_t * __restrict src_u = (const uint16_t *)(u + (size_t)r * (size_t)u_pitch);
-        const uint16_t * __restrict src_v = (const uint16_t *)(v + (size_t)r * (size_t)v_pitch);
-        uint32_t * __restrict dst_row = (uint32_t *)(dst + (size_t)r * (size_t)pitch);
-        for (uint32_t c = 0; c < vec; c += 4u) {
-            const __m128i q = _mm_set_epi32(
-                (int)((uint32_t)src_u[c + 3] | ((uint32_t)src_v[c + 3] << 16)),
-                (int)((uint32_t)src_u[c + 2] | ((uint32_t)src_v[c + 2] << 16)),
-                (int)((uint32_t)src_u[c + 1] | ((uint32_t)src_v[c + 1] << 16)),
-                (int)((uint32_t)src_u[c + 0] | ((uint32_t)src_v[c + 0] << 16)));
-            _mm_stream_si128((__m128i *)(dst_row + c), q);
-        }
-        for (uint32_t c = vec; c < cw2; ++c)
-            dst_row[c] = (uint32_t)src_u[c] | ((uint32_t)src_v[c] << 16);
-        if (vec < cw2)
-            evo_agc_runtime_cache_flush(dst_row + vec, (size_t)(cw2 - vec) * 4u);
+        const uint8_t *src_u = u + (size_t)r * (size_t)u_pitch;
+        const uint8_t *src_v = v + (size_t)r * (size_t)v_pitch;
+        uint8_t *dst_row = dst + (size_t)r * pitch;
+        const uint32_t vec = pack_uv_rg16_row(dst_row, src_u, src_v, cw2, nt);
+        if (nt && vec < cw2)
+            evo_agc_runtime_cache_flush(dst_row + vec * 4u, (size_t)(cw2 - vec) * 4u);
     }
     if (nt)
         _mm_sfence();
     else
         evo_agc_runtime_cache_flush(slice.cpu, total_bytes);
+
+    if (pts_us != INT64_MIN) {
+        c->planar_rg16 = 1;
+        c->src = u;
+        c->src_pitch = u_pitch;
+        c->src2 = v;
+        c->src2_pitch = v_pitch;
+        c->width = cw2;
+        c->height = ch2;
+        c->bpp = 4u;
+        c->pts_us = pts_us;
+        c->frame_staged = g_agc_dev.frame_counter;
+        c->gpu_pitch = pitch;
+        c->gpu_addr = slice.gpu_addr;
+        c->valid = 1;
+    }
 
     if (out_pitch) *out_pitch = pitch;
     if (out_gpu) *out_gpu = slice.gpu_addr;
@@ -4028,7 +4057,8 @@ static int g_hdr_map_mode;
  * settings, runs only the final pass. Measured on a PS5 Pro, 960x540 -> 4K,
  * AI Maximum: 56 network runs a second on a 6 fps file with PGS subtitles
  * shown a third of the time, where once per source frame is enough. */
-static int agc_upscale_run(const agc_up_plan_t *pl, int64_t pts_us)
+static int agc_upscale_run(const agc_up_plan_t *pl, int pipe_id, int ten_bit,
+                           int color_trc, int has_dovi, int64_t pts_us)
 {
     static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     const uint32_t sw = pl->src_w, sh = pl->src_h;
@@ -4041,21 +4071,18 @@ static int agc_upscale_run(const agc_up_plan_t *pl, int64_t pts_us)
     agc_up_tex_t l0_tex = up_tex(&l0, 1);
     int rc = 0;
 
-    int key[14];
-    key[0] = pl->mode; key[1] = pl->net; key[2] = 0;   /* no 10-bit upscale path on main yet */
-    key[3] = (int)sw; key[4] = (int)sh;
-    key[5] = pl->x0; key[6] = pl->y0; key[7] = pl->x1; key[8] = pl->y1;
-    key[9] = g_deep_black_mode; key[10] = g_hdr_peak_nits; key[11] = g_hdr_map_mode;
-    float uvsum = pl->uv[0] + 3.0f * pl->uv[1] + 7.0f * pl->uv[2] + 13.0f * pl->uv[3];
-    memcpy(&key[12], &uvsum, sizeof(int));
-    key[13] = pl->restore;
-    /* AI Standard (net 0) never reuses: it sometimes draws a corrupted patch
-     * (issue #293), which a reuse would hold on screen while paused. It is
-     * the cheapest network, so it simply runs again. */
-    const int reuse = !(pl->mode == EVO_AGC_UPSCALE_AI && pl->net == 0) &&
-                      pts_us != INT64_MIN && g_agc_dev.up.net_valid &&
-                      g_agc_dev.up.net_pts == pts_us &&
-                      memcmp(key, g_agc_dev.up.net_key, sizeof(key)) == 0;
+    evo_agc_up_net_key_t key;
+    evo_agc_up_build_key(&key, pl->mode, pl->net, ten_bit, sw, sh,
+                         pl->x0, pl->y0, pl->x1, pl->y1, pl->uv,
+                         pipe_id, g_agc_dev.is_hdr, color_trc,
+                         g_deep_black_mode, g_hdr_peak_nits, g_hdr_map_mode,
+                         pl->restore, has_dovi);
+    /* AI Standard (net 0) never reuses (#293); Dolby Vision param blocks
+     * never reuse either. */
+    const int reuse = evo_agc_up_can_reuse(g_agc_dev.up.net_valid,
+                                           g_agc_dev.up.net_pts,
+                                           &g_agc_dev.up.net_key,
+                                           pts_us, &key);
     /* Invalid until this run's passes are recorded; set again below. */
     g_agc_dev.up.net_valid = 0;
 
@@ -4144,10 +4171,10 @@ done:
     agc_up_restore_scanout();
     if (rc == 0) {
         g_agc_dev.up.this_frame = 1;
-        if (pts_us != INT64_MIN) {
+        if (pts_us != INT64_MIN && evo_agc_up_key_reusable(&key)) {
             g_agc_dev.up.net_valid = 1;
             g_agc_dev.up.net_pts = pts_us;
-            memcpy(g_agc_dev.up.net_key, key, sizeof(key));
+            memcpy(&g_agc_dev.up.net_key, &key, sizeof(key));
         }
         if (reuse)
             g_agc_dev.up.reused++;
@@ -4657,11 +4684,12 @@ static int agc_interp_run_warp(const agc_interp_plan_t *ipl, const agc_up_plan_t
 
     if (upl) {
         agc_up_surface_t l0 = up_surface(UP_SLOT_L0, sw, sh, 0);
+        g_agc_dev.up.net_valid = 0;
         rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 0, 0,
                                 (int)sw, (int)sh, full, params, tex_warp, 3);
         if (rc == 0) {
             evo_agc_flush_color_target();
-            rc = agc_upscale_run(upl, INT64_MIN);
+            rc = agc_upscale_run(upl, EVO_AGC_PIPE_INTERP_WARP, 0, 0, 0, INT64_MIN);
         }
     } else {
         agc_up_surface_t scan;
@@ -4687,11 +4715,12 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
 
     if (upl) {
         agc_up_surface_t l0 = up_surface(UP_SLOT_L0, sw, sh, 0);
+        g_agc_dev.up.net_valid = 0;
         rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 0, 0,
                                 (int)sw, (int)sh, full, params, tex3, 3);
         if (rc == 0) {
             evo_agc_flush_color_target();
-            rc = agc_upscale_run(upl, INT64_MIN);
+            rc = agc_upscale_run(upl, EVO_AGC_PIPE_INTERP_WARP, 0, 0, 0, INT64_MIN);
         }
     } else {
         agc_up_surface_t scan;
@@ -5060,7 +5089,8 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         uint32_t ch2 = (uint32_t)(coded_h / 2);
 
         if (ten_bit && planar) {
-            if (stage_planar_uv_to_rg16(ring, slot, u, u_pitch, v, v_pitch, cw2, ch2, &uv_pitch_gpu, &uv_gpu) != 0) {
+            if (stage_planar_uv_to_rg16(ring, slot, u, u_pitch, v, v_pitch,
+                                        cw2, ch2, pts_us, &uv_pitch_gpu, &uv_gpu) != 0) {
                 evo_boot_log("agc_blit_yuv: stage planar UV to RG16 failed");
                 evo_boot_log_flush();
                 return -1;
@@ -5131,7 +5161,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                 return -1;
         }
     } else if (upscale) {
-        if (agc_upscale_run(&up_plan, pts_us) != 0)
+        if (agc_upscale_run(&up_plan, pipe_id, ten_bit, color_trc, dovi != NULL, pts_us) != 0)
             return -1;
     }
 

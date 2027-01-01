@@ -438,7 +438,8 @@ bool find_next_network(const std::string& url, std::string& nextUrl, std::string
     NetworkStorageService& svc = NetworkStorageService::getInstance();
     const NetworkProtocol proto = ftp ? NetworkProtocol::FTP : NetworkProtocol::SMB;
     const NetworkShare* share = nullptr;
-    for (const NetworkShare& sh : svc.getShares())
+    const std::vector<NetworkShare> shares = svc.getShares();
+    for (const NetworkShare& sh : shares)
         if (sh.protocol == proto && sh.port == port && lower(sh.host) == lower(host)) { share = &sh; break; }
     if (!share) return false;
 
@@ -914,6 +915,19 @@ bool skip_press(P& playback, const PlaybackSource& src, uint64_t now)
     return true;
 }
 
+/* Circle while the skip button is up: the viewer wants to watch this stretch.
+ * The button goes for good on it, and the caller lets the OSD fade, so Circle
+ * clears the picture instead of asking to stop. False = not ours. */
+bool skip_dismiss()
+{
+    const auto& segs = skip_segments();
+    if (g_skip.shown < 0 || g_skip.shown >= static_cast<int>(segs.size())) return false;
+    g_skip.flags[g_skip.shown].handled = true;
+    g_skip.shown = -1;
+    evo_boot_log("skip: Circle dismissed the button");
+    return true;
+}
+
 } // namespace
 
 void PlayerScreen::setFolderQueue(const std::vector<std::string>& paths,
@@ -936,8 +950,8 @@ bool PlayerScreen::hasActiveOverlay() const {
         if (playback && !playback->isMusicMode()) {
             double subPos = prospero_subtitle_position(subtitleClockSeconds());
             if (prospero_subtitle_use_external) {
-                const ProsperoSubtitleCue* cue = prospero_subtitle_active_cue(subPos);
-                if (cue && cue->text[0]) return true;
+                ProsperoSubtitleCue cue;
+                if (prospero_subtitle_active_cue(subPos, &cue)) return true;
             } else {
                 char activeSubText[PROSPERO_EMBEDDED_SUBTITLE_TEXT_SIZE] = {0};
                 prospero_embedded_subtitle_text_at(subPos, activeSubText, sizeof(activeSubText));
@@ -1016,6 +1030,12 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
         return true;
     }
     if (pressed & PadButtons::Circle) {
+        /* With the skip button up, Circle hides it and the OSD (the press
+         * above just restarted the OSD timer, so expire it). */
+        if (skip_dismiss()) {
+            m_controlsLastUsedMs = 0;
+            return true;
+        }
         // Stop playback confirmation prompt
         if (screenMgr) {
             screenMgr->navigateTo(ScreenId::ExitConfirm);
@@ -1426,10 +1446,11 @@ void PlayerScreen::feedPerformanceHud() {
     std::snprintf(l_pipeline, sizeof(l_pipeline), "UPSCALER %s  /  SMOOTH %s  /  %s",
                   evo_agc_upscale_label(), evo_agc_motion_smoothing_label(),
                   evo_hw_model_name());
-    std::snprintf(l_queues, sizeof(l_queues), "QUEUES  video %d/96  audio %d/96  pcm %d",
+    std::snprintf(l_queues, sizeof(l_queues), "QUEUES  video %d/96  audio %d/96  pcm %d  drop %llu",
                   packet_queue_count(&video_packet_queue),
                   packet_queue_count(&audio_packet_queue),
-                  audio_queue_count);
+                  evo_audio_queue_count(),
+                  static_cast<unsigned long long>(evo_audio_queue_drops()));
     std::snprintf(l_clocks, sizeof(l_clocks), "CLOCKS  video %.2f  audio %.2f  delta %.3f",
                   evo_pb_video_clock_s(), audio_clock_seconds,
                   evo_pb_video_clock_s() - audio_clock_seconds);
@@ -1502,9 +1523,9 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
         }
 
         if (prospero_subtitle_use_external) {
-            const ProsperoSubtitleCue* cue = prospero_subtitle_active_cue(subPos);
-            if (cue && cue->text[0]) {
-                std::snprintf(activeSubText, sizeof(activeSubText), "%s", cue->text);
+            ProsperoSubtitleCue cue;
+            if (prospero_subtitle_active_cue(subPos, &cue)) {
+                std::snprintf(activeSubText, sizeof(activeSubText), "%s", cue.text);
             }
         } else {
             prospero_embedded_subtitle_text_at(subPos, activeSubText, sizeof(activeSubText));

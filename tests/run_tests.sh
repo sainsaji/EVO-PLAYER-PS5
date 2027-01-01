@@ -118,6 +118,7 @@ SRCS=(
     "${REPO_ROOT}/tests/test_dovi_fel.cpp"
     "${MEDIA}/src/evo_dovi_fel.c"
     "${REPO_ROOT}/tests/test_av_speed.cpp"
+    "${MEDIA}/src/evo_hevc_au.c"
     "${REPO_ROOT}/tests/test_cast_dial.cpp"
     "${REPO_ROOT}/tests/test_cov_cast.c"   # includes evo_cast_receiver.c to reach its statics
     # The cast receiver plays links through the full-length resolver, which
@@ -143,6 +144,7 @@ SRCS=(
     "${CORE}/src/services/FileTransferService.cpp"
     "${CORE}/src/services/NetArtFetcher.cpp"
     "${REPO_ROOT}/tests/test_cov_small.cpp"    # fakes the browser engine seam's C calls
+    "${REPO_ROOT}/tests/test_agc_upscale_key.c"
     "${REPO_ROOT}/tests/test_media_remote.c"   # PS5 Media Remote (#238), stubs scePad*
     "${EVO}/browser/evo_page_engine.cpp"
     "${EVO}/browser/browser/virtual_cursor.cpp"
@@ -150,6 +152,7 @@ SRCS=(
     "${UI}/src/evo_media_remote.c"
     "${MEDIA}/src/evo_perf_monitor.c"
     "${MEDIA}/src/evo_speaker_cal.c"
+    "${REPO_ROOT}/tests/test_cov_audio_queue.c"
     "${EVO}/src/evo_crash_note.c"
 )
 

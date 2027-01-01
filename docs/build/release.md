@@ -9,7 +9,7 @@ A release carries four files, all built by CI from the pinned toolchain:
 
 | File | For |
 |---|---|
-| `EVOPlayer-<tag>-PPSA99039.ffpfsc` | the image, for base PS5 and PS5 Pro alike: it asks for the [Pro memory mode](../hardware/memory-budget.md#pro-memory-mode-and-the-caps-143-decided-2026-10-22), which a base console ignores |
+| `EVOPlayer-<tag>-PPSA99039.ffpfsc` | the image, for base PS5 and PS5 Pro alike: it asks for the [Pro memory mode](../hardware/memory-budget.md#pro-memory-mode-and-the-caps-143-decided-2026-10-22), which a Pro honours and a base PS5 on FW 13.60 grants too (tested in #356) |
 | `EVOPlayer-<tag>-PPSA99039-pro.ffpfsc` | the same file under its old name, so EVO 0.14 and older on a Pro find the update; drop once those are gone |
 | `EVOPlayer-<tag>-PPSA99039.pkg` | the same app as a fake-signed package (ps5-pkgkit), for a package installer |
 | `EVOPlayer-<tag>-PPSA99039.zip` | the folder-title archive, for loaders that want loose files |

@@ -580,9 +580,9 @@ static void map_meta(int a, cJSON *m, evo_provider_item_t *it)
         size_t b = 0;
         it->facts[0] = '\0';
         if (year[0]) b += (size_t)snprintf(it->facts + b, sizeof it->facts - b, "%s", year);
-        if (jstr(m, "runtime")[0])
+        if (jstr(m, "runtime")[0] && b < sizeof it->facts)
             b += (size_t)snprintf(it->facts + b, sizeof it->facts - b, "%s%s", b ? "  \xC2\xB7  " : "", jstr(m, "runtime"));
-        if (genres[0])
+        if (genres[0] && b < sizeof it->facts)
             snprintf(it->facts + b, sizeof it->facts - b, "%s%s", b ? "  \xC2\xB7  " : "", genres);
     }
     const char *poster = jstr(m, "poster");
@@ -1054,8 +1054,8 @@ static void emit_seasons(int a, const char *type, const char *id,
     cJSON *meta = cJSON_GetObjectItem(S->meta, "meta");
     cJSON *videos = meta ? cJSON_GetObjectItem(meta, "videos") : NULL;
     int seasons[128], counts[128], ns = 0;
-    for (int i = 0; videos && i < cJSON_GetArraySize(videos); ++i) {
-        cJSON *v = cJSON_GetArrayItem(videos, i);
+    cJSON *v;
+    cJSON_ArrayForEach(v, videos) {
         cJSON *s = cJSON_GetObjectItem(v, "season");
         int sn = (s && cJSON_IsNumber(s)) ? s->valueint : 1;
         int j = 0;
@@ -1090,22 +1090,45 @@ static void emit_seasons(int a, const char *type, const char *id,
     free(items);
 }
 
+/* Sort small references before materialising the large provider rows. */
+typedef struct {
+    cJSON *video;
+    int number, index;
+} episode_ref;
+
+static int episode_order(const void *lhs, const void *rhs)
+{
+    const episode_ref *a = lhs, *b = rhs;
+    if (a->number != b->number)
+        return a->number < b->number ? -1 : 1;
+    return a->index - b->index;
+}
+
 static void emit_episodes(int a, const char *type, int season,
                           evo_provider_items_cb cb, void *ud)
 {
     cJSON *meta = cJSON_GetObjectItem(S->meta, "meta");
     cJSON *videos = meta ? cJSON_GetObjectItem(meta, "videos") : NULL;
-    int n = videos ? cJSON_GetArraySize(videos) : 0;
-    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)n + 1, sizeof *items);
-    if (!items) { if (cb) cb(0, NULL, 0, 0, ud); return; }
-    int k = 0;
-    for (int i = 0; i < n; ++i) {
-        cJSON *v = cJSON_GetArrayItem(videos, i);
-        cJSON *s = cJSON_GetObjectItem(v, "season"), *e = cJSON_GetObjectItem(v, "episode");
-        int sn = (s && cJSON_IsNumber(s)) ? s->valueint : 1;
-        int en = (e && cJSON_IsNumber(e)) ? e->valueint : i + 1;
+    const int n = cJSON_GetArraySize(videos);
+    episode_ref *refs = n ? calloc((size_t)n, sizeof *refs) : NULL;
+    if (n && !refs) { if (cb) cb(0, NULL, 0, 0, ud); return; }
+    int k = 0, index = 0;
+    cJSON *v;
+    cJSON_ArrayForEach(v, videos) {
+        ++index;
+        cJSON *s = cJSON_GetObjectItem(v, "season");
+        int sn = cJSON_IsNumber(s) ? s->valueint : 1;
         if (sn != season || !jstr(v, "id")[0]) continue;
-        evo_provider_item_t *it = &items[k++];
+        cJSON *e = cJSON_GetObjectItem(v, "episode");
+        refs[k++] = (episode_ref){v, cJSON_IsNumber(e) ? e->valueint : index, index};
+    }
+    if (k > 1) qsort(refs, (size_t)k, sizeof *refs, episode_order);
+    evo_provider_item_t *items = calloc((size_t)k + 1, sizeof *items);
+    if (!items) { free(refs); if (cb) cb(0, NULL, 0, 0, ud); return; }
+    for (int i = 0; i < k; ++i) {
+        v = refs[i].video;
+        int en = refs[i].number;
+        evo_provider_item_t *it = &items[i];
         evo_provider_item_clear(it);
         snprintf(it->id, sizeof it->id, "e:%d:%s:%s", a, type, jstr(v, "id"));
         const char *t = jstr(v, "title")[0] ? jstr(v, "title") : jstr(v, "name");
@@ -1120,12 +1143,7 @@ static void emit_episodes(int a, const char *type, int season,
         level_art(it, meta, jstr(v, "thumbnail"));
         it->kind = EVO_MEDIA_VIDEO;
     }
-    /* Episode order, whatever order the addon listed them in. */
-    for (int i = 0; i < k; ++i)
-        for (int j = i + 1; j < k; ++j) {
-            int ei = atoi(items[i].subtitle + 8), ej = atoi(items[j].subtitle + 8);
-            if (ej < ei) { evo_provider_item_t t = items[i]; items[i] = items[j]; items[j] = t; }
-        }
+    free(refs);
     if (cb) cb(1, items, k, 0, ud);
     free(items);
 }
@@ -1432,8 +1450,8 @@ static void build_details(cJSON *meta, evo_provider_row_t *rows, int *n, int max
     if (rating[0]) b += (size_t)snprintf(buf + b, sizeof buf - b, "%s/10 IMDb", rating);
     else if (rnum > 0) b += (size_t)snprintf(buf + b, sizeof buf - b, "%.1f/10 IMDb", rnum);
     const char *rel = jstr(meta, "releaseInfo")[0] ? jstr(meta, "releaseInfo") : jstr(meta, "year");
-    if (rel[0]) b += (size_t)snprintf(buf + b, sizeof buf - b, "%s%s", b ? " · " : "", rel);
-    if (jstr(meta, "runtime")[0]) b += (size_t)snprintf(buf + b, sizeof buf - b, "%s%s", b ? " · " : "", jstr(meta, "runtime"));
+    if (rel[0] && b < sizeof buf) b += (size_t)snprintf(buf + b, sizeof buf - b, "%s%s", b ? " · " : "", rel);
+    if (jstr(meta, "runtime")[0] && b < sizeof buf) b += (size_t)snprintf(buf + b, sizeof buf - b, "%s%s", b ? " · " : "", jstr(meta, "runtime"));
     if (b) prow(rows, n, max, "Rating", buf);
 
     join_field(cJSON_GetObjectItem(meta, "genres"), buf, sizeof buf, 8);

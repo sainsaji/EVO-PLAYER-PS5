@@ -163,9 +163,9 @@ static int subtitle_text_matches_phone(const char *text) {
 
 static int check_phone_cues(double clock_seconds) {
     /* 1. Check external SRT active cue */
-    const ProsperoSubtitleCue *cue = prospero_subtitle_active_cue(clock_seconds);
-    if (cue && cue->text[0]) {
-        if (subtitle_text_matches_phone(cue->text))
+    ProsperoSubtitleCue cue;
+    if (prospero_subtitle_active_cue(clock_seconds, &cue)) {
+        if (subtitle_text_matches_phone(cue.text))
             return 1;
     }
 
