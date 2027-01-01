@@ -59,6 +59,7 @@ typedef struct pp_frame {
      * 10-bit is presented as SDR-with-more-precision. */
     int color_trc;
     int color_space;  /* Source YUV matrix (AVColorSpace), independent of transfer. */
+    float sample_aspect; /* pixel width / height, 0 when unknown */
     /* Dolby Vision Profile 5: this frame's RPU as GPU constants (evo_dovi_params,
      * dovi_size bytes), owned by the decoder and valid as long as the planes.
      * NULL for everything else. */

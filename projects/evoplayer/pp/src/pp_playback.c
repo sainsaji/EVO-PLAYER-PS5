@@ -274,6 +274,7 @@ static int hold_snapshot(pp_playback *pb)
     pb->hold_ten_bit = pb->gl_ten_bit;
     pb->hold_color_trc = pb->gl_color_trc;
     pb->hold_color_space = pb->gl_color_space;
+    pb->hold_sample_aspect = pb->gl_sample_aspect;
     /* the decoder's RPU slot recycles during the discard run, like the planes */
     pb->hold_has_dovi = 0;
     if (pb->gl_dovi && pb->gl_dovi_size) {
@@ -400,6 +401,7 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
     pb->gl_ten_bit = (src->format == PP_FRAME_YUV420P10 || src->format == PP_FRAME_NV12_10);
     pb->gl_color_trc = src->color_trc;
     pb->gl_color_space = src->color_space;
+    pb->gl_sample_aspect = src->sample_aspect;
     pb->gl_dovi = src->dovi;
     pb->gl_dovi_size = src->dovi ? src->dovi_size : 0;
     pb->gl_src_y  = src->planes[0];
@@ -469,6 +471,7 @@ int pp_playback_get_video_frame(pp_playback *pb, pp_video_frame *f)
         f->ten_bit  = pb->hold_ten_bit;
         f->color_trc = pb->hold_color_trc;
         f->color_space = pb->hold_color_space;
+        f->sample_aspect = pb->hold_sample_aspect;
         f->dovi     = pb->hold_has_dovi ? pb->hold_dovi : NULL;
         f->ready    = 1;
         f->held     = 1;
@@ -489,6 +492,7 @@ int pp_playback_get_video_frame(pp_playback *pb, pp_video_frame *f)
         f->ten_bit  = pb->gl_ten_bit;
         f->color_trc = pb->gl_color_trc;
         f->color_space = pb->gl_color_space;
+        f->sample_aspect = pb->gl_sample_aspect;
         f->dovi     = pb->gl_dovi;
         f->ready    = 1;
         got = 1;
