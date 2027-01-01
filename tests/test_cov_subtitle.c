@@ -1299,6 +1299,329 @@ static void sb_autosync(void)
     TEST_PASS();
 }
 
+/* Strict UTF-8 check for the tests' "valid input stays valid" assertions. */
+static int sb_utf8_valid(const char *text)
+{
+    const unsigned char *p = (const unsigned char *)text;
+    while (*p) {
+        unsigned int cp;
+        int extra;
+        if (*p < 0x80) {
+            p++;
+            continue;
+        } else if (*p >= 0xC2 && *p <= 0xDF) {
+            extra = 1;
+            cp = *p & 0x1Fu;
+        } else if (*p >= 0xE0 && *p <= 0xEF) {
+            extra = 2;
+            cp = *p & 0x0Fu;
+        } else if (*p >= 0xF0 && *p <= 0xF4) {
+            extra = 3;
+            cp = *p & 0x07u;
+        } else {
+            return 0;
+        }
+        p++;
+        for (int i = 0; i < extra; i++) {
+            if ((*p & 0xC0) != 0x80)
+                return 0;
+            cp = (cp << 6) | (unsigned int)(*p & 0x3F);
+            p++;
+        }
+        if ((extra == 1 && cp < 0x80) ||
+            (extra == 2 && cp < 0x800) ||
+            (extra == 3 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+            (cp >= 0xD800 && cp <= 0xDFFF))
+            return 0;
+    }
+    return 1;
+}
+
+static void sb_utf8_limits(void)
+{
+    TEST_START("Subtitles: UTF-8-safe byte limits");
+    sb_reset_state();
+
+    TEST_ASSERT(subtitle_utf8_char_length("A", 4) == 1 &&
+                subtitle_utf8_char_length("\xC3\xA9", 4) == 2 &&
+                subtitle_utf8_char_length("\xE2\x82\xAC", 4) == 3 &&
+                subtitle_utf8_char_length("\xF0\x9F\x98\x80", 4) == 4,
+                "UTF-8 character widths");
+    TEST_ASSERT(subtitle_utf8_char_length("\xC3\xA9", 1) == 0 &&
+                subtitle_utf8_char_length("", 4) == 0,
+                "a character over the room is refused");
+    TEST_ASSERT(subtitle_utf8_char_length("\xFF", 4) == 1 &&
+                subtitle_utf8_char_length("\x80", 4) == 1 &&
+                subtitle_utf8_char_length("\xE2\x82", 4) == 1 &&
+                subtitle_utf8_char_length("\xE0\x80\x80", 4) == 1 &&
+                subtitle_utf8_char_length("\xED\xA0\x80", 4) == 1 &&
+                subtitle_utf8_char_length("\xF4\x90\x80\x80", 4) == 1,
+                "malformed bytes advance one byte");
+
+    const char *mb[3] = {"\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"};
+    const size_t mblen[3] = {2, 3, 4};
+    char in[1200];
+    char out[PROSPERO_SUBTITLE_TEXT_SIZE];
+    char line[1024];
+
+    /* 511-byte cue text limit: 2-, 3- and 4-byte characters at the edge. */
+    for (int k = 0; k < 3; k++) {
+        size_t fit = 511 - mblen[k];
+        for (size_t n = fit; n <= fit + 1; n++) {
+            memset(in, 'a', n);
+            memcpy(in + n, mb[k], mblen[k]);
+            in[n + mblen[k]] = 'Z';
+            in[n + mblen[k] + 1] = 0;
+            prospero_subtitle_clean_line(in, out, sizeof out);
+            size_t want = n + mblen[k] <= 511 ? n + mblen[k] : n;
+            TEST_ASSERT(strlen(out) == want,
+                        "clean stops at a character that does not fit");
+            TEST_ASSERT(sb_utf8_valid(out), "clean output stays valid UTF-8");
+            if (n + mblen[k] <= 511) {
+                TEST_ASSERT(memcmp(out + n, mb[k], mblen[k]) == 0 &&
+                            out[want] == 0,
+                            "multibyte character fits exactly");
+            } else {
+                TEST_ASSERT(out[want] == 0 && out[want - 1] == 'a',
+                            "no ASCII spliced after a dropped character");
+            }
+        }
+    }
+    memset(in, 'a', 511);
+    in[511] = 'Z';
+    in[512] = 0;
+    prospero_subtitle_clean_line(in, out, sizeof out);
+    TEST_ASSERT(strlen(out) == 511 && out[511] == 0, "511 ASCII bytes fit");
+
+    memset(in, 'a', 509);
+    memcpy(in + 509, "\xE2\x80\xA6", 3);
+    in[512] = 'Z';
+    in[513] = 0;
+    prospero_subtitle_clean_line(in, out, sizeof out);
+    TEST_ASSERT(strlen(out) == 509 && sb_utf8_valid(out) && out[509] == 0,
+                "ellipsis that does not fit stops the line");
+
+    strcpy(in, "ok\xE2\x82");
+    prospero_subtitle_clean_line(in, out, sizeof out);
+    TEST_ASSERT(!strncmp(out, "ok", 2) && strlen(out) == 4,
+                "malformed tail makes progress");
+    memset(in, 'a', 510);
+    in[510] = (char)0xE2;
+    in[511] = 0;
+    prospero_subtitle_clean_line(in, out, sizeof out);
+    TEST_ASSERT(strlen(out) == 511 && out[511] == 0,
+                "malformed byte at the limit is copied safely");
+
+    /* 512-byte multiline join: newline only when a character follows it. */
+    char dst[PROSPERO_SUBTITLE_TEXT_SIZE];
+    for (int k = 0; k < 3; k++) {
+        size_t fit = 511 - 1 - mblen[k];
+        memset(dst, 'a', fit);
+        dst[fit] = 0;
+        prospero_subtitle_append_text(dst, sizeof dst, mb[k]);
+        TEST_ASSERT(strlen(dst) == 511 && sb_utf8_valid(dst),
+                    "newline and whole character fit");
+        TEST_ASSERT(dst[fit] == '\n' &&
+                    memcmp(dst + fit + 1, mb[k], mblen[k]) == 0,
+                    "multiline join keeps the character");
+
+        memset(dst, 'a', fit + 1);
+        dst[fit + 1] = 0;
+        prospero_subtitle_append_text(dst, sizeof dst, mb[k]);
+        TEST_ASSERT(strlen(dst) == fit + 1 && dst[fit] == 'a',
+                    "no newline when no complete character fits after it");
+    }
+    dst[0] = 0;
+    prospero_subtitle_append_text(dst, sizeof dst, "line \xC3\xA9");
+    prospero_subtitle_append_text(dst, sizeof dst, "\xE2\x82\xAC more");
+    TEST_ASSERT(!strcmp(dst, "line \xC3\xA9\n\xE2\x82\xAC more") &&
+                sb_utf8_valid(dst), "multiline UTF-8 join");
+
+    memset(in, 'a', 507);
+    memcpy(in + 507, mb[2], 4);
+    in[511] = 'Z';
+    in[512] = 0;
+    dst[0] = 0;
+    prospero_subtitle_append_text(dst, sizeof dst, in);
+    TEST_ASSERT(strlen(dst) == 511 && memcmp(dst + 507, mb[2], 4) == 0 &&
+                sb_utf8_valid(dst), "append fills to 511 with a whole character");
+    memset(in, 'a', 508);
+    memcpy(in + 508, mb[2], 4);
+    in[512] = 'Z';
+    in[513] = 0;
+    dst[0] = 0;
+    prospero_subtitle_append_text(dst, sizeof dst, in);
+    TEST_ASSERT(strlen(dst) == 508 && dst[508] == 0 && sb_utf8_valid(dst),
+                "append stops before a character that does not fit");
+
+    /* 1023-byte line limit: 2-, 3- and 4-byte characters at the edge. */
+    char text[2048];
+    SubtitleText src;
+    src.text = text;
+    for (int k = 0; k < 3; k++) {
+        size_t exact = 1023 - mblen[k];
+        for (size_t n = exact; n <= exact + 1; n++) {
+            memset(text, 'a', n);
+            size_t pos = n;
+            memcpy(text + pos, mb[k], mblen[k]);
+            pos += mblen[k];
+            text[pos++] = 'Z';
+            text[pos++] = '\n';
+            memcpy(text + pos, "next\n", 6);
+            src.pos = 0;
+
+            TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL,
+                        "gets line");
+            size_t want = n + mblen[k] <= 1023 ? n + mblen[k] : n;
+            TEST_ASSERT(strlen(line) == want,
+                        "gets returns the longest prefix that fits");
+            TEST_ASSERT(sb_utf8_valid(line), "gets output stays valid UTF-8");
+            if (n + mblen[k] <= 1023) {
+                TEST_ASSERT(memcmp(line + n, mb[k], mblen[k]) == 0,
+                            "multibyte character fits at the line limit");
+            } else {
+                TEST_ASSERT(line[want - 1] == 'a',
+                            "gets stops before a straddling character");
+            }
+            TEST_ASSERT(!strcmp(text + src.pos, "next\n"),
+                        "gets drains the rest of the physical line");
+            TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                        !strcmp(line, "next\n"), "next physical line starts cleanly");
+            TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) == NULL,
+                        "end of text");
+        }
+    }
+
+    {
+        const char *tiny_src = "\xE2\x82\xAC" "tail\nnext\n";
+        memcpy(text, tiny_src, strlen(tiny_src) + 1);
+        src.pos = 0;
+        char tiny[2];
+        TEST_ASSERT(subtitle_text_gets(tiny, sizeof tiny, &src) == tiny &&
+                    tiny[0] == 0,
+                    "a first character that cannot fit gives an empty line");
+        TEST_ASSERT(!strcmp(text + src.pos, "next\n"),
+                    "and the long line is still drained");
+        TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                    !strcmp(line, "next\n"), "the following line is read");
+    }
+
+    memset(text, 0xFF, 1100);
+    text[1100] = '\n';
+    memcpy(text + 1101, "after\n", 7);
+    src.pos = 0;
+    TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                strlen(line) == 1023,
+                "malformed long line still yields the byte limit");
+    TEST_ASSERT(!strcmp(text + src.pos, "after\n"),
+                "malformed tail is drained");
+    TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                !strcmp(line, "after\n"), "next line after malformed tail");
+
+    memcpy(text, "ok\n\xE2\x82", 6);
+    src.pos = 0;
+    TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                !strcmp(line, "ok\n"), "line before malformed tail");
+    TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                !strcmp(line, "\xE2\x82"),
+                "malformed tail read without overrun");
+    TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) == NULL,
+                "malformed tail reaches end");
+
+    /* A long CRLF line drains cleanly, and a split CR is not returned. */
+    memset(text, 'a', 1022);
+    memcpy(text + 1022, "\r\nnext\r\n", 9);
+    src.pos = 0;
+    TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                strlen(line) == 1022 && line[1022] == 0,
+                "CR split from its LF is trimmed");
+    TEST_ASSERT(!strcmp(text + src.pos, "next\r\n"), "CRLF tail consumed");
+    TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                !strcmp(line, "next\r\n"), "next CRLF line intact");
+
+    memset(text, 'b', 1100);
+    memcpy(text + 1100, "\r\nnext\r\n", 9);
+    src.pos = 0;
+    TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                strlen(line) == 1023 && line[1022] == 'b',
+                "long CRLF line truncates at the byte limit");
+    TEST_ASSERT(!strcmp(text + src.pos, "next\r\n") &&
+                subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                !strcmp(line, "next\r\n"),
+                "next line after long CRLF is intact");
+
+    memset(text, 'c', 1021);
+    memcpy(text + 1021, "\r\n", 3);
+    src.pos = 0;
+    TEST_ASSERT(subtitle_text_gets(line, sizeof line, &src) != NULL &&
+                strlen(line) == 1023 && line[1021] == '\r' &&
+                line[1022] == '\n', "CRLF that fits is kept");
+
+    /* Full parse: a long CRLF line must not produce a fake second line, and
+     * the cue after it keeps its own timing. */
+    mkdir(SB_DIR, 0755);
+    FILE *f = fopen(SB_DIR "/utf8.srt", "wb");
+    TEST_ASSERT(f != NULL, "write UTF-8 SRT");
+    fputs("1\r\n00:00:01,000 --> 00:00:02,000\r\n", f);
+    for (int i = 0; i < 508; i++)
+        fputc('a', f);
+    fputs("\xE2\x82\xAC" "Z", f);
+    for (int i = 0; i < 600; i++)
+        fputc('b', f);
+    fputs("\r\n\r\n2\r\n00:00:05,000 --> 00:00:07,000\r\n", f);
+    fputs("second \xF0\x9F\x98\x80 cue\r\n", f);
+    fclose(f);
+
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/utf8.srt") == 2,
+                "two cues loaded");
+    ProsperoSubtitleCue cue_buf;
+    const ProsperoSubtitleCue *cue =
+        prospero_subtitle_active_cue(1.5, &cue_buf) ? &cue_buf : NULL;
+    TEST_ASSERT(cue && cue->start_seconds == 1.0 && cue->end_seconds == 2.0,
+                "long line cue timing");
+    TEST_ASSERT(cue && strlen(cue->text) == 511 && sb_utf8_valid(cue->text) &&
+                memcmp(cue->text + 508, "\xE2\x82\xAC", 3) == 0,
+                "long CRLF line keeps a whole final character");
+    TEST_ASSERT(cue && !strchr(cue->text, '\n') && !strchr(cue->text, 'b'),
+                "long line tail does not become another line");
+    cue = prospero_subtitle_active_cue(6.0, &cue_buf) ? &cue_buf : NULL;
+    TEST_ASSERT(cue && cue->start_seconds == 5.0 && cue->end_seconds == 7.0 &&
+                !strcmp(cue->text, "second \xF0\x9F\x98\x80 cue"),
+                "next cue timing and text unchanged");
+
+    f = fopen(SB_DIR "/utf8join.srt", "wb");
+    TEST_ASSERT(f != NULL, "write join SRT");
+    fputs("1\n00:00:01,000 --> 00:00:02,000\n"
+          "line caf\xC3\xA9\n"
+          "\xE2\x82\xAC more\n"
+          "\xF0\x9F\x98\x80 end\n", f);
+    fclose(f);
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/utf8join.srt") == 1,
+                "join SRT loaded");
+    cue = prospero_subtitle_active_cue(1.5, &cue_buf) ? &cue_buf : NULL;
+    TEST_ASSERT(cue &&
+                !strcmp(cue->text, "line caf\xC3\xA9\n\xE2\x82\xAC more\n"
+                                   "\xF0\x9F\x98\x80 end") &&
+                sb_utf8_valid(cue->text),
+                "multiline joins keep whole UTF-8 characters");
+
+    f = fopen(SB_DIR "/utf8bad.srt", "wb");
+    TEST_ASSERT(f != NULL, "write malformed SRT");
+    fputs("\xEF\xBB\xBF" "1\r\n00:00:01,000 --> 00:00:02,000\r\n"
+          "bad \xE2\x82\r\n\r\n"
+          "2\r\n00:00:03,000 --> 00:00:04,000\r\n"
+          "ok\r\n", f);
+    fclose(f);
+    TEST_ASSERT(prospero_subtitle_load_file_quiet(SB_DIR "/utf8bad.srt") == 2,
+                "malformed line still advances to the next cue");
+    cue = prospero_subtitle_active_cue(3.5, &cue_buf) ? &cue_buf : NULL;
+    TEST_ASSERT(cue && cue->start_seconds == 3.0 && cue->end_seconds == 4.0 &&
+                !strcmp(cue->text, "ok"), "next cue after a malformed tail");
+
+    sb_reset_state();
+    TEST_PASS();
+}
+
 void test_cov_subtitle(void)
 {
     printf("\n[subtitles]\n");
@@ -1317,4 +1640,5 @@ void test_cov_subtitle(void)
     sb_pgs();
     sb_samples();
     sb_autosync();
+    sb_utf8_limits();
 }
