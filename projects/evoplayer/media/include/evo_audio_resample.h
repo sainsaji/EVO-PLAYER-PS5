@@ -48,6 +48,18 @@ SwrContext *prospero_audio_resampler_ctx(void);
 /* Sample rate the context was last configured for (0 until configured). */
 int prospero_audio_resampler_input_rate(void);
 
+/*
+ * Rate match by speed (evo_av_speed.h): `speed` is content seconds per
+ * played second (0.999 plays 0.1 % slower). set_speed may be called from any
+ * thread; apply_speed runs on the decode thread before each swr_convert with
+ * the samples the previous convert produced; get_speed is the speed the
+ * output currently carries, for the audio clock. Anything outside 0.99..1.01
+ * means 1.0.
+ */
+void   prospero_audio_resampler_set_speed(double speed);
+double prospero_audio_resampler_get_speed(void);
+void   prospero_audio_resampler_apply_speed(int out_samples_since_last);
+
 /* 4.0 quadraphonic upmix for stereo sources on 8-channel output. */
 void prospero_audio_resampler_set_upmix(int enabled);
 int  prospero_audio_resampler_get_upmix(void);

@@ -117,6 +117,7 @@ SRCS=(
     "${EVO}/src/evo_web_url.c"
     "${REPO_ROOT}/tests/test_dovi_fel.cpp"
     "${MEDIA}/src/evo_dovi_fel.c"
+    "${REPO_ROOT}/tests/test_av_speed.cpp"
     "${MEDIA}/src/evo_hevc_au.c"
     "${REPO_ROOT}/tests/test_cast_dial.cpp"
     "${REPO_ROOT}/tests/test_cov_cast.c"   # includes evo_cast_receiver.c to reach its statics
