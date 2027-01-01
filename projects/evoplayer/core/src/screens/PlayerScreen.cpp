@@ -293,8 +293,10 @@ std::string join_path(const std::string& dir, const std::string& name)
     return dir == "/" ? "/" + name : dir + "/" + name;
 }
 
-/* The earliest episode in `dir` that comes after `cur`, from the same show. */
-bool pick_after(const std::string& dir, const EpisodeId& cur, const DirLister& list, std::string& picked)
+/* The earliest episode in `dir` that comes after `cur`, from the same show;
+ * with `back`, the latest one before it (#395). */
+bool pick_after(const std::string& dir, const EpisodeId& cur, const DirLister& list, std::string& picked,
+                bool back = false)
 {
     std::vector<std::string> names;
     if (!list(dir, names)) return false;
@@ -303,9 +305,9 @@ bool pick_after(const std::string& dir, const EpisodeId& cur, const DirLister& l
     for (const std::string& n : names) {
         if (!is_video_name(n)) continue;
         const EpisodeId e = parse_episode(n);
-        if (!e.ok || !is_after(e, cur)) continue;
+        if (!e.ok || !(back ? is_after(cur, e) : is_after(e, cur))) continue;
         if (!cur.show.empty() && !e.show.empty() && e.show != cur.show) continue;
-        const bool earlier = !found || is_after(best, e);
+        const bool earlier = !found || (back ? is_after(e, best) : is_after(best, e));
         const bool sameSlot = found && !is_after(best, e) && !is_after(e, best);
         if (earlier || (sameSlot && n < picked)) {   /* two copies of one episode: name order decides */
             found = true;
@@ -333,8 +335,10 @@ int season_folder(const std::string& folderName)
     return (n >= 0 && (j == s.size() || !std::isalnum(static_cast<unsigned char>(s[j])))) ? n : -1;
 }
 
-/* `path` is absolute ("/a/b/Show.S01E01.mkv"); nextPath comes back in the same form. */
-bool find_next_path(const std::string& path, const DirLister& list, std::string& nextPath, std::string& nextTitle)
+/* `path` is absolute ("/a/b/Show.S01E01.mkv"); nextPath comes back in the same form.
+ * `back`: the episode before it, from an earlier season folder if need be. */
+bool find_next_path(const std::string& path, const DirLister& list, std::string& nextPath, std::string& nextTitle,
+                    bool back = false)
 {
     if (path.empty() || path[0] != '/') return false;
     const size_t slash = path.find_last_of('/');
@@ -344,7 +348,7 @@ bool find_next_path(const std::string& path, const DirLister& list, std::string&
     if (!cur.ok) return false;
 
     std::string name, nextDir = dir;
-    if (!pick_after(dir, cur, list, name)) {
+    if (!pick_after(dir, cur, list, name, back)) {
         /* Show/Season 01 is finished: Show/Season 02 comes next. */
         const size_t up = dir.find_last_of('/');
         const int here = (up != std::string::npos && up + 1 < dir.size())
@@ -356,14 +360,15 @@ bool find_next_path(const std::string& path, const DirLister& list, std::string&
         std::vector<std::pair<int, std::string>> later;
         for (const std::string& n : siblings) {
             const int sn = season_folder(n);
-            if (sn > here) later.emplace_back(sn, n);
+            if (back ? (sn >= 0 && sn < here) : sn > here) later.emplace_back(sn, n);
         }
         std::sort(later.begin(), later.end());
+        if (back) std::reverse(later.begin(), later.end());   /* the nearest earlier season first */
         bool found = false;
         for (const auto& l : later) {
             nextDir = join_path(parent, l.second);
             name.clear();
-            if (pick_after(nextDir, cur, list, name)) { found = true; break; }
+            if (pick_after(nextDir, cur, list, name, back)) { found = true; break; }
         }
         if (!found) return false;
     }
@@ -428,7 +433,8 @@ std::string last_component(std::string p)
     return slash == std::string::npos ? p : p.substr(slash + 1);
 }
 
-bool find_next_network(const std::string& url, std::string& nextUrl, std::string& nextTitle)
+bool find_next_network(const std::string& url, std::string& nextUrl, std::string& nextTitle,
+                       bool back = false)
 {
     std::string host;
     int port = 0;
@@ -463,7 +469,7 @@ bool find_next_network(const std::string& url, std::string& nextUrl, std::string
     };
 
     std::string nextPath;
-    if (!find_next_path(path, list, nextPath, nextTitle)) return false;
+    if (!find_next_path(path, list, nextPath, nextTitle, back)) return false;
     nextUrl = svc.buildMediaUrl(*share, nextPath);
     return !nextUrl.empty();
 }
@@ -712,6 +718,64 @@ void start_next_episode(const PlaybackSource& src)
     if (!g_seg.nextParent.empty())
         ProviderHostScreen::setPlayParent(src.provider, g_seg.nextId, g_seg.nextParent);
     ProviderHostScreen::launchRecent(path.c_str(), g_seg.nextTitle.c_str(), 0.0);
+}
+
+/*
+ * #395: L1 / R1 held - the previous / next episode now, without waiting for the
+ * end. Next is the same one Auto Play Next would pick (a media server's next
+ * episode, the next S01E02 file, else the next file in the folder). Previous
+ * is the episode before it by its S01E02 name, or the file before it in the
+ * folder; a media server has no "previous" to ask.
+ */
+constexpr uint64_t kEpisodeHoldMs = 700;
+
+template <class P>
+void jump_episode(P& playback, const PlaybackSource& src, int dir)
+{
+    const char* what = dir > 0 ? "NEXT EPISODE" : "PREVIOUS EPISODE";
+    if (src.is_live) return;
+    if (src.isProvider()) {
+        if (dir > 0 && provider_has_next(src)) {
+            g_seg.autoplayed = false;   /* a press goes even after the end started it once */
+            start_next_episode(src);
+        } else {
+            toast(what, dir > 0 ? "No next episode" : "Not offered by this server");
+        }
+        return;
+    }
+    const std::string cur = playback->getCurrentFilePath();
+    std::string path, name;
+    bool found = false;
+    if (dir > 0) {
+        found = next_file(src, cur, true, &path, &name);
+    } else if (!cur.empty()) {
+        const bool remote = cur[0] != '/';
+        const std::string leaf = last_component(remote ? url_path(cur) : cur);
+        if (parse_episode(leaf).ok) {
+            found = remote ? find_next_network(cur, path, name, true)
+                           : find_next_path(cur, list_directory, path, name, true);
+        } else {
+            const int n = folder_next(src, cur);   /* refreshes curKey for this file */
+            for (size_t i = 0; i < g_folder.keys.size(); ++i) {
+                if (g_folder.keys[i] == cur) {
+                    if (i > 0) { path = g_folder.paths[i - 1]; name = g_folder.names[i - 1]; found = true; }
+                    break;
+                }
+            }
+            (void)n;
+        }
+    }
+    if (!found) {
+        toast(what, dir > 0 ? "No next episode" : "No previous episode");
+        return;
+    }
+    g_folder.doneFor = cur;   /* the end of this file must not start another one */
+    if (!Application::getInstance().startPlaybackAsync(path, 0.0, name)) {
+        toast(what, "Could not start opening it");
+        return;
+    }
+    evo_boot_log("episode %s: %s -> %s", dir > 0 ? "next" : "previous", cur.c_str(), path.c_str());
+    toast(what, name.c_str());
 }
 
 /*
@@ -1002,6 +1066,41 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
     // Scrub hold update
     playback->updateScrubHold(held);
 
+    /* #395: L1 / R1. A press jumps a chapter when it is let go; held it goes
+     * to the previous / next episode. Live TV has neither. */
+    if (pressed & (PadButtons::L1 | PadButtons::R1)) {
+        if (playback->isLiveSource()) return true;
+        m_chapKeyDir = (pressed & PadButtons::R1) ? 1 : -1;
+        m_chapKeyDownMs = NowMs();
+        m_chapKeyFired = false;
+        return true;
+    }
+    if (m_chapKeyDir != 0) {
+        const uint32_t key = m_chapKeyDir > 0 ? PadButtons::R1 : PadButtons::L1;
+        if (held & key) {
+            if (!m_chapKeyFired && NowMs() - m_chapKeyDownMs >= kEpisodeHoldMs) {
+                m_chapKeyFired = true;
+                if (playback->isScrubbing()) playback->cancelScrub();
+                jump_episode(playback, playback->getSource(), m_chapKeyDir);
+            }
+        } else {
+            /* Let go. Held long enough but no frame saw it held (frames with
+             * nothing new pressed may not reach this screen): the episode
+             * jump happens now instead. */
+            const int dir = m_chapKeyDir;
+            m_chapKeyDir = 0;
+            if (!m_chapKeyFired) {
+                if (NowMs() - m_chapKeyDownMs >= kEpisodeHoldMs) {
+                    if (playback->isScrubbing()) playback->cancelScrub();
+                    jump_episode(playback, playback->getSource(), dir);
+                } else {
+                    playback->jumpChapter(dir);
+                }
+            }
+            return true;
+        }
+    }
+
     /* #238: the remote's Play/Pause, Play and Pause keys are ignored
      * mid-scrub; Play/Pause and Play at the end of a file play it again from
      * the start; Play while playing and Pause while paused do nothing. The
@@ -1065,16 +1164,8 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
     /* Live TV has no timeline: seek and chapter keys are swallowed, not sent
      * to a demuxer that has nothing behind the live edge. */
     if (playback->isLiveSource() &&
-        (pressed & (PadButtons::L1 | PadButtons::R1 | PadButtons::Left | PadButtons::Right)))
+        (pressed & (PadButtons::Left | PadButtons::Right)))
         return true;
-    if (pressed & PadButtons::L1) {
-        playback->jumpChapter(-1);
-        return true;
-    }
-    if (pressed & PadButtons::R1) {
-        playback->jumpChapter(1);
-        return true;
-    }
     /* #150: R3 opens the chapter list - only for a file that has chapters. */
     if (pressed & PadButtons::R3) {
         auto meta = Application::getInstance().getMediaMetadataService();

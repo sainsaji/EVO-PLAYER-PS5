@@ -74,6 +74,11 @@ private:
     bool m_stallToastShown = false;   /* "connection lost" is up; say when it is back */
     bool m_scrubThumbActive = false;  /* a scrub preview session is running (baseline taken) */
     uint64_t m_lastPlayPauseToggleMs = 0;
+    /* #395: L1/R1 held. A short press jumps a chapter on release; held
+     * kEpisodeHoldMs it goes to the previous / next episode instead. */
+    int      m_chapKeyDir = 0;          /* -1 L1, +1 R1, 0 none down */
+    uint64_t m_chapKeyDownMs = 0;
+    bool     m_chapKeyFired = false;
     bool m_showStatsForNerds = false;
 };
 
