@@ -21,6 +21,25 @@ Code:
 - `evo_agc_runtime_set_output_rate()` in `media/src/evo_agc_runtime.c`
 - `match_video_rate()` and the refresh block in `core/src/Application.cpp`
 
+## Experimental PAL pacing on a VRR TV
+
+Inspired by [PS5MC's presentation pacing](https://github.com/VivaLaVent/PS5MC/blob/ps5mc-piers/xbmc/windowing/ps5/WinSystemPS5GLContext.cpp).
+To try it, enable VRR for unsupported games in the PS5 settings, turn on
+**120 Hz Output → Always** in EVO, disable Motion Smoothing, and restart EVO
+with an empty file named `evo_vrr_pal` at the root of the USB drive. Confirm
+that your TV reports VRR during playback. Remove the file and restart to restore
+the usual presentation timing.
+
+The 120 Hz readback is a prerequisite. It cannot verify VRR on its own. EVO
+paces 25 fps video at roughly two presentations per frame and 50 fps video
+at roughly one presentation per frame, without requesting a fixed 50 Hz HDMI
+mode. Menus, pause, seeks, and other frame rates retain their normal timing.
+
+The host suite checks the timing arithmetic. The experiment has not been
+tested on console. Compare the TV's reported refresh, the `pace:` log, and motion
+on 25 and 50 fps clips with and without the trigger file. Include a subtitle-heavy
+clip to check for flicker and a fixed-rate display to check the fallback setup.
+
 ## Mode values
 
 `sceVideoOutConfigureOutput(handle, mode, NULL, NULL, 0)`, the same call as the
