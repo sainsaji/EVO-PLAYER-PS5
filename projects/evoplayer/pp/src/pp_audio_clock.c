@@ -2,14 +2,7 @@
 
 #include <string.h>
 #include <unistd.h>
-#include <sys/time.h>
-
-static uint64_t now_us(void)
-{
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (uint64_t)tv.tv_sec * 1000000ull + (uint64_t)tv.tv_usec;
-}
+#include "pp_time.h"
 
 static void recompute_played(pp_audio_clock *c)
 {
@@ -129,7 +122,7 @@ void pp_audio_clock_prime(pp_audio_clock *c, int64_t first_audio_pts_us)
     c->samples_queued = 0;
     c->samples_played = 0;
     c->pause_shift_us = 0;
-    c->host_start_us = now_us();
+    c->host_start_us = pp_now_us();
     c->state = PP_AV_CLOCK_PRIMING;
     c->stats.reanchors++;
     c->stats.last_media_us = first_audio_pts_us;
@@ -182,24 +175,16 @@ void pp_audio_clock_pause(pp_audio_clock *c)
     if (c->state != PP_AV_CLOCK_RUNNING && c->state != PP_AV_CLOCK_PRIMING)
         return;
     c->media_at_pause_us = pp_audio_clock_media_us(c);
-    c->pause_host_us = now_us();
+    c->pause_host_us = pp_now_us();
     c->state = PP_AV_CLOCK_PAUSED;
     c->stats.pause_count++;
 }
 
 void pp_audio_clock_resume(pp_audio_clock *c)
 {
-    uint64_t now;
     if (!c || c->state != PP_AV_CLOCK_PAUSED)
         return;
-    now = now_us();
-    /*
-     * If the audio device cannot truly pause, host time still advances.
-     * Played-sample clock does not advance while PAUSED, so no shift is
-     * required when resume continues from the same sample counters.
-     * Record pause duration for diagnostics only.
-     */
-    (void)now;
+    /* The sample counters did not advance while paused. */
     c->state = PP_AV_CLOCK_RUNNING;
     c->stats.resume_count++;
 }
