@@ -94,6 +94,7 @@ int evo_subsync_start(const char *media_path, int audio_stream, int sub_stream,
 }
 void evo_subsync_cancel(void) { ss_cancel_calls++; ss_running = 0; }
 int  evo_subsync_running(void) { return ss_running; }
+double evo_media_start_seconds(void) { return 0.0; }
 int  evo_subsync_progress(void) { return ss_progress; }
 int  evo_subsync_take_result(evo_subsync_result_t *out)
 {

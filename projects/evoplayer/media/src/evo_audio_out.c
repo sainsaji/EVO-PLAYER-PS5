@@ -60,6 +60,7 @@ extern AVFormatContext  *play_fmt;
 extern AVCodecContext   *audio_ctx;
 extern PacketQueue       audio_packet_queue;
 extern double            resume_base_offset_seconds;
+double evo_media_start_seconds(void);   /* evo_demux.c (#385) */
 extern double            media_duration_sec;
 extern double            requested_resume_seek_pos;
 extern long long         controls_last_used_ms;
@@ -159,10 +160,11 @@ static void anchor_resume_base(void)
     if (want < 0.0)
         return;
     resume_base_anchor_pending = -1.0;
-    const double landed = first_audio_pts_seconds;
-    /* A keyframe lands at or a few seconds before the resume point; anything
-     * else is a timestamp origin we don't understand - keep the seeded base. */
-    if (landed > want + 0.5 || landed < want - 30.0) {
+    const double landed = first_audio_pts_seconds - evo_media_start_seconds();
+    /* A keyframe lands at or a few seconds before the resume point, or (an
+     * MPEG-TS seek) a GOP or so after it; anything further is a timestamp
+     * origin we don't understand - keep the seeded base. */
+    if (landed > want + 15.0 || landed < want - 30.0) {
         evo_boot_log("resume: first audio at %.3fs, resume point %.3fs - keeping base",
                      landed, want);
         return;

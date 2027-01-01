@@ -43,6 +43,13 @@ void *demux_thread_func(void *arg);
  * Returns 0 when no file is open. */
 int prospero_request_inplace_seek(double target_seconds, int restore_paused);
 
+/* #385: where the open file's clock starts, in seconds (0 when none is open or
+ * it starts at 0). TV recordings (.ts) and Blu-ray files (.m2ts) often start
+ * at hundreds of seconds. Positions EVO shows and seeks to count from 0;
+ * packet, frame and cue timestamps are in the file's own clock, so a seek
+ * target adds this and a cue time subtracts it. */
+double evo_media_start_seconds(void);
+
 #ifdef __cplusplus
 }
 #endif

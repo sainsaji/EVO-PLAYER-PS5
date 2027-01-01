@@ -171,6 +171,13 @@ int prospero_request_inplace_seek(
 
 
 
+double evo_media_start_seconds(void)
+{
+    if (!play_fmt || play_fmt->start_time == AV_NOPTS_VALUE || play_fmt->start_time <= 0)
+        return 0.0;
+    return (double)play_fmt->start_time / (double)AV_TIME_BASE;
+}
+
 static int prospero_process_seek_request(void) {
     double target_seconds;
     int restore_paused;
@@ -202,7 +209,7 @@ static int prospero_process_seek_request(void) {
 
     pp_playback_notify_seek_begin(
         &g_pp_pb,
-        (int64_t)(target_seconds * 1000000.0)
+        (int64_t)((target_seconds + evo_media_start_seconds()) * 1000000.0)
     );
 
     /*
@@ -321,8 +328,22 @@ static int prospero_process_seek_request(void) {
         }
         evo_controller_speaker_flush();
 
+        /* The file's own clock: target_seconds counts from 0. */
         double decoder_seek_seconds =
-            target_seconds;
+            target_seconds + evo_media_start_seconds();
+
+        /* MPEG-TS has no index: its seek searches by timestamp and can land
+         * past the keyframe at the target, so the picture restarted at the
+         * NEXT keyframe while the sound restarted at the target - 2 s apart
+         * (25 fps, 2 s GOP; hardware 2027-01-01). Aim 3 s early instead; the
+         * discard windows below (video in pp_playback, audio in the audio
+         * thread) drop the run-up, so both restart at the target. */
+        if (play_fmt->iformat && play_fmt->iformat->name &&
+            strstr(play_fmt->iformat->name, "mpegts") && target_seconds > 0.05) {
+            const double floor_s = evo_media_start_seconds();
+            decoder_seek_seconds -= 3.0;
+            if (decoder_seek_seconds < floor_s) decoder_seek_seconds = floor_s;
+        }
 
         /*
          * No extra backstep. AVSEEK_FLAG_BACKWARD already lands on the keyframe at
@@ -431,7 +452,12 @@ static int prospero_process_seek_request(void) {
              */
             resume_base_offset_seconds =
                 target_seconds;
-            resume_base_anchor_pending = -1.0;
+            /* An MPEG-TS seek can land on the keyframe AFTER the target
+             * (measured: 2 s past it). The first audio played says where
+             * playback really restarted; re-anchor the base to it so the bar
+             * agrees with the picture (anchor_resume_base, evo_audio_out.c). */
+            resume_base_anchor_pending =
+                audio_stream_index >= 0 ? target_seconds : -1.0;
 
             /*
              * Arm the audio discard window before the decode threads are let go,
@@ -440,7 +466,7 @@ static int prospero_process_seek_request(void) {
              * from the target and the picture resumes without waiting for audio.
              */
             if (target_seconds > 0.05)
-                audio_seek_discard_until = target_seconds;
+                audio_seek_discard_until = target_seconds + evo_media_start_seconds();
             else
                 audio_seek_discard_until = -1.0;
 

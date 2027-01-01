@@ -1770,7 +1770,8 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
             seekPos -= 1.0;
 
         int64_t seekTs = static_cast<int64_t>(
-            seekPos / av_q2d(play_fmt->streams[seekStream]->time_base));
+            (seekPos + evo_media_start_seconds()) /
+            av_q2d(play_fmt->streams[seekStream]->time_base));
 
         if (av_seek_frame(play_fmt, seekStream, seekTs, AVSEEK_FLAG_BACKWARD) >= 0) {
             evo_vdec_flush(g_vdec);
@@ -2079,7 +2080,8 @@ void PlaybackController::seekTo(double targetSeconds) {
     m_resumeBaseOffset = targetSeconds;
     resume_base_offset_seconds = targetSeconds;
 
-    int64_t targetUs = static_cast<int64_t>(targetSeconds * 1000000.0);
+    int64_t targetUs = static_cast<int64_t>(
+        (targetSeconds + evo_media_start_seconds()) * 1000000.0);
     if (!prospero_request_inplace_seek(targetSeconds, 0)) {
         /* Refused: nothing will run the seek, so nothing would ever restart the
          * clock a scrub paused. Carry on playing where we are instead. */

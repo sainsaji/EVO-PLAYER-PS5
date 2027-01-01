@@ -48,6 +48,7 @@ extern AVFormatContext *play_fmt;
 extern AVCodecContext  *audio_ctx;
 extern char             current_media_path[512];
 extern double           resume_base_offset_seconds;
+double evo_media_start_seconds(void);   /* evo_demux.c (#385) */
 extern double           requested_resume_seek_pos;
 extern long long        controls_last_used_ms;
 extern int              audio_stream_index;
@@ -1352,6 +1353,10 @@ static void prospero_sub_slot_decode_locked(
         base_seconds +
         subtitle.end_display_time /
             1000.0;
+
+    /* #385: the cue is in the file's clock, the player counts from 0. */
+    start_seconds -= evo_media_start_seconds();
+    end_seconds -= evo_media_start_seconds();
 
     if (
         end_seconds <= start_seconds ||
