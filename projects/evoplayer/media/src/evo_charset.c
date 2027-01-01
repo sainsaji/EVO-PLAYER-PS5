@@ -152,6 +152,15 @@ static enum cs hint_from_token(const char *t) {
         {"ja", CS_SJIS}, {"jpn", CS_SJIS}, {"jp", CS_SJIS}, {"jap", CS_SJIS},
         {"japanese", CS_SJIS},
         {"ko", CS_EUCKR}, {"kor", CS_EUCKR}, {"korean", CS_EUCKR},
+        {"en", CS_1252}, {"eng", CS_1252}, {"english", CS_1252}, {"it", CS_1252},
+        {"ita", CS_1252}, {"italian", CS_1252}, {"fr", CS_1252}, {"fre", CS_1252},
+        {"fra", CS_1252}, {"french", CS_1252}, {"de", CS_1252}, {"ger", CS_1252},
+        {"deu", CS_1252}, {"german", CS_1252}, {"es", CS_1252}, {"spa", CS_1252},
+        {"spanish", CS_1252}, {"pt", CS_1252}, {"por", CS_1252}, {"portuguese", CS_1252},
+        {"nl", CS_1252}, {"dut", CS_1252}, {"nld", CS_1252}, {"dutch", CS_1252},
+        {"sv", CS_1252}, {"swe", CS_1252}, {"swedish", CS_1252}, {"da", CS_1252},
+        {"dan", CS_1252}, {"danish", CS_1252}, {"no", CS_1252}, {"nor", CS_1252},
+        {"norwegian", CS_1252}, {"fi", CS_1252}, {"fin", CS_1252}, {"finnish", CS_1252},
     };
     for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); ++i)
         if (strcmp(map[i].token, t) == 0)
@@ -165,7 +174,7 @@ static enum cs hint_from_path(const char *path) {
         return CS_NONE;
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
-    enum cs found = CS_NONE;
+    enum cs found = CS_NONE, prev = CS_NONE;
     char tok[24];
     size_t n = 0;
     for (const char *p = base;; ++p) {
@@ -179,8 +188,14 @@ static enum cs hint_from_path(const char *path) {
         if (n) {
             tok[n] = 0;
             enum cs h = hint_from_token(tok);
-            if (h != CS_NONE)
+            /* "There.Will.Be.Blood.it.srt": a Western code makes the earlier hint a
+             * title word, and the bytes decide. Not in "Movie.tr.en.srt" (two
+             * languages), nor for a two-byte hint, which is checked later. */
+            if (h != CS_1252 && h != CS_NONE)
                 found = h;
+            else if (h == CS_1252 && prev == CS_NONE && !is_dbcs(found))
+                found = CS_NONE;
+            prev = h;
             n = 0;
         }
         if (*p == 0)
