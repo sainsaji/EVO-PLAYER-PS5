@@ -156,6 +156,21 @@ static void st_map_meta(void)
     TEST_ASSERT(!strcmp(it.id, "m:0:movie:tt9") && !strcmp(it.subtitle, "Movies"), "movie");
     TEST_ASSERT(it.art_url[0] == 0 && it.kind == EVO_MEDIA_VIDEO && it.detail == 1, "relative poster dropped");
     TEST_ASSERT(seen_get("nope") == NULL, "unknown id");
+
+    /* Text longer than the line is cut, and nothing is written behind it. */
+    char lng[121], js[600];
+    memset(lng, 'x', sizeof lng - 1);
+    lng[sizeof lng - 1] = '\0';
+    snprintf(js, sizeof js, "{\"id\":\"tt8\",\"type\":\"movie\",\"name\":\"Long\",\"releaseInfo\":\"%s\","
+             "\"imdbRating\":\"%.60s\",\"runtime\":\"%.100s\",\"genres\":[\"Drama\"]}", lng, lng, lng);
+    m = cJSON_Parse(js);
+    map_meta(0, m, &it);
+    TEST_ASSERT(strlen(it.facts) == sizeof it.facts - 1 && !it.is_live && !it.played && !it.favorite, "long facts cut");
+    static evo_provider_row_t rows[8];
+    int n = 0;
+    build_details(m, rows, &n, 8);
+    cJSON_Delete(m);
+    TEST_ASSERT(n > 0 && !strcmp(rows[0].title, "Rating") && !strncmp(rows[0].detail, "xxx", 3), "long details line cut");
     TEST_PASS();
 }
 

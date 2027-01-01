@@ -503,6 +503,54 @@ static void tv_guide_edges(void)
     TEST_PASS();
 }
 
+static int tv_same(const char *a, const char *b) { return channel_name_match(a, b); }
+
+/* Names in other scripts, and a channel whose own id is in the guide. */
+static void tv_guide_names(void)
+{
+    char past[32], soon[32];
+    long long t = (long long)time(NULL);
+    tv_xmltv_time(past, sizeof past, t - 600);
+    tv_xmltv_time(soon, sizeof soon, t + 600);
+    TEST_START("IPTV: guide names in other scripts, own guide id");
+    TEST_ASSERT(!tv_same("Кино 1", "Спорт 1") && !tv_same("衛視 1", "体育 1") && !tv_same("سينما 1", "رياضة 1"), "different names");
+    TEST_ASSERT(tv_same("РОССИЯ 1 HD", "Россия 1") && tv_same("ЇЖА ТВ", "їжа тв") && tv_same("【НТВ】", "НТВ (Россия)"), "same names");
+    TEST_ASSERT(tv_same("Canal+ Séries", "CANAL+ Sries HD") && tv_same("★ Rai 1 – 4K", "Rai 1") && tv_same("Việt 1", "vit1"), "Latin as before");
+
+    static const char m3u[] =
+        "#EXTM3U\n"
+        "#EXTINF:-1 tvg-id=\"one.uk\",One\nhttp://h/b.ts\n"
+        "#EXTINF:-1 tvg-id=\"two.uk\",Two\nhttp://h/c.ts\n"
+        "#EXTINF:-1 tvg-id=\"kino1\",Кино 1\nhttp://h/a.ts\n"
+        "#EXTINF:-1,Спорт 1\nhttp://h/d.ts\n";
+    TEST_ASSERT(parse_m3u(m3u, sizeof m3u - 1) == 4, "playlist");
+    char xml[2400];
+    snprintf(xml, sizeof xml,
+             "<tv>"
+             "<channel id=\"rossiya1\"><display-name>Россия 1</display-name></channel>"
+             "<channel id=\"kino1\"><display-name>Кино 1</display-name></channel>"
+             "<channel id=\"one.us\"><display-name>One</display-name><icon src=\"http://i/1.png\"/></channel>"
+             "<channel id=\"one.uk\"><display-name>One</display-name></channel>"
+             "<channel id=\"two.uk\"><display-name>Two</display-name></channel>"
+             "<channel id=\"two.us\"><display-name>Two</display-name></channel>"
+             "<channel id=\"sport1\"><display-name>СПОРТ 1</display-name></channel>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"kino1\"><title>Film</title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"rossiya1\"><title>Wrong</title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"one.uk\"><title>UK One</title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"one.us\"><title>US One</title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"two.uk\"><title>UK Two</title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"two.us\"><title>US Two</title></programme>"
+             "<programme start=\"%s\" stop=\"%s\" channel=\"sport1\"><title>Match</title></programme></tv>",
+             past, soon, past, soon, past, soon, past, soon, past, soon, past, soon, past, soon);
+    parse_xmltv(xml, strlen(xml));
+    TEST_ASSERT(G.ch[2].now && !strcmp(G.ch[2].now, "Film"), "Cyrillic channel keeps its own guide");
+    TEST_ASSERT(G.ch[0].now && !strcmp(G.ch[0].now, "UK One"), "own id wins, namesake first in the guide");
+    TEST_ASSERT(G.ch[1].now && !strcmp(G.ch[1].now, "UK Two"), "own id wins, namesake after it");
+    TEST_ASSERT(G.ch[0].logo && !strcmp(G.ch[0].logo, "http://i/1.png"), "icon by name still fills the logo");
+    TEST_ASSERT(!strcmp(G.ch[3].tvg_id, "sport1") && G.ch[3].now && !strcmp(G.ch[3].now, "Match"), "Cyrillic name match");
+    TEST_PASS();
+}
+
 void test_cov_iptv(void)
 {
     char now[32], mid[32], end[32];
@@ -564,6 +612,7 @@ void test_cov_iptv(void)
     tv_failures_and_conf();
     tv_local_files();
     tv_guide_edges();
+    tv_guide_names();
     free_channels();
 
     tv_cleanup_files();
