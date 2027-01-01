@@ -18,6 +18,7 @@
 #include "pp_stage_breadcrumb.h"
 #include "evo_rmlui_devstate.h"
 #include "evo_keyboard.h"
+#include "evo_plugin.h"
 #include "evo_error.h"
 
 #ifdef EVO_HAVE_BUILD_ID
@@ -220,6 +221,16 @@ static void run_command(const char *line)
             evo_keyboard_close();
         else
             pp_stage_bc("REMOTE_KBCLOSE?", "no keyboard open");
+        return;
+    }
+    /* `plugin <id> on|off`: the Settings -> Plugins switch, without leaving
+     * the current screen (e.g. reload a plugin mid-playback). */
+    if (strncmp(buf, "plugin ", 7) == 0) {
+        char id[128] = {0}, st[8] = {0};
+        if (sscanf(buf + 7, "%127s %7s", id, st) != 2 ||
+            (strcmp(st, "on") != 0 && strcmp(st, "off") != 0) ||
+            evo_plugins_set_enabled(id, strcmp(st, "on") == 0) != 0)
+            pp_stage_bc("REMOTE_PLUGIN?", buf + 7);
         return;
     }
     if (strncmp(buf, "play ", 5) == 0) {

@@ -116,6 +116,8 @@
 #                                           and nothing EVO injects reaches it
 #   kbdone                                  press DONE on the virtual keyboard
 #   kbclose                                 cancel any open keyboard, the native IME too
+#   plugin <id> on|off                      Settings -> Plugins switch, from any
+#                                           screen (reloads a plugin when on)
 #   weburl <url>                            Web section: open <url> in its tab
 #                                           (data: URLs too) - engine tests
 #                                           without typing an address
@@ -738,6 +740,9 @@ type)   [[ -n "${1:-}" ]] || die "usage: evo-remote.sh type [--submit] <text>"
         true ;;
 kbdone) put_cmd "kbdone" ;;
 kbclose) put_cmd "kbclose" ;;
+plugin) [[ -n "${1:-}" && ( "${2:-}" == on || "${2:-}" == off ) ]] \
+            || die "usage: evo-remote.sh plugin <id> on|off  (Settings -> Plugins switch)"
+        put_cmd "plugin $1 $2" ;;
 weburl) [[ -n "${1:-}" ]] || die "usage: evo-remote.sh weburl <url>  (opens in the Web section; data: URLs work)"
         put_cmd "weburl $*" ;;
 pointer) [[ "${1:-}" =~ ^[0-9]+$ && "${2:-}" =~ ^[0-9]+$ ]] \
