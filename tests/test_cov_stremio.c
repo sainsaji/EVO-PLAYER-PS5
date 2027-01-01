@@ -414,6 +414,21 @@ static void st_net_browse(void)
     n_reset();
     TEST_ASSERT(ad_list_catalog("c:0:movie:top", 1, n_items_cb, NULL) == 0 && n_pump() && n_ok && n_count == 1 && !n_more, "next page");
     TEST_ASSERT(n_last_has("GET /a1/catalog/movie/top/skip=20.json "), "skip paging");
+    {
+        /* #387: a catalog without "skip" sends its whole list each time: one page. */
+        static char all[4096];
+        size_t k = (size_t)snprintf(all, sizeof all, "{\"metas\":[");
+        for (int i = 0; i < 30; ++i)
+            k += (size_t)snprintf(all + k, sizeof all - k, "%s{\"id\":\"tt%d\",\"type\":\"series\",\"name\":\"S%d\"}",
+                                  i ? "," : "", 700 + i, i);
+        snprintf(all + k, sizeof all - k, "]}");
+        TEST_ASSERT(S->ad[0].cats[1].pageable == 0 && S->ad[0].cats[0].pageable == 1, "skip read from the manifest");
+        cat_ctx_t *x = (cat_ctx_t *)calloc(1, sizeof *x);
+        x->set = S; x->a = 0; x->cb = n_items_cb;
+        n_reset();
+        on_catalog(1, 200, all, strlen(all), x);
+        TEST_ASSERT(n_done && n_ok && n_count == 24 && !n_more, "no skip: no next page");   /* n_items keeps 24 */
+    }
     n_reset();
     {
         int before = stub_requests();

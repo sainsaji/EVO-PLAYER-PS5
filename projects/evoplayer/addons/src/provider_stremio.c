@@ -62,6 +62,7 @@ typedef struct {
     char id[96];
     char name[96];
     int  searchable;
+    int  pageable;               /* manifest lists the "skip" extra */
     int  needs_extra;            /* a required extra (genre, search): not browsable */
 } ad_cat_t;
 
@@ -414,6 +415,7 @@ static void parse_manifest(addon_t *a, cJSON *m)
             cJSON *en = cJSON_GetObjectItem(e, "name");
             int req = cJSON_IsTrue(cJSON_GetObjectItem(e, "isRequired"));
             if (en && cJSON_IsString(en) && !strcmp(en->valuestring, "search")) k->searchable = 1;
+            if (en && cJSON_IsString(en) && !strcmp(en->valuestring, "skip")) k->pageable = 1;
             if (req) k->needs_extra = 1;
         }
         cJSON *er = cJSON_GetObjectItem(c, "extraRequired");
@@ -422,6 +424,7 @@ static void parse_manifest(addon_t *a, cJSON *m)
         for (int j = 0; es && j < cJSON_GetArraySize(es); ++j) {
             cJSON *e = cJSON_GetArrayItem(es, j);
             if (e && cJSON_IsString(e) && !strcmp(e->valuestring, "search")) k->searchable = 1;
+            if (e && cJSON_IsString(e) && !strcmp(e->valuestring, "skip")) k->pageable = 1;
         }
     }
 }
@@ -930,6 +933,7 @@ typedef struct {
     ad_set_t *set;
     int a;
     int skip;
+    int pageable;                /* the catalog takes skip=; without it one page is all */
     evo_provider_items_cb cb;
     void *ud;
     int from_cache;
@@ -975,8 +979,10 @@ static void on_catalog(int ok, int status, const char *body, size_t len, void *u
     }
     S->cat_loaded = x->skip + n;
     /* Addons page in fixed sizes they do not announce (Cinemeta: 100); a page
-     * of 20+ may have a next one, and an empty next page ends it. */
-    if (x->cb) x->cb(1, items, k, n >= 20, x->ud);
+     * of 20+ may have a next one, and an empty next page ends it. A catalog
+     * whose manifest does not list "skip" sends its whole list every time,
+     * so asking again would only repeat it. */
+    if (x->cb) x->cb(1, items, k, x->pageable && n >= 20, x->ud);
     free(items);
     cJSON_Delete(root);
     free(x);
@@ -998,6 +1004,11 @@ static int list_catalog_page(int a, const char *type, const char *cat, const cha
     if (!x) return -2;
     x->set = S;
     x->a = a; x->skip = page > 0 ? S->cat_loaded : 0; x->cb = cb; x->ud = ud;
+    for (int c = 0; c < S->ad[a].ncats; ++c)
+        if (!strcmp(S->ad[a].cats[c].type, type) && !strcmp(S->ad[a].cats[c].id, cat)) {
+            x->pageable = S->ad[a].cats[c].pageable;
+            break;
+        }
     if (x->skip == 0) {
         snprintf(x->url, sizeof x->url, "%s", url);
         size_t cl = 0;
