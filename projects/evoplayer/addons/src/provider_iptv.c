@@ -823,10 +823,20 @@ static int parse_m3u(const char *body, size_t len)
             if (!pend_lang) pend_lang = extinf_attr(line, "tvg-country");
             if (!pend_lang) pend_lang = extinf_attr(line, "language");
 
-            /* The display name is everything after the LAST comma on the line,
-             * because the attributes before it may contain commas of their
-             * own. Falls back to tvg-name, then to the URL's basename later. */
-            const char *comma = strrchr(line, ',');
+            /* The display name is everything after the first comma that is
+             * not inside a quoted attribute value: attributes may hold commas
+             * of their own, and so may the name ("10,000 BC"). Falls back to
+             * tvg-name, then to the URL's basename later. */
+            const char *comma = NULL;
+            {
+                char quote = 0;   /* the quote of the attribute value we are in */
+                for (const char *c = line; *c; c++) {
+                    if (quote) { if (*c == quote) quote = 0; }
+                    else if ((*c == '"' || *c == '\'') && c > line && c[-1] == '=') quote = *c;
+                    else if (*c == ',') { comma = c; break; }
+                }
+                if (!comma) comma = strrchr(line, ',');   /* unbalanced quotes */
+            }
             pend_name = comma ? dup_str(comma + 1) : extinf_attr(line, "tvg-name");
             if (pend_name)  trim(pend_name);
             if (pend_logo)  trim(pend_logo);

@@ -503,6 +503,29 @@ static void tv_guide_edges(void)
     TEST_PASS();
 }
 
+/* #392: the name starts after the first comma outside a quoted value. */
+static void tv_m3u_names(void)
+{
+    TEST_START("IPTV: channel names keep their own commas (#392)");
+    static const char m3u[] =
+        "#EXTM3U\n"
+        "#EXTINF:-1 group-title=\"Movies\",10,000 BC (2008)\nhttp://h/1.ts\n"
+        "#EXTINF:-1 tvg-name=\"A, B\" group-title=\"Movies, Old\",Casablanca\nhttp://h/2.ts\n"
+        "#EXTINF:-1 group-title='Kids, TV' tvg-id=\"k\",Tom's Show, Part 2\nhttp://h/3.ts\n";
+    TEST_ASSERT(parse_m3u(m3u, sizeof m3u - 1) == 3, "playlist");
+    const char *nm[3] = { "", "", "" };   /* by address: the list is sorted by group */
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 3; ++k) {
+            char u[32];
+            snprintf(u, sizeof u, "http://h/%d.ts", k + 1);
+            if (G.ch[i].url && !strcmp(G.ch[i].url, u)) nm[k] = G.ch[i].name;
+        }
+    TEST_ASSERT(!strcmp(nm[0], "10,000 BC (2008)"), "comma inside the name");
+    TEST_ASSERT(!strcmp(nm[1], "Casablanca"), "commas inside double-quoted values");
+    TEST_ASSERT(!strcmp(nm[2], "Tom's Show, Part 2"), "single-quoted value, apostrophe in the name");
+    TEST_PASS();
+}
+
 static int tv_same(const char *a, const char *b) { return channel_name_match(a, b); }
 
 /* Names in other scripts, and a channel whose own id is in the guide. */
@@ -613,6 +636,7 @@ void test_cov_iptv(void)
     tv_local_files();
     tv_guide_edges();
     tv_guide_names();
+    tv_m3u_names();
     free_channels();
 
     tv_cleanup_files();
