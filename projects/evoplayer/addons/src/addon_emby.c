@@ -710,7 +710,7 @@ static void append_meta(cJSON *o, evo_provider_item_t *it)
             b += (size_t)snprintf(it->facts + b, sizeof it->facts - b, "%s%dh %02dm", b ? "  \xC2\xB7  " : "", mins / 60, mins % 60);
         else if (mins > 0 && mins < 60)
             b += (size_t)snprintf(it->facts + b, sizeof it->facts - b, "%s%dm", b ? "  \xC2\xB7  " : "", mins);
-        for (int i = 0; g && i < 3 && i < cJSON_GetArraySize(g); ++i) {
+        for (int i = 0; g && i < 3 && i < cJSON_GetArraySize(g) && b < sizeof it->facts; ++i) {
             cJSON *v = cJSON_GetArrayItem(g, i);
             if (cJSON_IsString(v))
                 b += (size_t)snprintf(it->facts + b, sizeof it->facts - b, "%s%s", i ? ", " : (b ? "  \xC2\xB7  " : ""), v->valuestring);
