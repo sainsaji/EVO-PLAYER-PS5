@@ -2,11 +2,6 @@
  * evo_playback.c — the playback session: video decode/pace/present loop, the
  * media clock, the video thread. Track A step A7 of
  * docs/architecture/architecture.md §5.
- *
- * prospero_media_clock_seconds, present_pp_frame, convert_frame_via_sws,
- * prospero_video_queue_drain_nonkey, decode_next_video_frame and
- * video_decode_thread_func are lifted verbatim from main.c. The A/V-sync
- * pacing block inside decode_next_video_frame is unchanged.
  */
 #include "evo_playback.h"
 
@@ -31,7 +26,6 @@
 #include "evo_packet_queue.h"
 #include "evo_demux.h"
 #include "evo_audio_out.h"
-#include "evo_direct_mem.h"
 
 #ifndef SCREEN_PLAYER
 #define SCREEN_PLAYER 2
@@ -50,7 +44,6 @@ extern int                 playback_profile;
 /* Start-of-stream pre-buffer hold - see the note in Bridge.cpp. */
 extern volatile int        pb_prebuffer_hold;
 extern volatile int        pb_scrub_hold;
-extern struct SwsContext  *play_sws;
 extern AVFormatContext    *play_fmt;
 
 extern evo_vdec           *g_vdec;   /* the live video decoder (A6, owned by main.c) */
@@ -59,7 +52,6 @@ extern int                 g_first_frame_bc_done;
 
 extern int       dbg_video_frames;
 extern int       dbg_video_thread_alive;
-extern int       dbg_swaps;
 extern long long dbg_last_pts;
 extern int       perf_decode_frames;
 
@@ -139,32 +131,10 @@ volatile int video_thread_exited = 1;
 volatile int video_decode_hold = 0;
 
 AVPacket *video_video_pending_pkt = NULL;
-pthread_mutex_t video_frame_mutex = PTHREAD_MUTEX_INITIALIZER;
-
-uint32_t *video_frame_pixels = NULL;   /* aliases into the ring; read by main.c's legacy renderers */
-int video_frame_w = 0;
-int video_frame_h = 0;
 int video_frame_loaded = 0;
 
 /*
- * Internal to convert_frame_via_sws — nothing outside touches the ring.
- *
- * #6: this is the exotic-pixel-format swscale fallback (evo_vdec_receive() == 2
- * or the product backend inactive) — the product path presents through
- * pp_playback's display model, not this ring. Backed by the evo_direct_mem
- * slab and grow-only: the buffers are (re)allocated only when a frame arrives
- * larger than the current slot size, so a seek or a same-resolution re-open
- * reuses them and playback never churns the heap. Count trimmed 8 -> 3
- * (VIDEO_ROTATE_BUFFERS) — enough for one presented + one just-written + one
- * in-flight without the legacy renderer tearing.
- */
-static uint32_t *video_rotate_pixels[VIDEO_ROTATE_BUFFERS] = {0};
-static size_t    video_rotate_slot_bytes = 0;
-static int video_rotate_index = 0;
-
-/*
- * The same ring, for the exotic-pixel-format fallback that still reaches the
- * screen. swscale brings anything the pipeline does not take natively - 4:2:2,
+ * swscale brings anything the pipeline does not take natively - 4:2:2,
  * 4:4:4, 10-bit 4:4:4, GBRP, paletted - down to planar 4:2:0 at the source's
  * bit depth, which pp_frame does take.
  *
@@ -184,7 +154,6 @@ static int      video_sw420_w = 0, video_sw420_h = 0, video_sw420_fmt = -1;
 static struct SwsContext *video_sw420_sws = NULL;
 
 static int present_pp_frame(const pp_frame *pf);
-static int convert_frame_via_sws(AVFrame *frame);
 static int convert_frame_to_pp420(AVFrame *frame, pp_frame *out);
 static void prospero_video_queue_drain_nonkey(int max_packets);
 
@@ -261,104 +230,10 @@ static int present_pp_frame(const pp_frame *pf)
 }
 
 /*
- * convert_frame_via_sws — the legacy swscale RGBA path, used only when the
- * decoder hands back an exotic pixel format evo_vdec can't map to pp_frame
- * (evo_vdec_receive() == 2), or when the product backend is inactive. Verbatim
- * from the tail of the old convert_frame_to_rgb().
- */
-static int convert_frame_via_sws(AVFrame *frame)
-{
-    if (!frame) return 0;
-
-    {
-        static int s_sws_warned;
-        if (!s_sws_warned) {
-            const char *pn = av_get_pix_fmt_name((enum AVPixelFormat)frame->format);
-            char msg[80];
-            snprintf(msg, sizeof(msg), "slow path fmt=%s", pn ? pn : "?");
-            toast("CONVERT", msg);
-            s_sws_warned = 1;
-        }
-    }
-
-    if (video_frame_w != frame->width || video_frame_h != frame->height || video_rotate_pixels[0] == NULL) {
-        size_t need = (size_t)frame->width * (size_t)frame->height * 4u;
-
-        pthread_mutex_lock(&video_frame_mutex);
-
-        /* Grow-only: keep the existing slots when the new frame fits. */
-        if (need > video_rotate_slot_bytes || video_rotate_pixels[0] == NULL) {
-            for (int i = 0; i < VIDEO_ROTATE_BUFFERS; i++) {
-                evo_direct_mem_free(video_rotate_pixels[i]);
-                video_rotate_pixels[i] = NULL;
-            }
-            video_rotate_slot_bytes = 0;
-
-            for (int i = 0; i < VIDEO_ROTATE_BUFFERS; i++) {
-                video_rotate_pixels[i] = (uint32_t *)evo_direct_mem_alloc(need);
-                if (!video_rotate_pixels[i]) {
-                    for (int j = 0; j < i; j++) {
-                        evo_direct_mem_free(video_rotate_pixels[j]);
-                        video_rotate_pixels[j] = NULL;
-                    }
-                    video_frame_pixels = NULL;
-                    video_frame_loaded = 0;
-                    pthread_mutex_unlock(&video_frame_mutex);
-                    return 0;
-                }
-            }
-            video_rotate_slot_bytes = need;
-        }
-
-        video_frame_w = frame->width;
-        video_frame_h = frame->height;
-        video_rotate_index = 0;
-        video_frame_loaded = 0;
-
-        video_frame_pixels = video_rotate_pixels[0];
-        pthread_mutex_unlock(&video_frame_mutex);
-    }
-
-    if (!play_sws) {
-        play_sws = sws_getContext(
-            frame->width, frame->height, frame->format,
-            frame->width, frame->height, AV_PIX_FMT_RGBA,
-            SWS_BILINEAR, NULL, NULL, NULL
-        );
-
-        if (!play_sws) return 0;
-    }
-
-    int write_index = (video_rotate_index + 1) % VIDEO_ROTATE_BUFFERS;
-
-    uint8_t *dst_data[4] = {(uint8_t*)video_rotate_pixels[write_index], NULL, NULL, NULL};
-    int dst_linesize[4] = {video_frame_w * 4, 0, 0, 0};
-
-    sws_scale(play_sws, (const uint8_t * const*)frame->data,
-              frame->linesize, 0, frame->height,
-              dst_data, dst_linesize);
-
-    pthread_mutex_lock(&video_frame_mutex);
-    video_rotate_index = write_index;
-    video_frame_pixels = video_rotate_pixels[video_rotate_index];
-    video_frame_loaded = 1;
-    dbg_swaps++;
-    pthread_mutex_unlock(&video_frame_mutex);
-
-    return 1;
-}
-
-
-/*
  * Exotic pixel format -> planar 4:2:0 the renderer can actually show.
  *
  * evo_vdec_receive() returns 2 for anything pp_map_avframe does not recognise:
  * the frame decoded fine, it just is not one of YUV420P / NV12 / YUV420P10LE.
- * That used to fall through to convert_frame_via_sws(), which writes RGBA into
- * video_frame_pixels - a buffer nothing has read since the CPU presentation
- * path was removed in GL-4/GL-6. So those files decoded at full speed, the
- * clock ran, the position advanced, and the screen stayed black. A 10-bit
- * 4:4:4 H.264 file (profile 244, yuv444p10le) is the case that found it.
  *
  * 10-bit sources stay 10-bit (PP_FRAME_YUV420P10); only chroma resolution is
  * lost, which beats showing nothing.
@@ -448,7 +323,7 @@ static int convert_frame_to_pp420(AVFrame *frame, pp_frame *out)
     return 1;
 }
 
-/* Sized to the closed file's geometry, like play_sws. The plane ring stays:
+/* Sized to the closed file's geometry. The plane ring stays:
  * it is grow-only, so a same-size re-open reuses it. */
 void evo_playback_release_sw_scaler(void)
 {
@@ -641,19 +516,18 @@ int decode_next_video_frame(void)
             }
 
 
-            /* jobs 3+4 — present. Always show something (skip = frozen). */
-            if (recv_ret == 1 && g_pp_pb.active) {
+            /* Only published planes can advance the player's ready state. */
+            if (g_pp_pb.active && recv_ret == 1) {
                 present_pp_frame(&pf);
-            } else {
+            } else if (g_pp_pb.active && recv_ret == 2) {
                 AVFrame *af = (AVFrame *)evo_vdec_ffmpeg_avframe(g_vdec);
-                /* An exotic pixel format still has to reach the screen: bring
-                 * it down to planar 4:2:0 and present it like any other frame.
-                 * convert_frame_via_sws() only fills the legacy RGBA buffer,
-                 * which nothing has drawn since GL-4. */
-                if (recv_ret == 2 && g_pp_pb.active && convert_frame_to_pp420(af, &pf))
+                static int warned;
+                if (convert_frame_to_pp420(af, &pf)) {
                     present_pp_frame(&pf);
-                else
-                    convert_frame_via_sws(af);
+                } else if (!warned) {
+                    toast("CONVERT", "Video frame conversion failed");
+                    warned = 1;
+                }
             }
 
             /*

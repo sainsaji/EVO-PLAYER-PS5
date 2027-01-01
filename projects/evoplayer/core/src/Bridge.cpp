@@ -198,10 +198,8 @@ int dbg_read_fail = 0;
 int dbg_video_packets = 0;
 int dbg_video_frames = 0;
 int dbg_video_thread_alive = 0;
-int dbg_swaps = 0;
 long long dbg_last_pts = 0;
 int g_first_frame_bc_done = 0;
-struct SwsContext *play_sws = nullptr;
 
 pp_aspect_mode prospero_view_mode_to_aspect(void) {
     if (video_view_mode == 1)

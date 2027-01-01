@@ -24,12 +24,7 @@ extern "C" {
 
 #include <libavcodec/avcodec.h>
 
-/*
- * Slots in the swscale-fallback present ring (convert_frame_via_sws). #6:
- * trimmed 8 -> 3 — one presented + one just-written + one in-flight is enough
- * for the legacy renderer not to tear, and at 4K each slot is 33 MB. The
- * product present path does not use this ring (see evo_playback.c).
- */
+/* Planar fallback slots for display, conversion and one frame in flight. */
 #define VIDEO_ROTATE_BUFFERS 3
 
 /* ---- §4 playback façade — the stable interface ---- */
@@ -85,17 +80,11 @@ extern int      g_pb_decode_fatal;
 
 extern AVPacket *video_video_pending_pkt;   /* freed by the evo_demux seek path */
 
-/* Legacy swscale RGBA output — the !PP_BACKEND_ENABLED renderers and the
- * thumbnail path in main.c still read these; the rotate ring itself is private
- * to evo_playback.c. Retire when the rr_* renderers / cover art move (B6/B8). */
-extern pthread_mutex_t video_frame_mutex;
-extern int       video_frame_w;
-extern int       video_frame_h;
-extern int       video_frame_loaded;
-extern uint32_t *video_frame_pixels;
+/* Published display state used by the buffering indicator. */
+extern int video_frame_loaded;
 
 /* Drop the exotic-pixel-format scaler on file close - it is sized to the
- * closed file's geometry, like play_sws. */
+ * closed file's geometry. */
 void evo_playback_release_sw_scaler(void);
 
 #ifdef __cplusplus

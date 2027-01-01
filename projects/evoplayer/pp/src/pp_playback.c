@@ -7,6 +7,7 @@
  * the presentation clock and publishes its planes; ui_rml/evo_gl_context_device
  * uploads them as R8/RG8 textures and converts on the quad.
  */
+#include "pp_p95.h"
 #include "pp_playback.h"
 
 #include "pp_stage_breadcrumb.h"
@@ -16,19 +17,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/time.h>
+#include "pp_time.h"
 #include <unistd.h>
-
-static uint64_t now_us(void)
-{
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (uint64_t)tv.tv_sec * 1000000ull + (uint64_t)tv.tv_usec;
-}
 
 static uint64_t now_ms(void)
 {
-    return now_us() / 1000ull;
+    return pp_now_us() / 1000ull;
 }
 
 static pthread_mutex_t *mtx(pp_playback *pb)
@@ -391,7 +385,7 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
         syp = src->strides[0] > 0 ? src->strides[0] : (int)src->width * bpp;
     }
 
-    t0 = now_us();
+    t0 = pp_now_us();
 
     /*
      * Stash the borrowed decoder planes — no copy anywhere. push_frame is on
@@ -436,7 +430,7 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
 
     if (pb->stats.frames_converted == 1)
         pp_stage_bc_checkpoint("010_FIRST_FRAME_DECODED", "gl video path");
-    note_convert(pb, now_us() - t0);
+    note_convert(pb, pp_now_us() - t0);
     return 0;
 }
 
@@ -608,30 +602,7 @@ void pp_playback_get_stats(const pp_playback *pb, pp_playback_stats *out)
 
 uint64_t pp_playback_convert_p95_us(const pp_playback *pb)
 {
-    uint64_t tmp[256];
-    uint32_t n, i, j, idx;
-    if (!pb)
-        return 0;
-    n = pb->stats.convert_ring_count;
-    if (n == 0)
-        return 0;
-    if (n > 256)
-        n = 256;
-    memcpy(tmp, pb->stats.convert_ring, n * sizeof(uint64_t));
-    /* insertion sort small */
-    for (i = 1; i < n; i++) {
-        uint64_t v = tmp[i];
-        j = i;
-        while (j > 0 && tmp[j - 1] > v) {
-            tmp[j] = tmp[j - 1];
-            j--;
-        }
-        tmp[j] = v;
-    }
-    idx = (n * 95u) / 100u;
-    if (idx >= n)
-        idx = n - 1;
-    return tmp[idx];
+    return pb ? pp_p95_us(pb->stats.convert_ring, pb->stats.convert_ring_count) : 0;
 }
 
 void pp_playback_log_stats(const pp_playback *pb)
