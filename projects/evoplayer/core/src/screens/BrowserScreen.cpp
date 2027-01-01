@@ -126,7 +126,7 @@ static bool parseAddAddress(const std::string& text) {
     } else {
         if (t.rfind("ftp://", 0) == 0) t = t.substr(6);
         std::string user = "anonymous", pass = "anonymous";
-        size_t at = t.find('@');
+        size_t at = t.rfind('@');
         if (at != std::string::npos) {
             std::string auth = t.substr(0, at);
             t = t.substr(at + 1);
@@ -299,6 +299,16 @@ static std::string autoShareName(const NetworkShare& s) {
     return s.host + (s.port != 21 ? (":" + std::to_string(s.port)) : "");
 }
 
+/* #391: the folder a server opens at, and the top Back stops at: its start
+ * folder ("nas/Movies" -> "/Movies"), or "/" when it has none. */
+static std::string shareRootPath(const std::string& shareId) {
+    const auto* s = NetworkStorageService::getInstance().getShare(shareId);
+    if (!s || s->startPath.empty() || s->startPath == "/") return "/";
+    std::string p = s->startPath.front() == '/' ? s->startPath : "/" + s->startPath;
+    while (p.size() > 1 && p.back() == '/') p.pop_back();
+    return p;
+}
+
 static void OnRenameShareSubmitted(const char* text, void* userdata) {
     auto* self = static_cast<BrowserScreen*>(userdata);
     if (!self || !text) return;
@@ -391,7 +401,7 @@ void BrowserScreen::handleEditFtpHost(const std::string& hostStr) {
 
     std::string user = "anonymous";
     std::string pass = "anonymous";
-    size_t at = trimmed.find('@');
+    size_t at = trimmed.rfind('@');
     if (at != std::string::npos) {
         std::string auth = trimmed.substr(0, at);
         trimmed = trimmed.substr(at + 1);
@@ -403,6 +413,14 @@ void BrowserScreen::handleEditFtpHost(const std::string& hostStr) {
             user = auth;
             if (user == orig->user) pass = orig->password;   // password is hidden in the edit text
         }
+    }
+
+    /* "host[:port][/folder]": the folder is the start folder. */
+    std::string startPath = "/";
+    size_t pslash = trimmed.find('/');
+    if (pslash != std::string::npos) {
+        startPath = trimmed.substr(pslash);
+        trimmed = trimmed.substr(0, pslash);
     }
 
     std::string host = trimmed;
@@ -424,6 +442,7 @@ void BrowserScreen::handleEditFtpHost(const std::string& hostStr) {
     share.port = port;
     share.user = user;
     share.password = pass;
+    share.startPath = startPath;
 
     NetworkStorageService::getInstance().addShare(share);
     resetSelection();
@@ -478,7 +497,7 @@ void BrowserScreen::performServerAction(int actionIndex) {
     switch (actionIndex) {
         case 0: { // Open
             m_networkShareId = m_serverMenuShareId;
-            m_networkRemotePath = "/";
+            m_networkRemotePath = shareRootPath(m_networkShareId);
             resetSelection();
             evo_feedback(EVO_FB_CONFIRM);
             break;
@@ -1916,7 +1935,7 @@ void BrowserScreen::activateSelection() {
                 if (item.fullPath.rfind("netshare://", 0) == 0) {
                     evo_feedback(EVO_FB_OPEN);
                     m_networkShareId = item.fullPath.substr(11);
-                    m_networkRemotePath = "/";
+                    m_networkRemotePath = shareRootPath(m_networkShareId);
                     resetSelection();
                     return;
                 }
@@ -2460,7 +2479,8 @@ bool BrowserScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t releas
 
         if (m_activeSource == 2) {
             if (!m_networkShareId.empty()) {
-                if (m_networkRemotePath != "/" && !m_networkRemotePath.empty()) {
+                if (m_networkRemotePath != "/" && !m_networkRemotePath.empty() &&
+                    m_networkRemotePath != shareRootPath(m_networkShareId)) {
                     size_t slash = m_networkRemotePath.find_last_of('/');
                     if (slash != std::string::npos && slash > 0) {
                         m_networkRemotePath = m_networkRemotePath.substr(0, slash);
