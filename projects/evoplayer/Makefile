@@ -163,6 +163,15 @@ MEDIA_SRCS := \
     src/evo_webui.c \
     src/evo_jailbreak.c
 
+# Lua 5.4.7 (MIT), unchanged, for plugins (#397). Only the core and the safe
+# libraries; io/os/package/debug are left out on purpose. evo_lua_user.h pins
+# the decimal point so Lua needs no localeconv (a new libc import).
+LUA_SRCS := $(addprefix addons/src/lua/, lapi.c lcode.c lctype.c ldebug.c ldo.c \
+    ldump.c lfunc.c lgc.c llex.c lmem.c lobject.c lopcodes.c lparser.c lstate.c \
+    lstring.c ltable.c ltm.c lundump.c lvm.c lzio.c lauxlib.c lbaselib.c \
+    lcorolib.c lmathlib.c lstrlib.c ltablib.c lutf8lib.c)
+$(LUA_SRCS:.c=.o): CFLAGS += -w -include addons/src/lua/evo_lua_user.h
+
 ADDON_SRCS := \
     addons/src/cJSON.c \
     addons/src/evo_net.c \
@@ -186,7 +195,12 @@ ADDON_SRCS := \
     addons/src/evo_stremio_account.c \
     addons/src/evo_yt_link.c \
     addons/src/evo_ytjs_blob.c \
-    addons/src/quickjs-amalgam.c
+    addons/src/quickjs-amalgam.c \
+    addons/src/evo_plugin_manifest.c \
+    addons/src/evo_plugin_lua.c \
+    addons/src/evo_plugin_host.c \
+    addons/src/evo_plugin_glue.c \
+    $(LUA_SRCS)
 
 # QuickJS-NG v0.17.0 amalgamation (MIT), unchanged: third-party code, so no
 # -Wall noise. Runs yt-dlp's YouTube challenge solver (evo_yt_link.c).

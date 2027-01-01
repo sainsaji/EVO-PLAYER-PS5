@@ -89,6 +89,9 @@ class HostTextures final : public evo::kit::TextureHost
     }
     bool read_asset(const std::string &path, std::string *bytes) override
     {
+        /* An absolute path is a file on disk (a plugin's icon.png, #397). */
+        if (!path.empty() && path[0] == '/')
+            return hui::save::read_file(path, bytes);
         /* Bundle paths are relative to assets/rml ("../icons/x.png"). */
         std::string rel = path;
         while (rel.rfind("../", 0) == 0)

@@ -15,6 +15,7 @@
 #include "evo_agc_runtime.h"
 #include "evo_direct_mem.h"
 #include "evo_updater.h"
+#include "evo_plugin.h"
 
 #include <cerrno>
 #include <cstddef>
@@ -30,7 +31,7 @@ namespace evo {
 
 namespace {
 
-constexpr int kMaxDefs    = 16;
+constexpr int kMaxDefs    = EVO_PLUGIN_MAX;   /* the Plugins section has a row per plugin */
 constexpr int kMaxOptions = 21 > EVO_THEME_MAX ? 21 : EVO_THEME_MAX;
 constexpr int kMaxSlots   = kMaxDefs + kMaxOptions;
 
@@ -111,7 +112,13 @@ enum class SettingKey : int {
     MatchVideoRate,
     DeepBlacks,
     WebBrowser,
+    /* PLUGINS (#397): one key per row of the plugin list, built at run time */
+    PluginFirst,
+    PluginLast = PluginFirst + EVO_PLUGIN_MAX - 1,
 };
+
+bool isPluginKey(SettingKey k) { return k >= SettingKey::PluginFirst && k <= SettingKey::PluginLast; }
+int pluginIndex(SettingKey k) { return static_cast<int>(k) - static_cast<int>(SettingKey::PluginFirst); }
 
 /*
  * One description of a setting, independent of how it is drawn.
@@ -312,6 +319,9 @@ const SectionSpec kSections[] = {
     makeSection("Experimental", "UNFINISHED WORK - EXPECT ARTEFACTS",
                 "SettingsExperimentalScreen", ScreenId::SettingsExperimental,
                 kExperimentalKeys),
+    /* No fixed keys: buildPluginDefs() makes a row per installed plugin. */
+    {"Plugins", "LUA ADD-ONS - SWITCH EACH ON OR OFF", "SettingsPluginsScreen",
+     ScreenId::SettingsPlugins, nullptr, 0},
 };
 constexpr int kSectionCount = static_cast<int>(sizeof kSections / sizeof kSections[0]);
 
@@ -968,10 +978,62 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
     return d;
 }
 
+/* The Plugins section (#397): a switch per plugin, its version, author and
+ * description under the name; a plugin that failed or is broken says why. The
+ * strings live in statics because SettingDef holds plain pointers. */
+evo_plugin_info_t s_pluginInfo[EVO_PLUGIN_MAX];
+char s_pluginDetail[EVO_PLUGIN_MAX][192];
+
+int buildPluginDefs(SettingDef* d) {
+    const int n = std::min(evo_plugins_count(), static_cast<int>(EVO_PLUGIN_MAX));
+    if (n <= 0) {
+        SettingDef e{};
+        e.key = SettingKey::PluginFirst;
+        e.title = "NO PLUGINS INSTALLED";
+        e.detail = "COPY A PLUGIN FOLDER TO /DATA/EVOPLAYER/PLUGINS/ AND RESTART EVO";
+        e.icon = "../icons/icon_wand_sparkles.png";
+        e.kind = EVO_RMLUI_ROW_ACTION;
+        e.badge = "";
+        e.disabled = true;
+        d[0] = e;
+        return 1;
+    }
+    for (int i = 0; i < n; ++i) {
+        evo_plugin_info_t& p = s_pluginInfo[i];
+        if (evo_plugins_info(i, &p) != 0) std::memset(&p, 0, sizeof p);
+        const char* why = nullptr;
+        if (p.state == EVO_PLUGIN_STATE_FAILED) why = "STOPPED: ";
+        if (p.state == EVO_PLUGIN_STATE_INVALID) why = "NOT LOADED: ";
+        if (why)
+            std::snprintf(s_pluginDetail[i], sizeof s_pluginDetail[i], "%s%s", why, p.error);
+        else
+            std::snprintf(s_pluginDetail[i], sizeof s_pluginDetail[i], "v%s%s%s%s", p.version,
+                          p.builtin ? "  -  BUILT-IN" : "", p.author[0] ? "  -  " : "", p.author);
+        SettingDef e{};
+        e.key = static_cast<SettingKey>(static_cast<int>(SettingKey::PluginFirst) + i);
+        e.title = p.name;
+        e.detail = s_pluginDetail[i];
+        e.icon = p.icon_path[0] ? p.icon_path : "../icons/icon_wand_sparkles.png";
+        e.badge = "";
+        if (p.state == EVO_PLUGIN_STATE_INVALID) {
+            e.kind = EVO_RMLUI_ROW_ACTION;
+            e.disabled = true;
+        } else {
+            e.kind = EVO_RMLUI_ROW_TOGGLE;
+            e.toggle_on = p.enabled != 0;
+        }
+        e.preview = EVO_RMLUI_PREVIEW_INFO;
+        e.benefit = p.description[0] ? p.description : p.name;
+        d[i] = e;
+    }
+    return n;
+}
+
 int buildSectionDefs(int section, SettingDef* d) {
     ISettingsService* settings = Application::getInstance().getSettingsService();
     if (!settings || section < 0 || section >= kSectionCount) return 0;
     const SectionSpec& spec = kSections[section];
+    if (spec.screen == ScreenId::SettingsPlugins) return buildPluginDefs(d);
     for (int i = 0; i < spec.count; ++i) d[i] = makeDef(spec.keys[i], settings);
     return spec.count;
 }
@@ -1070,6 +1132,15 @@ int fillSection(int section, int expanded, int cursor, evo_rmlui_settings_params
 }
 
 void toggleSetting(SettingKey key) {
+    if (isPluginKey(key)) {
+        const int i = pluginIndex(key);
+        if (i < 0 || i >= evo_plugins_count()) return;
+        evo_plugin_info_t p{};
+        if (evo_plugins_info(i, &p) != 0) return;
+        evo_plugins_set_enabled(p.id, !p.enabled);
+        toast(p.name, p.enabled ? "Switched off" : "Switched on");
+        return;
+    }
     ISettingsService* st = Application::getInstance().getSettingsService();
     if (!st) return;
     switch (key) {

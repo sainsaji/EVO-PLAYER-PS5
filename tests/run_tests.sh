@@ -157,7 +157,18 @@ SRCS=(
     "${MEDIA}/src/evo_speaker_cal.c"
     "${REPO_ROOT}/tests/test_cov_audio_queue.c"
     "${EVO}/src/evo_crash_note.c"
+    # Lua plugins (#397): the manifest, the sandboxed VM, the registry, and
+    # the vendored Lua 5.4 core it runs on.
+    "${REPO_ROOT}/tests/test_cov_plugin.c"
+    "${ADDONS}/src/evo_plugin_manifest.c"
+    "${ADDONS}/src/evo_plugin_lua.c"
+    "${ADDONS}/src/evo_plugin_host.c"
 )
+for f in lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes \
+         lparser lstate lstring ltable ltm lundump lvm lzio lauxlib lbaselib \
+         lcorolib lmathlib lstrlib ltablib lutf8lib; do
+    SRCS+=("${ADDONS}/src/lua/${f}.c")
+done
 
 # Version from the same file package-app.sh and release.yml use, rather than a
 # fourth hardcoded copy - this said 0.8.0-dev while the app itself said 0.7.6.

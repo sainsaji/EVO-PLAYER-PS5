@@ -1612,7 +1612,8 @@ extern void test_cov_emby(void);        /* tests/test_cov_emby.c: Emby and Jelly
 extern void test_cov_stremio_account(void); /* tests/test_cov_stremio_account.c: link code, pulls, progress */
 extern void test_cov_iptv(void);        /* tests/test_cov_iptv.c: playlist fetch, guides, cache, pins */
 extern void test_cov_bundle(void);      /* tests/test_cov_bundle.c: SHA-256, manifest rules, bundle fetch */
-extern void test_cov_mgr(void);         /* tests/test_cov_mgr.c: provider registry, resolver chain, Nuvio */
+extern void test_cov_plugin(void);      /* tests/test_cov_plugin.c: Lua plugins (#397) */
+extern void test_cov_mgr(void);       /* tests/test_cov_mgr.c: provider registry, resolver chain, Nuvio */
 extern void test_cov_osubs(void);       /* tests/test_cov_osubs.c: online subtitles list and downloads */
 extern void test_cov_netstore(void);    /* tests/test_cov_netstore.cpp: fake FTP server, listings, SMB errors */
 extern void test_cov_settings(void);    /* tests/test_cov_settings.cpp: setting labels, clamps, cast name/port */
@@ -1698,6 +1699,7 @@ int main(void)
     test_cov_iptv();
     test_cov_bundle();
     test_cov_mgr();
+    test_cov_plugin();
     test_cov_osubs();
     test_cov_netstore();
     test_cov_settings();

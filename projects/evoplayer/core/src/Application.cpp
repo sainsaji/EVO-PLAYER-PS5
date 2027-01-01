@@ -81,6 +81,7 @@ extern "C" int perf_render_fps;
  * addon_emby.h is gone from here - provider_emby.c is the only thing that
  * includes it now. */
 #include "evo_provider.h"
+#include "evo_plugin.h"
 #include "evo_provider_bundle.h"
 /* For the provider host's teardown ordering in shutdown(); the C entry points
  * live beside the class that implements them. */
@@ -326,6 +327,8 @@ void Application::requestSoftClose() {
         return;
     m_softClose = true;
     m_softCloseFrames = 0;
+    /* #397: stop plugin workers (never waits on one inside an HTTP call) */
+    evo_plugins_shutdown();
     evo_boot_log("soft close: requested");
     evo_boot_log_flush();
 }
@@ -492,6 +495,10 @@ bool Application::initHardware() {
      * "emby" any more, which is the whole point of the seam.
      */
     evo_provider_mgr_init();
+    /* #397: plugins live in /data; with the sandbox still shut they start
+     * from the late-unjail block in run() instead. */
+    if (evo_jailbreak_is_open())
+        evo_plugins_start_evo();
     /*
      * avformat_network_init() was already here and was a no-op for the whole
      * 0.6-0.10 era, because the production FFmpeg profile was built
@@ -548,6 +555,7 @@ bool Application::initScreens() {
     m_screenManager->registerScreen(std::make_unique<SettingsSectionScreen>(ScreenId::SettingsInterface));
     m_screenManager->registerScreen(std::make_unique<SettingsSectionScreen>(ScreenId::SettingsSystem));
     m_screenManager->registerScreen(std::make_unique<SettingsSectionScreen>(ScreenId::SettingsExperimental));
+    m_screenManager->registerScreen(std::make_unique<SettingsSectionScreen>(ScreenId::SettingsPlugins));
     m_screenManager->registerScreen(std::make_unique<SubtitlePickerScreen>());
     m_screenManager->registerScreen(std::make_unique<AudioTrackPickerScreen>());
     m_screenManager->registerScreen(std::make_unique<ChapterPickerScreen>());
@@ -762,6 +770,7 @@ void Application::shutdown() {
         evo_rmlui_provider_close();
     evo_provider_art_clear();
     evo_provider_mgr_shutdown();
+    evo_plugins_shutdown();
     evo_boot_log("shutdown: providers down");
     evo_boot_log_flush();
 
@@ -1487,6 +1496,7 @@ int Application::run() {
         }
 
         evo_net_poll();
+        evo_plugins_poll();
         g_pace.sub(0);    /* #344 pumps: net */
         /* #90: completed provider UI bundle refreshes. Next to evo_net_poll
          * because a refresh finishes inside one of its callbacks and this is
@@ -1582,6 +1592,7 @@ int Application::run() {
              * root - same reason recent_load() and the settings service are
              * re-run here. */
             evo_provider_mgr_rebind();
+            evo_plugins_start_evo();
             EVO_LOGI("persistence", "rebound to %s after late unjail", evo_data_dir());
             evo_boot_log_flush();
 #endif

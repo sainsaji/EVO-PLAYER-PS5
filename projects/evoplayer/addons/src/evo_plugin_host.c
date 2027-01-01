@@ -1,0 +1,666 @@
+/*
+ * evo_plugin_host - finds plugins and runs each enabled one on its own worker
+ * thread (#397). See evo_plugin.h for the model.
+ *
+ * Threads: the registry (recs, the result queue, the toast queue) belongs to
+ * the main thread and is guarded by g_mu wherever a worker touches it. Each
+ * worker owns its Lua state and its heap record (worker_t), and frees both on
+ * its way out; the main thread never waits on it, so a worker stuck in an HTTP
+ * call cannot hold up a toggle or EVO's exit. A worker whose generation no
+ * longer matches its rec (switched off, or abandoned by the watchdog) still
+ * delivers results but no longer changes the rec's state.
+ */
+#include "evo_plugin.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#include "evo_data_path.h"
+#include "evo_readdir.h"
+
+#define MAIN_MAX        (1024u * 1024u)
+#define MANIFEST_MAX    (64u * 1024u)
+#define WATCHDOG_MS     60000
+#define CALL_ERRORS_MAX 5
+#define WORKER_STACK    (1024u * 1024u)
+
+typedef struct job {
+    struct job           *next;
+    char                 *fn;
+    char                 *args;
+    evo_plugin_result_cb  cb;
+    void                 *user;
+    int                   ok;
+    char                 *out;
+    char                  err[160];
+} job_t;
+
+typedef struct worker {
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;
+    job_t          *head, *tail;
+    int             stop;
+    int             rec;
+    unsigned        gen;
+    job_t          *current;      /* under g_mu */
+    long long       busy_since;   /* under g_mu; 0 = idle */
+} worker_t;
+
+typedef struct rec {
+    evo_plugin_info_t      info;
+    evo_plugin_manifest_t  m;
+    char                   dir[256];        /* "" for a built-in */
+    const char            *builtin_main;
+    worker_t              *w;               /* main thread */
+    unsigned               gen;
+    int                    call_errors;
+    int                    logged_failure;
+} rec_t;
+
+typedef struct builtin {
+    const char *manifest;
+    const char *main_lua;
+    const char *icon_path;
+} builtin_t;
+
+typedef struct toast_msg {
+    struct toast_msg *next;
+    char title[64];
+    char msg[192];
+} toast_msg_t;
+
+static pthread_mutex_t  g_mu = PTHREAD_MUTEX_INITIALIZER;
+static rec_t            g_recs[EVO_PLUGIN_MAX];
+static int              g_count;
+static builtin_t        g_builtins[EVO_PLUGIN_MAX];
+static int              g_builtin_count;
+static evo_plugin_ops_t g_ops;
+static job_t           *g_done_head, *g_done_tail;
+static toast_msg_t     *g_toast_head, *g_toast_tail;
+static char             g_root[256];
+static char             g_version[24] = "0.0.0";
+static int              g_root_set_for_test;
+static int              g_inited;
+
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void plog(const char *id, int level, const char *fmt, const char *a, const char *b)
+{
+    char line[512];
+    snprintf(line, sizeof line, fmt, a ? a : "", b ? b : "");
+    if (g_ops.log) g_ops.log(id, level, line);
+}
+
+/* ------------------------------------------------------------------ */
+/* files                                                               */
+
+static char *read_file(const char *path, size_t max, size_t *len_out)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char *buf = (char *)malloc(max + 1);
+    if (!buf) { fclose(f); return NULL; }
+    const size_t n = fread(buf, 1, max + 1, f);
+    fclose(f);
+    if (n > max) { free(buf); return NULL; }
+    buf[n] = 0;
+    if (len_out) *len_out = n;
+    return buf;
+}
+
+/* 256x256 PNG: the 8-byte signature, then the IHDR chunk's width and height. */
+static int icon_ok(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    unsigned char h[24];
+    const size_t n = fread(h, 1, sizeof h, f);
+    fclose(f);
+    static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    if (n < sizeof h || memcmp(h, sig, 8) != 0 || memcmp(h + 12, "IHDR", 4) != 0) return 0;
+    const uint32_t w = (uint32_t)h[16] << 24 | (uint32_t)h[17] << 16 | (uint32_t)h[18] << 8 | h[19];
+    const uint32_t ht = (uint32_t)h[20] << 24 | (uint32_t)h[21] << 16 | (uint32_t)h[22] << 8 | h[23];
+    return w == 256 && ht == 256;
+}
+
+static void state_path(char *out, size_t cap) { snprintf(out, cap, "%s/state.conf", g_root); }
+
+/* state.conf: one "id=0" line per plugin the user switched off. A plugin not
+ * listed is on. */
+static int state_enabled(const char *id)
+{
+    char path[300];
+    state_path(path, sizeof path);
+    char *s = read_file(path, 64 * 1024, NULL);
+    if (!s) return 1;
+    int on = 1;
+    const size_t il = strlen(id);
+    for (char *line = s; line && *line;) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        if (strncmp(line, id, il) == 0 && line[il] == '=') on = line[il + 1] != '0';
+        line = nl ? nl + 1 : NULL;
+    }
+    free(s);
+    return on;
+}
+
+static void state_save(void)
+{
+    char path[300], tmp[310];
+    state_path(path, sizeof path);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    evo_mkdir(g_root);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    for (int i = 0; i < g_count; ++i)
+        if (g_recs[i].info.id[0]) fprintf(f, "%s=%d\n", g_recs[i].info.id, g_recs[i].info.enabled ? 1 : 0);
+    if (fclose(f) == 0) {
+        remove(path);
+        rename(tmp, path);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* worker                                                              */
+
+static void set_state_locked(worker_t *w, int state, const char *err)
+{
+    rec_t *r = &g_recs[w->rec];
+    if (r->gen != w->gen) return;      /* stale worker */
+    r->info.state = state;
+    if (err) snprintf(r->info.error, sizeof r->info.error, "%s", err);
+}
+
+static void finish_job(job_t *j)
+{
+    pthread_mutex_lock(&g_mu);
+    if (j->cb) {
+        j->next = NULL;
+        if (g_done_tail) g_done_tail->next = j; else g_done_head = j;
+        g_done_tail = j;
+        j = NULL;
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (j) {    /* the watchdog already answered this one */
+        free(j->fn); free(j->args); free(j->out); free(j);
+    }
+}
+
+static void fail_pending(worker_t *w, const char *why)
+{
+    pthread_mutex_lock(&w->mu);
+    job_t *j = w->head;
+    w->head = w->tail = NULL;
+    pthread_mutex_unlock(&w->mu);
+    while (j) {
+        job_t *next = j->next;
+        j->ok = 0;
+        snprintf(j->err, sizeof j->err, "%s", why);
+        finish_job(j);
+        j = next;
+    }
+}
+
+static void forward_toasts(evo_plugin_vm_t *vm)
+{
+    char title[64], msg[192];
+    while (evo_plugin_vm_take_toast(vm, title, sizeof title, msg, sizeof msg)) {
+        toast_msg_t *t = (toast_msg_t *)calloc(1, sizeof *t);
+        if (!t) return;
+        memcpy(t->title, title, sizeof t->title);
+        memcpy(t->msg, msg, sizeof t->msg);
+        pthread_mutex_lock(&g_mu);
+        if (g_toast_tail) g_toast_tail->next = t; else g_toast_head = t;
+        g_toast_tail = t;
+        pthread_mutex_unlock(&g_mu);
+    }
+}
+
+/* Logged once per plugin per session. */
+static void report_failure(worker_t *w, const char *id, const char *what, const char *err)
+{
+    pthread_mutex_lock(&g_mu);
+    rec_t *r = &g_recs[w->rec];
+    const int first = r->gen == w->gen && !r->logged_failure;
+    if (first) r->logged_failure = 1;
+    char msg[160];
+    snprintf(msg, sizeof msg, "%s%s", what, err);
+    set_state_locked(w, EVO_PLUGIN_STATE_FAILED, msg);
+    pthread_mutex_unlock(&g_mu);
+    if (first) plog(id, 2, "disabled for this session: %s%s", what, err);
+}
+
+static void *worker_main(void *arg)
+{
+    worker_t *w = (worker_t *)arg;
+
+    /* Copy what we need from the rec while the main thread cannot change it. */
+    pthread_mutex_lock(&g_mu);
+    rec_t *r = &g_recs[w->rec];
+    evo_plugin_manifest_t m = r->m;
+    char dir[256], settings[320];
+    snprintf(dir, sizeof dir, "%s", r->dir);
+    const char *builtin_main = r->builtin_main;
+    pthread_mutex_unlock(&g_mu);
+
+    char plugdir[300];
+    snprintf(plugdir, sizeof plugdir, "%s/%s", g_root, m.id);
+    evo_mkdir(g_root);
+    evo_mkdir(plugdir);
+    snprintf(settings, sizeof settings, "%s/settings.json", plugdir);
+
+    char err[192] = "";
+    size_t len = 0;
+    char *code = NULL;
+    if (builtin_main) {
+        len = strlen(builtin_main);
+    } else {
+        char path[320];
+        snprintf(path, sizeof path, "%s/main.lua", dir);
+        code = read_file(path, MAIN_MAX, &len);
+    }
+    evo_plugin_vm_t *vm = NULL;
+    if (!builtin_main && !code) {
+        report_failure(w, m.id, "cannot read main.lua", "");
+    } else if (!(vm = evo_plugin_vm_new(&m, dir[0] ? dir : NULL, settings, NULL, &g_ops))) {
+        report_failure(w, m.id, "out of memory", "");
+    } else {
+        const int rc = evo_plugin_vm_load(vm, builtin_main ? builtin_main : code, len, err, sizeof err);
+        forward_toasts(vm);
+        if (rc != EVO_PLUGIN_OK) {
+            report_failure(w, m.id, "load failed: ", err);
+            evo_plugin_vm_free(vm);
+            vm = NULL;
+        }
+    }
+    free(code);
+
+    if (vm) {
+        pthread_mutex_lock(&g_mu);
+        set_state_locked(w, EVO_PLUGIN_STATE_RUNNING, "");
+        pthread_mutex_unlock(&g_mu);
+        plog(m.id, 0, "running (%s%s)", m.version, builtin_main ? ", built-in" : "");
+    }
+
+    while (vm) {
+        pthread_mutex_lock(&w->mu);
+        while (!w->head && !w->stop) pthread_cond_wait(&w->cv, &w->mu);
+        if (w->stop) { pthread_mutex_unlock(&w->mu); break; }
+        job_t *j = w->head;
+        w->head = j->next;
+        if (!w->head) w->tail = NULL;
+        pthread_mutex_unlock(&w->mu);
+
+        pthread_mutex_lock(&g_mu);
+        w->current = j;
+        w->busy_since = now_ms();
+        pthread_mutex_unlock(&g_mu);
+
+        const int rc = evo_plugin_vm_call(vm, j->fn, j->args, &j->out, j->err, sizeof j->err);
+        forward_toasts(vm);
+
+        pthread_mutex_lock(&g_mu);
+        w->current = NULL;
+        w->busy_since = 0;
+        pthread_mutex_unlock(&g_mu);
+
+        j->ok = rc == EVO_PLUGIN_OK;
+        char jerr[160];
+        snprintf(jerr, sizeof jerr, "%s", j->err);
+        char fn[64];
+        snprintf(fn, sizeof fn, "%s", j->fn);
+        finish_job(j);
+
+        if (rc == EVO_PLUGIN_KILLED) {
+            report_failure(w, m.id, "", jerr);
+            break;
+        }
+        if (rc == EVO_PLUGIN_ERROR) {
+            plog(m.id, 1, "%s() failed: %s", fn, jerr);
+            pthread_mutex_lock(&g_mu);
+            const int errors = g_recs[w->rec].gen == w->gen ? ++g_recs[w->rec].call_errors : 0;
+            pthread_mutex_unlock(&g_mu);
+            if (errors >= CALL_ERRORS_MAX) {
+                report_failure(w, m.id, "too many errors, last: ", jerr);
+                break;
+            }
+        }
+    }
+
+    /* Unhook from the rec before freeing: the main thread only touches a
+     * worker while it holds g_mu, so after this nothing can reach w. */
+    pthread_mutex_lock(&g_mu);
+    if (g_recs[w->rec].w == w) g_recs[w->rec].w = NULL;
+    pthread_mutex_unlock(&g_mu);
+    fail_pending(w, "plugin stopped");
+    evo_plugin_vm_free(vm);
+    pthread_mutex_destroy(&w->mu);
+    pthread_cond_destroy(&w->cv);
+    free(w);
+    return NULL;
+}
+
+/* Main thread. */
+static void start_worker(int idx)
+{
+    rec_t *r = &g_recs[idx];
+    pthread_mutex_lock(&g_mu);
+    const int busy = r->w != NULL;
+    pthread_mutex_unlock(&g_mu);
+    if (busy || r->info.state == EVO_PLUGIN_STATE_INVALID) return;
+    worker_t *w = (worker_t *)calloc(1, sizeof *w);
+    if (!w) return;
+    pthread_mutex_init(&w->mu, NULL);
+    pthread_cond_init(&w->cv, NULL);
+    w->rec = idx;
+    pthread_mutex_lock(&g_mu);
+    r->w = w;                          /* before the thread can exit and unhook */
+    w->gen = ++r->gen;
+    r->info.state = EVO_PLUGIN_STATE_LOADING;
+    r->info.error[0] = 0;
+    r->call_errors = 0;
+    r->logged_failure = 0;
+    pthread_mutex_unlock(&g_mu);
+
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, WORKER_STACK);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    const int rc = pthread_create(&t, &attr, worker_main, w);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        pthread_mutex_destroy(&w->mu);
+        pthread_cond_destroy(&w->cv);
+        free(w);
+        pthread_mutex_lock(&g_mu);
+        r->w = NULL;
+        r->info.state = EVO_PLUGIN_STATE_FAILED;
+        snprintf(r->info.error, sizeof r->info.error, "cannot start a thread");
+        pthread_mutex_unlock(&g_mu);
+    }
+}
+
+/* Main thread. The worker finishes its current call, fails the rest and exits.
+ * w is signalled with g_mu held, so it cannot unhook and free itself between. */
+static void stop_worker(int idx, int new_state)
+{
+    rec_t *r = &g_recs[idx];
+    pthread_mutex_lock(&g_mu);
+    worker_t *w = r->w;
+    r->w = NULL;
+    ++r->gen;                          /* the old worker is stale from here */
+    if (new_state >= 0) r->info.state = new_state;
+    if (w) {
+        pthread_mutex_lock(&w->mu);
+        w->stop = 1;
+        pthread_cond_signal(&w->cv);
+        pthread_mutex_unlock(&w->mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
+/* ------------------------------------------------------------------ */
+/* registry                                                            */
+
+static rec_t *new_rec(void)
+{
+    if (g_count >= EVO_PLUGIN_MAX) return NULL;
+    rec_t *r = &g_recs[g_count++];
+    memset(r, 0, sizeof *r);
+    return r;
+}
+
+static int find_id(const char *id)
+{
+    for (int i = 0; i < g_count; ++i)
+        if (strcmp(g_recs[i].info.id, id) == 0) return i;
+    return -1;
+}
+
+static void fill_info(rec_t *r)
+{
+    snprintf(r->info.id, sizeof r->info.id, "%s", r->m.id);
+    snprintf(r->info.name, sizeof r->info.name, "%s", r->m.name);
+    snprintf(r->info.version, sizeof r->info.version, "%s", r->m.version);
+    snprintf(r->info.author, sizeof r->info.author, "%s", r->m.author);
+    snprintf(r->info.description, sizeof r->info.description, "%s", r->m.description);
+}
+
+static void add_invalid(const char *folder, const char *err)
+{
+    rec_t *r = new_rec();
+    if (!r) return;
+    snprintf(r->info.name, sizeof r->info.name, "%s", folder);
+    snprintf(r->info.error, sizeof r->info.error, "%s", err);
+    r->info.state = EVO_PLUGIN_STATE_INVALID;
+    plog(folder, 1, "not loaded: %s%s", err, "");
+}
+
+static void scan_installed(void)
+{
+    evo_dir_t *d = evo_opendir(g_root);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = evo_readdir(d)) != NULL) {
+        const char *name = e->d_name;
+        if (name[0] == '.' ) continue;
+        char dir[256], path[320];
+        snprintf(dir, sizeof dir, "%s/%s", g_root, name);
+        snprintf(path, sizeof path, "%s/plugin.json", dir);
+        char *json = read_file(path, MANIFEST_MAX, NULL);
+        if (!json) continue;          /* not a plugin folder (or a built-in's data) */
+        evo_plugin_manifest_t m;
+        char err[160];
+        const int rc = evo_plugin_manifest_parse(json, g_version, &m, err, sizeof err);
+        free(json);
+        if (rc != 0) { add_invalid(name, err); continue; }
+        if (strcmp(m.id, name) != 0) { add_invalid(name, "folder name is not the plugin id"); continue; }
+        if (find_id(m.id) >= 0) { plog(m.id, 1, "installed copy ignored: a built-in has this id%s%s", "", ""); continue; }
+        rec_t *r = new_rec();
+        if (!r) { plog(m.id, 1, "not loaded: more than %s plugins%s", "32", ""); break; }
+        r->m = m;
+        fill_info(r);
+        snprintf(r->dir, sizeof r->dir, "%s", dir);
+        snprintf(path, sizeof path, "%s/icon.png", dir);
+        if (icon_ok(path)) snprintf(r->info.icon_path, sizeof r->info.icon_path, "%s", path);
+        else plog(m.id, 1, "icon.png missing or not 256x256%s%s", "", "");
+    }
+    evo_closedir(d);
+}
+
+int evo_plugins_add_builtin(const char *manifest_json, const char *main_lua, const char *icon_path)
+{
+    if (g_inited || g_builtin_count >= EVO_PLUGIN_MAX || !manifest_json || !main_lua) return -1;
+    g_builtins[g_builtin_count].manifest = manifest_json;
+    g_builtins[g_builtin_count].main_lua = main_lua;
+    g_builtins[g_builtin_count].icon_path = icon_path;
+    ++g_builtin_count;
+    return 0;
+}
+
+void evo_plugins_set_root_for_test(const char *root, const char *evo_version)
+{
+    snprintf(g_root, sizeof g_root, "%s", root ? root : "");
+    if (evo_version) snprintf(g_version, sizeof g_version, "%s", evo_version);
+    g_root_set_for_test = root != NULL;
+}
+
+int evo_plugins_init(const evo_plugin_ops_t *ops)
+{
+    if (g_inited) return 0;
+    if (ops) g_ops = *ops;
+    if (g_ops.evo_version && !g_root_set_for_test)
+        snprintf(g_version, sizeof g_version, "%s", g_ops.evo_version);
+    g_ops.evo_version = g_version;
+    if (!g_root_set_for_test) snprintf(g_root, sizeof g_root, "%s", evo_data_path("plugins"));
+    g_inited = 1;
+    g_count = 0;
+
+    for (int i = 0; i < g_builtin_count; ++i) {
+        evo_plugin_manifest_t m;
+        char err[160];
+        if (evo_plugin_manifest_parse(g_builtins[i].manifest, g_version, &m, err, sizeof err) != 0) {
+            add_invalid("built-in", err);
+            continue;
+        }
+        rec_t *r = new_rec();
+        if (!r) break;
+        r->m = m;
+        fill_info(r);
+        r->info.builtin = 1;
+        r->builtin_main = g_builtins[i].main_lua;
+        if (g_builtins[i].icon_path)
+            snprintf(r->info.icon_path, sizeof r->info.icon_path, "%s", g_builtins[i].icon_path);
+    }
+    scan_installed();
+
+    for (int i = 0; i < g_count; ++i) {
+        rec_t *r = &g_recs[i];
+        if (r->info.state == EVO_PLUGIN_STATE_INVALID) continue;
+        r->info.enabled = state_enabled(r->info.id);
+        if (r->info.enabled) start_worker(i);
+        else r->info.state = EVO_PLUGIN_STATE_OFF;
+    }
+    return g_count;
+}
+
+void evo_plugins_shutdown(void)
+{
+    if (!g_inited) return;
+    for (int i = 0; i < g_count; ++i) stop_worker(i, -1);
+    /* Results still queued are dropped without their callbacks: the callers
+     * are going away with the registry. */
+    pthread_mutex_lock(&g_mu);
+    job_t *j = g_done_head;
+    g_done_head = g_done_tail = NULL;
+    toast_msg_t *t = g_toast_head;
+    g_toast_head = g_toast_tail = NULL;
+    pthread_mutex_unlock(&g_mu);
+    while (j) { job_t *n = j->next; free(j->fn); free(j->args); free(j->out); free(j); j = n; }
+    while (t) { toast_msg_t *n = t->next; free(t); t = n; }
+    g_inited = 0;
+}
+
+void evo_plugins_poll(void)
+{
+    if (!g_inited) return;
+    const long long now = now_ms();
+    job_t *late = NULL;
+
+    pthread_mutex_lock(&g_mu);
+    job_t *j = g_done_head;
+    g_done_head = g_done_tail = NULL;
+    toast_msg_t *t = g_toast_head;
+    g_toast_head = g_toast_tail = NULL;
+    int stuck = -1;
+    for (int i = 0; i < g_count && stuck < 0; ++i) {
+        worker_t *w = g_recs[i].w;
+        if (w && w->busy_since && now - w->busy_since > WATCHDOG_MS && w->current && w->current->cb) {
+            /* answer the caller now; the worker's own answer will be dropped */
+            late = (job_t *)calloc(1, sizeof *late);
+            if (late) {
+                late->cb = w->current->cb;
+                late->user = w->current->user;
+                snprintf(late->err, sizeof late->err, "plugin did not answer in %d s", WATCHDOG_MS / 1000);
+            }
+            w->current->cb = NULL;
+            stuck = i;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+
+    if (stuck >= 0) {
+        rec_t *r = &g_recs[stuck];
+        plog(r->info.id, 2, "disabled for this session: no answer in 60 s (stuck inside a call)%s%s", "", "");
+        r->logged_failure = 1;
+        stop_worker(stuck, EVO_PLUGIN_STATE_FAILED);
+        snprintf(r->info.error, sizeof r->info.error, "did not answer in 60 s");
+        if (late) { late->next = j; j = late; }
+    }
+
+    while (j) {
+        job_t *n = j->next;
+        if (j->cb) j->cb(j->ok, j->ok ? (j->out ? j->out : "null") : NULL, j->ok ? NULL : j->err, j->user);
+        free(j->fn); free(j->args); free(j->out); free(j);
+        j = n;
+    }
+    while (t) {
+        toast_msg_t *n = t->next;
+        if (g_ops.toast) g_ops.toast(t->title, t->msg);
+        free(t);
+        t = n;
+    }
+}
+
+int evo_plugins_count(void) { return g_count; }
+
+int evo_plugins_info(int index, evo_plugin_info_t *out)
+{
+    if (index < 0 || index >= g_count || !out) return -1;
+    pthread_mutex_lock(&g_mu);
+    *out = g_recs[index].info;
+    pthread_mutex_unlock(&g_mu);
+    return 0;
+}
+
+int evo_plugins_set_enabled(const char *id, int on)
+{
+    const int i = find_id(id ? id : "");
+    if (i < 0 || g_recs[i].info.state == EVO_PLUGIN_STATE_INVALID) return -1;
+    rec_t *r = &g_recs[i];
+    r->info.enabled = on ? 1 : 0;
+    state_save();
+    if (on) {
+        stop_worker(i, -1);            /* a failed one gets a fresh start */
+        start_worker(i);
+    } else {
+        stop_worker(i, EVO_PLUGIN_STATE_OFF);
+        pthread_mutex_lock(&g_mu);
+        r->info.error[0] = 0;
+        pthread_mutex_unlock(&g_mu);
+    }
+    return 0;
+}
+
+int evo_plugins_call(const char *id, const char *fn, const char *args_json,
+                     evo_plugin_result_cb cb, void *user)
+{
+    const int i = find_id(id ? id : "");
+    if (i < 0 || !fn) return -1;
+    job_t *j = (job_t *)calloc(1, sizeof *j);
+    if (!j) return -1;
+    j->fn = strdup(fn);
+    j->args = args_json ? strdup(args_json) : NULL;
+    if (!j->fn || (args_json && !j->args)) { free(j->fn); free(j->args); free(j); return -1; }
+    j->cb = cb;
+    j->user = user;
+    /* g_mu keeps the worker from unhooking and freeing itself meanwhile; if
+     * it is on its way out, its exit path fails this job like the others. */
+    pthread_mutex_lock(&g_mu);
+    worker_t *w = g_recs[i].w;
+    const int st = g_recs[i].info.state;
+    const int ok = w && (st == EVO_PLUGIN_STATE_RUNNING || st == EVO_PLUGIN_STATE_LOADING);
+    if (ok) {
+        pthread_mutex_lock(&w->mu);
+        if (w->tail) w->tail->next = j; else w->head = j;
+        w->tail = j;
+        pthread_cond_signal(&w->cv);
+        pthread_mutex_unlock(&w->mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (!ok) { free(j->fn); free(j->args); free(j); return -1; }
+    return 0;
+}

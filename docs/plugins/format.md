@@ -1,0 +1,118 @@
+# Plugins: format, sandbox and the `evo` table
+
+EVO runs plugins written in Lua 5.4. This page is the reference for writing one
+and for how EVO runs it. The hooks a plugin can provide (subtitles, metadata,
+skip and the rest) come with #398; themes with #399; the Marketplace with #400.
+
+## A plugin is a folder
+
+```
+/data/evoplayer/plugins/org.example.hello/
+  plugin.json    manifest (required)
+  main.lua       runs when the plugin loads (required)
+  icon.png       256x256 PNG, shown in Settings -> Plugins
+  util.lua       optional: loaded with require('util')
+  settings.json  written by EVO: what the plugin stored with evo.settings
+```
+
+The folder name must be the plugin's `id`. Built-in plugins are embedded in EVO
+(`evo_plugins_add_builtin()`) and listed first; an installed plugin with a
+built-in's id is ignored.
+
+## plugin.json
+
+```json
+{
+  "id": "org.example.hello",
+  "name": "Hello",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "You",
+  "description": "One line for the Settings page.",
+  "kinds": ["events"],
+  "permissions": ["network:api.example.com", "network:*.cdn.example.com", "settings"],
+  "min_evo": "0.14.0"
+}
+```
+
+| Field | Rule |
+|---|---|
+| `id` | Required. Reverse-DNS: lower-case letters, digits, `_` and `-`, at least one dot (`org.example.hello`). |
+| `name` | Required, under 64 characters. |
+| `version` | Required, semver (`1.0.0`, `1.0.0-beta`). |
+| `api` | Required, a whole number no higher than EVO's plugin API (today 1). |
+| `author`, `description` | Optional. |
+| `kinds` | Optional list of the roles the plugin fills (#398 defines them). |
+| `permissions` | `network:<host>` (exact host; `*.host` also covers `host`; `*` is any host), `settings`, `playback`. Anything else is refused. |
+| `min_evo` | Optional semver; an older EVO does not load the plugin. |
+
+A manifest that breaks a rule shows the plugin as "NOT LOADED: <reason>" in
+Settings -> Plugins and in `evo.log`; EVO carries on.
+
+## The sandbox
+
+Each plugin gets its own Lua state on its own worker thread (1 MB stack), never
+the render thread.
+
+- **Libraries:** base, coroutine, math, string, table, utf8. `io`, `os`,
+  `package` and `debug` are not compiled in. `load`, `loadfile`, `dofile` and
+  `string.dump` are removed: no bytecode, no file access.
+- **Memory:** 16 MB for the whole state (custom allocator).
+- **Time:** 200 million VM instructions per load or call (about 1-2 s of Lua).
+  Time spent waiting in `evo.http` does not count.
+- **Stuck in C:** a call that has not returned after 60 s (a pathological
+  `string.find` pattern runs inside C, where the instruction count cannot see
+  it) is abandoned: the caller gets an error and the plugin is disabled.
+- **Errors:** a plugin that fails to load, hits a limit, or has 5 failed calls
+  is disabled for the session and logged once. The switch in Settings ->
+  Plugins restarts it. A limit stop cannot be caught with `pcall`: once hit,
+  every instruction raises until the plugin has unwound.
+- **Logging:** at most 200 `evo.log` lines per load or call.
+
+## The `evo` table (API 1)
+
+| Call | What it does |
+|---|---|
+| `evo.version`, `evo.api` | EVO's version (`"0.14.5"`) and the plugin API (`1`). |
+| `evo.plugin.id / name / version` | The plugin's own manifest values. |
+| `evo.log(...)` | One line in `evo.log` as `[plugin <id>] ...`. `print` does the same. |
+| `evo.toast([title,] msg)` | A toast on screen; the title defaults to the plugin's name. |
+| `evo.http.get(url [, headers])` | Returns `{ok, status, body}`, or `nil, err`. `headers` is `{["Name"] = "value"}`, at most 16. |
+| `evo.http.post(url, body [, headers])` | The same, as a POST. |
+| `evo.json.decode(s)` / `evo.json.encode(v)` | JSON. A JSON `null` decodes to `evo.json.null`; an empty table encodes as `{}`. |
+| `evo.settings.get(key [, default])` / `set(key, value)` | Per-plugin storage in its `settings.json` (needs the `settings` permission). Values are strings (up to 4096 bytes), numbers or booleans; `nil` deletes. At most 128 keys. |
+| `require(name)` | Loads the plugin's own `<name>.lua` (letters, digits, `_`). |
+
+`evo.http` only reaches hosts the manifest lists (checked before any network
+access; URLs with a `user@` part are refused). Requests go through `evo_net`,
+so they get its connect deadline and read timeouts.
+
+## How EVO calls a plugin
+
+`evo_plugins_call(id, fn, args_json, cb, user)` queues a call to the global
+function `fn`; the JSON array in `args_json` becomes its arguments. The first
+return value comes back JSON-encoded to `cb` on the main thread during
+`evo_plugins_poll()`, the way `evo_net` callbacks come back in
+`evo_net_poll()`. The #398 hooks are built on this.
+
+## Where the code is
+
+| File | Role |
+|---|---|
+| `addons/include/evo_plugin.h` | The whole API: manifest, vm, registry |
+| `addons/src/evo_plugin_manifest.c` | `plugin.json`, semver, the network permission |
+| `addons/src/evo_plugin_lua.c` | The sandboxed state and the `evo` table |
+| `addons/src/evo_plugin_host.c` | Folder scan, worker threads, watchdog, `state.conf` (the on/off switches) |
+| `addons/src/evo_plugin_glue.c` | EVO's services: `evo_net`, `evo.log`, toasts |
+| `addons/src/lua/` | Lua 5.4.7, unchanged; `evo_lua_user.h` is force-included |
+| `core/src/screens/SettingsScreen.cpp` | Settings -> Plugins (`buildPluginDefs`) |
+| `tests/test_cov_plugin.c` | Host tests: manifest, sandbox, limits, permissions, registry |
+
+Plugins start once `/data` is reachable (at boot, or after a late unjail) and
+stop on quit. The app module links Lua's maths functions statically, so Lua adds
+no libc imports (checked against `pie-imports.txt`).
+
+## Trying one on the console
+
+Copy the folder to `/data/evoplayer/plugins/<id>/` over FTP (port 2121) with EVO
+closed, launch, and read `evo-remote.sh log plugin`.

@@ -269,7 +269,7 @@ static const char k_remote_page[] =
 /* Where EVO is, in words: its screen ids are code names. */
 "var NAMES={MainMenu:'Home',UsbBrowser:'Browse',EmbyBrowse:'Providers',EmbySetup:'Providers',RecentFiles:'Recent',"
 "Favorites:'Favourites',AboutSupport:'About',SettingsPlayback:'Settings',SettingsSubtitles:'Settings',"
-"SettingsInterface:'Settings',SettingsSystem:'Settings',SettingsAudio:'Settings',SettingsExperimental:'Settings',"
+"SettingsInterface:'Settings',SettingsSystem:'Settings',SettingsAudio:'Settings',SettingsExperimental:'Settings',SettingsPlugins:'Settings',"
 "ThemeSelect:'Themes',ImageViewer:'Photo',TextReader:'Reader',SafeToClose:'Closed - safe to close',DeveloperTools:'Developer tools'};"
 "function nice(n){return NAMES[n]||String(n||'EVO').replace(/([a-z])([A-Z])/g,'$1 $2')}"
 "function where(){fetch('/remote/ui',{cache:'no-store'}).then(function(r){return r.json()}).then(function(s){"

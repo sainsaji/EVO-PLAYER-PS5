@@ -43,11 +43,12 @@ class TextureHost
     virtual bool read_asset(const std::string &path, std::string *bytes) = 0;
 };
 
-/* A provider's logo (icons/brand_*.png): drawn in its own colours on a neutral
- * well, never tinted like the one-colour UI icons. */
+/* A provider's logo (icons/brand_*.png) or a plugin's own icon (an absolute
+ * path, #397): drawn in its own colours on a neutral well, never tinted like
+ * the one-colour UI icons. */
 inline bool is_brand_icon(const std::string &path)
 {
-    return path.find("/brand_") != std::string::npos;
+    return path.find("/brand_") != std::string::npos || (!path.empty() && path[0] == '/');
 }
 
 /* Textures for pixels the app owns (cover art, thumbnails, icons). A cover is

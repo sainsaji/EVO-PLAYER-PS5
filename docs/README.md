@@ -81,6 +81,12 @@ ones expensive to relearn on real hardware) are in the root [CLAUDE.md](../CLAUD
 | [web-ui.md](providers/web-ui.md) | The system browser as an optional "web version" |
 | [youtube.md](providers/youtube.md) | YouTube in EVO's player: phone casts (60 s), full-length links (QuickJS + yt-dlp's solver), what breaks and how to fix it |
 
+## [plugins/](plugins/): Lua plugins
+
+| | |
+|---|---|
+| [format.md](plugins/format.md) | A plugin folder, `plugin.json`, the sandbox and its limits, the `evo` table, how EVO calls a plugin |
+
 ## [performance/](performance/): measured costs and what to fix
 
 | | |

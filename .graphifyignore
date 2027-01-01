@@ -29,6 +29,7 @@ projects/evoplayer/main.c.legacy
 projects/evoplayer/**/evo_rmlui_bundle_data.cpp
 # vendored libraries
 projects/evoplayer/addons/src/quickjs-amalgam.c
+projects/evoplayer/addons/src/lua/
 projects/evoplayer/addons/include/quickjs.h
 projects/evoplayer/addons/src/cJSON.c
 projects/evoplayer/addons/include/cJSON.h

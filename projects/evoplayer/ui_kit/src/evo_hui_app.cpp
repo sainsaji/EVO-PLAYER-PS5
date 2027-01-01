@@ -56,6 +56,21 @@ class BundleTextures final : public evo::kit::TextureHost
     }
     bool read_asset(const std::string &path, std::string *bytes) override
     {
+        /* An absolute path is a file on the console: a plugin's icon.png
+         * (#397), under 1 MB. */
+        if (!path.empty() && path[0] == '/')
+        {
+            FILE *f = std::fopen(path.c_str(), "rb");
+            if (!f)
+                return false;
+            bytes->resize(1024 * 1024 + 1);
+            const size_t n = std::fread(&(*bytes)[0], 1, bytes->size(), f);
+            std::fclose(f);
+            if (n == 0 || n > 1024 * 1024)
+                return false;
+            bytes->resize(n);
+            return true;
+        }
         /* Screens use the RmlUi documents' relative paths ("../icons/x.png");
          * bundle keys are relative to assets/. */
         std::string key = path;

@@ -101,7 +101,8 @@ int ScreenManager::getSectionForScreen(ScreenId screenId) const {
         case ScreenId::SettingsSubtitles:
         case ScreenId::SettingsInterface:
         case ScreenId::SettingsSystem:
-        case ScreenId::SettingsExperimental: return secSettings; // Settings
+        case ScreenId::SettingsExperimental:
+        case ScreenId::SettingsPlugins:      return secSettings; // Settings
         case ScreenId::AboutSupport:
         case ScreenId::Changelog:       return secAbout; // About & Support
         default:                        return -1; // Non-rail screens
