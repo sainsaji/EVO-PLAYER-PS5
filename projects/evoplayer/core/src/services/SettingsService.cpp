@@ -55,6 +55,7 @@ const char* SettingsService::getAiNetworkName(AiNetwork network) const {
         case AiNetwork::Large:    return "LARGE";
         case AiNetwork::Maximum:  return "MAXIMUM (PRO)";
         case AiNetwork::Live:     return "LIVE ACTION";
+        case AiNetwork::MaximumPlus: return "MAXIMUM+ (ANIME)";
         case AiNetwork::Auto:
         default:                  return "AUTO";
     }
@@ -535,7 +536,7 @@ bool SettingsService::loadSettings() {
     if (readCount >= 14 && rawUpscaler >= 0 && rawUpscaler <= 2) {
         m_upscaler = static_cast<Upscaler>(rawUpscaler);
     }
-    if (readCount >= 15 && rawAiNetwork >= 0 && rawAiNetwork <= static_cast<int>(AiNetwork::Live)) {
+    if (readCount >= 15 && rawAiNetwork >= 0 && rawAiNetwork <= static_cast<int>(AiNetwork::MaximumPlus)) {
         m_aiNetwork = static_cast<AiNetwork>(rawAiNetwork);
     }
     if (readCount >= 16 && rawRefreshRateMode >= 0 && rawRefreshRateMode <= 2) {

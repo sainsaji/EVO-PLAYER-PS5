@@ -102,7 +102,8 @@ enum class AiNetwork : int {
     Standard = 1,   // Anime4K S
     Large = 2,      // Anime4K M
     Maximum = 3,    // Anime4K UL - sized for a PS5 Pro
-    Live = 4        // FSRCNNX - trained on natural images, for live action (#123)
+    Live = 4,       // FSRCNNX - trained on natural images, for live action (#123)
+    MaximumPlus = 5 // Anime4K Restore M, then UL - for anime on a PS5 Pro
 };
 
 // Frame interpolation / motion smoothing (24 -> 60 fps) (#105). Values match
