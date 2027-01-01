@@ -45,7 +45,7 @@ typedef struct {
  * written) across main.c's OSD, settings screens, track picker, debug overlay
  * and the demux/seek path until A8.
  * ------------------------------------------------------------------------ */
-extern int prospero_subtitle_count;              /* external-SRT cue count   */
+int prospero_subtitle_count(void);              /* external-SRT cue count   */
 extern int prospero_subtitle_enabled;
 extern int prospero_subtitle_face;               /* EVO_FACE_SUB/MENU/TITLE  */
 extern int prospero_subtitle_delay_ms;
@@ -146,7 +146,8 @@ int  prospero_subtitle_stream_is_forced(AVStream *stream);
 int  prospero_subtitle_stream_rank(AVStream *stream);
 
 /* ---- render helpers for prospero_subtitle_draw() (which lives in main.c) ---- */
-const ProsperoSubtitleCue *prospero_subtitle_active_cue(double position);
+/* Returns 1 and copies the active external cue into caller-owned storage. */
+int  prospero_subtitle_active_cue(double position, ProsperoSubtitleCue *out);
 int  prospero_embedded_subtitle_text_at(double position, char *output,
                                         size_t output_size);
 void prospero_subtitle_trim(char *text);   /* also used by wrap_text in main.c */
