@@ -38,7 +38,7 @@ void SubtitlePickerScreen::onEnter() {
     m_lastWebStatus = evo_websub_status();
     /* seed the external-state cache: an already-loaded subtitle on open is
      * not news, so no LOADED toast until something new lands */
-    m_seenExtCount = prospero_subtitle_count;
+    m_seenExtCount = prospero_subtitle_count();
     m_seenExtActive = prospero_subtitle_enabled && prospero_subtitle_use_external;
     std::snprintf(m_seenExtLabel, sizeof m_seenExtLabel, "%s", prospero_subtitle_external_label);
     m_selectedIndex = m_activeTrackIndex;
@@ -91,14 +91,14 @@ void SubtitlePickerScreen::refreshTracks() {
     }
 
     // 2. External SRT if available (a sidecar, a media server's, or an online one)
-    if (prospero_subtitle_count > 0 && m_extSidecarCount == 0) {
+    if (prospero_subtitle_count() > 0 && m_extSidecarCount == 0) {
         SubtitleTrackEntry extTrack;
         extTrack.trackId = -1;
         extTrack.label = prospero_subtitle_external_label[0] ? prospero_subtitle_external_label
                                                              : "EXTERNAL SRT";
         char cueBuf[48];
         std::snprintf(cueBuf, sizeof(cueBuf), "%s%d CUES",
-                      prospero_subtitle_external_label[0] ? "ONLINE · " : "", prospero_subtitle_count);
+                      prospero_subtitle_external_label[0] ? "ONLINE · " : "", prospero_subtitle_count());
         extTrack.detail = cueBuf;
         if (prospero_subtitle_enabled && prospero_subtitle_use_external) {
             m_activeTrackIndex = static_cast<int>(m_tracks.size());
@@ -182,7 +182,7 @@ void SubtitlePickerScreen::refreshTracks() {
     }
     if (onlineForThis) {
         const int n = evo_osubs_count();
-        const int active = (prospero_subtitle_count > 0 && prospero_subtitle_external_label[0])
+        const int active = (prospero_subtitle_count() > 0 && prospero_subtitle_external_label[0])
                                ? evo_osubs_active() : -1;
         for (int i = 0; i < n && i < kMaxOnlineRows; ++i) {
             if (i == active) continue;          /* it is the external row above */
@@ -722,7 +722,7 @@ void SubtitlePickerScreen::update(double deltaMs) {
     /* Watch the external-subtitle state: when a new subtitle has been
      * loaded, announce it and repaint so the EXTERNAL row shows as the
      * selected track. */
-    const int ext_count = prospero_subtitle_count;
+    const int ext_count = prospero_subtitle_count();
     const int ext_active = prospero_subtitle_enabled && prospero_subtitle_use_external;
     const char *ext_label = prospero_subtitle_external_label;
     if (ext_count != m_seenExtCount || ext_active != m_seenExtActive ||
@@ -832,7 +832,7 @@ void SubtitlePickerScreen::render(uint32_t* framebuffer, int width, int height) 
      * the EXTERNAL row is current immediately, and whatever was marked
      * before stops being marked. */
     const bool ext_active = prospero_subtitle_enabled && prospero_subtitle_use_external &&
-                            prospero_subtitle_count > 0;
+                            prospero_subtitle_count() > 0;
     params.track_count = rowsToDisplay;
     for (int i = 0; i < rowsToDisplay; ++i) {
         int idx = m_scrollOffset + i;

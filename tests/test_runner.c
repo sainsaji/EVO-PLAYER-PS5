@@ -28,11 +28,11 @@
 #include "evo_playlist_sniff.h"
 #include "evo_changelog.h"
 #include "SDL_ps5tilemap.inc"
-#include <sys/time.h>
 #include <sys/stat.h>
 #include "evo_data_path.h"
 #include "pp_playback.h"
 #include "evo_subtitle_sidecar.h"
+#include "evo_hevc_au.h"
 #include "evo_audio_gain.h"
 #include "evo_langpref.h"
 #include "evo_stremio_account.h"
@@ -200,6 +200,38 @@ void clean_media_title(const char *path, char *line1, size_t line1_sz, char *lin
 /* ==========================================================================
  * 1. CPU SIMD / Color Converter Tests
  * ========================================================================== */
+
+#if defined(__SSE2__)
+#include "../projects/evoplayer/media/src/evo_agc_pack_uv.h"
+
+static void test_pack_uv_rg16_row(void)
+{
+    TEST_START("AGC: planar RG16 packing vs scalar, NT off/on");
+    enum { max_width = 67 };
+    _Alignas(16) uint8_t u[2 * max_width + 1], v[2 * max_width + 3];
+    _Alignas(16) uint8_t dst[4 * max_width + 32];
+    uint32_t expected[max_width + 8];
+    for (int nt = 0; nt <= 1; ++nt) {
+        for (uint32_t width = 1; width <= max_width; ++width) {
+            memset(dst, 0xa5, sizeof dst);
+            memset(expected, 0xa5, sizeof expected);
+            for (uint32_t x = 0; x < width; ++x) {
+                uint16_t a = (x * 37u) & 1023u;
+                uint16_t b = 1023u - ((x * 53u) & 1023u);
+                memcpy(u + 1 + 2 * x, &a, sizeof a);
+                memcpy(v + 3 + 2 * x, &b, sizeof b);
+                expected[x] = (uint32_t)a | ((uint32_t)b << 16);
+            }
+            uint32_t vec = pack_uv_rg16_row(dst, u + 1, v + 3, width, nt);
+            if (nt)
+                _mm_sfence();
+            TEST_ASSERT(vec == (width & ~7u), "wrong scalar tail offset");
+            TEST_ASSERT(memcmp(dst, expected, sizeof dst) == 0, "RG16 pixels or row padding");
+        }
+    }
+    TEST_PASS();
+}
+#endif
 
 /* ==========================================================================
  * 2. Direct Memory Slab Allocator Tests
@@ -963,6 +995,43 @@ static void test_subtitle_sidecar_names(void)
     TEST_PASS();
 }
 
+static void test_hevc_base_layer(void)
+{
+    TEST_START("HEVC cleaner preserves original RPU and keeps current PPS");
+    const uint8_t au[] = {
+        0, 0, 0, 1, 0x44, 1, 0xe0, 0x55, /* older PPS 0 */
+        0, 0, 1, 0x7c, 1, 0x82,         /* RPU NAL */
+        0, 0, 1, 0x44, 1, 0xc0, 0x99,   /* current PPS 0 */
+        0, 0, 1, 0x7e, 1, 0x91,         /* enhancement NAL */
+        0, 0, 0, 1, 0x26, 1, 0x80        /* base-layer picture */
+    };
+    const uint8_t expected[] = {
+        0, 0, 1, 0x44, 1, 0xc0, 0x99,
+        0, 0, 0, 1, 0x26, 1, 0x80
+    };
+    uint8_t original[sizeof au], cleaned[sizeof au];
+    memcpy(original, au, sizeof au);
+    int stripped, dups;
+    const int n = evo_hevc_copy_base_layer(cleaned, original, sizeof original, &stripped, &dups);
+    TEST_ASSERT(n == (int)sizeof expected && memcmp(cleaned, expected, sizeof expected) == 0, "base-layer bytes");
+    TEST_ASSERT(stripped == 2 && dups == 1, "strip counts");
+    TEST_ASSERT(memcmp(original, au, sizeof au) == 0, "Dolby Vision input must stay byte-for-byte intact");
+
+    const uint8_t incomplete[] = {
+        0, 0, 1, 0x44, 1, 0x02, 0x04, /* valid ID field: PPS 63 */
+        0, 0, 1, 0x44, 1, 0x02        /* truncated code that would read as 63 with zero fill */
+    };
+    TEST_ASSERT(evo_hevc_copy_base_layer(cleaned, incomplete, sizeof incomplete, &stripped, &dups) == (int)sizeof incomplete &&
+                dups == 0 && memcmp(cleaned, incomplete, sizeof incomplete) == 0,
+                "incomplete PPS ID cannot replace the earlier PPS");
+
+    const uint8_t other[] = {0x26, 1, 0x80};
+    TEST_ASSERT(evo_hevc_copy_base_layer(cleaned, other, sizeof other, &stripped, &dups) == (int)sizeof other &&
+                !stripped && !dups && memcmp(cleaned, other, sizeof other) == 0,
+                "unrecognized framing passes through");
+    TEST_PASS();
+}
+
 /* ==========================================================================
  * IPTV #180: a broken entry is skipped, the rest of the playlist loads
  * ========================================================================== */
@@ -1044,11 +1113,9 @@ static int simulate_interp_plan(uint32_t src_w, uint32_t src_h, int ten_bit, dou
     return 1;
 }
 
-static uint64_t test_now_us(void)
+static int64_t interpolation_time(void *user)
 {
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (uint64_t)tv.tv_sec * 1000000ull + (uint64_t)tv.tv_usec;
+    return *(const int64_t *)user;
 }
 
 static void test_frame_interpolation(void)
@@ -1129,6 +1196,8 @@ static void test_frame_interpolation(void)
      * Tick 3: elapsed 8334 us  -> phase 0.200
      * Tick 4: elapsed 25000 us -> phase 0.600
      */
+    int64_t simulated_pts = 0;
+    pp_clock_set_clock_source(&pb.clock, interpolation_time, &simulated_pts);
     const int64_t simulated_elapsed[5] = { 0, 16666, 33333, 8334, 25000 };
     const float expected_phase[5] = { 0.0f, 0.400f, 0.800f, 0.200f, 0.600f };
 
@@ -1140,9 +1209,7 @@ static void test_frame_interpolation(void)
             pb.next_pts_us = pb.display_pts_us + frame_dur_us;
         }
 
-        uint64_t now = test_now_us();
-        pb.clock.host_start_us = now - (uint64_t)simulated_elapsed[i];
-        pb.clock.media_start_pts_us = pb.display_pts_us;
+        simulated_pts = pb.display_pts_us + simulated_elapsed[i];
 
         int rc = pp_playback_get_interp_phase(&pb, &phase);
         TEST_ASSERT(rc == 1, "Valid phase calculation should return 1");
@@ -1155,9 +1222,7 @@ static void test_frame_interpolation(void)
     pb.prev_pts_us = 2000000 - frame_dur_us;
     pb.next_pts_us = pb.display_pts_us; /* no future frame known yet */
 
-    uint64_t now = test_now_us();
-    pb.clock.host_start_us = now - 20833; /* half frame elapsed */
-    pb.clock.media_start_pts_us = pb.display_pts_us;
+    simulated_pts = pb.display_pts_us + 20833; /* half frame elapsed */
 
     int rc = pp_playback_get_interp_phase(&pb, &phase);
     TEST_ASSERT(rc == 1, "Fallback to prev_pts_us should succeed");
@@ -1524,6 +1589,8 @@ extern void test_cov_websub(void);      /* tests/test_cov_websub.c: subtitle sit
 extern void test_cov_files(void);       /* tests/test_cov_files.cpp: file browser, copy / move / delete */
 extern void run_ntfs_tests(void);       /* tests/test_ntfs.cpp: NTFS reader on output/ntfs images (skips without) */
 extern void test_cov_small(void);      /* tests/test_cov_small.cpp: page engine, cursor, input, perf, speaker cal, crash note */
+extern void test_agc_upscale_key(void); /* tests/test_agc_upscale_key.c: typed upscaler reuse key and predicate */
+extern void test_cov_audio_queue(void); /* tests/test_cov_audio_queue.c: PCM queue atomics and seek park protocol */
 extern int test_media_remote(void);   /* tests/test_media_remote.c: PS5 Media Remote samples and edges (#238) */
 
 /* ==========================================================================
@@ -1540,6 +1607,9 @@ int main(void)
     printf("  EVO Player — Automated Test Suite & Coverage Verification\n");
     printf("======================================================================\n\n");
     
+#if defined(__SSE2__)
+    test_pack_uv_rg16_row();
+#endif
     test_direct_mem_lifecycle();
     test_clean_media_title_resolution();
     test_emby_url_and_config();
@@ -1554,6 +1624,7 @@ int main(void)
     test_iptv_broken_playlist();
     test_hdr_uv8();
     test_subtitle_sidecar_names();
+    test_hevc_base_layer();
     test_xtream_scan_list();
     test_xtream_scan_huge_vod();
     test_frame_interpolation();
@@ -1600,6 +1671,8 @@ int main(void)
     test_cov_websub();
     test_cov_files();
     test_cov_small();
+    test_agc_upscale_key();
+    test_cov_audio_queue();
     if (!test_media_remote()) return 1;
     /* Last: it leaves its ntfs:// volumes mounted, which the file browser
      * would list as drives. It used to run from a static constructor, before

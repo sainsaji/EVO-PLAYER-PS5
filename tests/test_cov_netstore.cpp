@@ -62,6 +62,8 @@ struct FtpFake {
     std::string greeting = "220 fake ftp ready";
     std::string pasvReply;                       /* "" = a real 227 */
     std::string lastDele;
+    std::string lastPass;
+    std::atomic<bool> holdGreeting{false};       /* a slow server: connected, no 220 yet */
     int sessions = 0;
 };
 
@@ -123,6 +125,7 @@ void session(int c)
 {
     std::string buf, line, user;
     int dl = -1;
+    while (g_ftp.holdGreeting) usleep(1000);
     sendLine(c, g_ftp.greeting);
     if (g_ftp.greeting.compare(0, 3, "220") != 0) return;
     while (readLine(c, buf, line)) {
@@ -133,6 +136,7 @@ void session(int c)
             user = arg;
             sendLine(c, (user == "anon" || user == "anonymous") ? "230 anonymous in" : "331 password please");
         } else if (cmd == "PASS") {
+            { std::lock_guard<std::mutex> lk(g_ftp.mu); g_ftp.lastPass = arg; }
             sendLine(c, arg == "good" ? "230 logged in" : "530 login incorrect");
         } else if (cmd == "TYPE") {
             sendLine(c, "200 type set");
@@ -410,6 +414,47 @@ static void ns_list_entries(void)
     TEST_PASS();
 }
 
+/* A server is removed while its listing waits for the greeting: the login that
+ * goes out must still be its own, not the next server's in the list. */
+static void ns_remove_while_listing(void)
+{
+    TEST_START("Network storage: server removed during its listing");
+    auto &svc = NetworkStorageService::getInstance();
+    NetworkShare a;
+    a.id = "cov_slow";
+    a.host = "127.0.0.1";
+    a.port = g_ftp.port;
+    a.user = "u";
+    a.password = "good";
+    NetworkShare b = a;
+    b.id = "cov_other";
+    b.password = "other-secret";
+    svc.addShare(a);
+    svc.addShare(b);
+
+    std::vector<BrowserEntry> out, out2;
+    std::string err, err2;
+    bool ok = false;
+    const int sessions = g_ftp.sessions;
+    g_ftp.holdGreeting = true;
+    std::thread worker([&] { ok = svc.listEntries("cov_slow", "/media", out, err); });
+    for (int i = 0; i < 200 && g_ftp.sessions == sessions; i++) usleep(10 * 1000);
+    usleep(50 * 1000);
+    svc.removeShare("cov_slow");
+    /* Up Next asking now must not share the connection being set up. */
+    const bool second = svc.listEntries("cov_other", "/media", out2, err2);
+    g_ftp.holdGreeting = false;
+    worker.join();
+    svc.removeShare("cov_other");
+    {
+        std::lock_guard<std::mutex> lk(g_ftp.mu);
+        TEST_ASSERT(g_ftp.lastPass == "good", "another server's password was sent");
+    }
+    TEST_ASSERT(ok && out.size() == 10, "the running listing finished");
+    TEST_ASSERT(!second && err2 == "Another folder is still loading", "second listing refused");
+    TEST_PASS();
+}
+
 static void ns_test_connection(void)
 {
     TEST_START("Network storage: connection test stages");
@@ -597,6 +642,7 @@ extern "C" void test_cov_netstore(void)
     }
     ns_ftp_client();
     ns_list_entries();
+    ns_remove_while_listing();
     ns_test_connection();
     ns_probe_status();
     ns_smb_client();

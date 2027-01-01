@@ -17,7 +17,7 @@ extern "C" {
 #include <algorithm>
 
 #ifndef EVO_PLAYER_VERSION
-#define EVO_PLAYER_VERSION "v0.14.0"
+#define EVO_PLAYER_VERSION "v0.14.5"
 #endif
 
 namespace evo {

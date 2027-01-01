@@ -142,7 +142,8 @@ static const char ITEMS[] =
     "{\"Id\":\"m2\",\"Type\":\"Movie\",\"Name\":\"Short\",\"RunTimeTicks\":18000000000,\"ImageTags\":{\"Thumb\":\"t\"}},"
     "{\"Id\":\"m3\",\"Type\":\"Video\",\"Name\":\"Clip\",\"ProductionYear\":2001},"
     "{\"Id\":\"S1\",\"Type\":\"Series\",\"Name\":\"Lost\",\"ProductionYear\":2004,\"ChildCount\":6,\"ImageTags\":{\"Primary\":\"x\"}},"
-    "{\"Id\":\"S2\",\"Type\":\"Series\",\"Name\":\"Pilot only\",\"ProductionYear\":2010},"
+    "{\"Id\":\"S2\",\"Type\":\"Series\",\"Name\":\"Pilot only\",\"ProductionYear\":2010,"
+    " \"Genres\":[\"A genre name longer than the whole facts line, as a server with free-text tags can send it: one hundred\",\"War\"]},"
     "{\"Id\":\"se1\",\"Type\":\"Season\",\"Name\":\"Season 1\",\"SeriesId\":\"S1\",\"ChildCount\":1},"
     "{\"Id\":\"se2\",\"Type\":\"Season\",\"Name\":\"Season 2\",\"SeriesId\":\"S1\",\"ChildCount\":24,\"ImageTags\":{\"Primary\":\"x\"}},"
     "{\"Id\":\"f1\",\"Type\":\"BoxSet\",\"IsFolder\":true,\"Name\":\"Trilogy\",\"ChildCount\":3,\"ImageTags\":{\"Primary\":\"x\"}},"
@@ -298,6 +299,7 @@ static void emby_catalog(void)
     TEST_ASSERT(it && it->is_folder && it->detail == 2 && strstr(it->subtitle, "2004 \xC2\xB7 6 seasons"), "series");
     it = find_item("ser:S2");
     TEST_ASSERT(it && !strncmp(it->subtitle, "2010", 4) && !it->art_url[0], "series without art");
+    TEST_ASSERT(strlen(it->facts) == sizeof it->facts - 1 && it->duration_sec == 0 && it->resume_pos_sec == 0, "long genre stays inside the facts line");
     it = find_item("sea:S1:se1");
     TEST_ASSERT(it && !strcmp(it->subtitle, "1 episode") && strstr(it->art_url, "/Items/S1/"), "season borrows the series poster");
     it = find_item("sea:S1:se2");

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <mutex>
 #include <atomic>
 
 namespace evo {
@@ -53,7 +54,12 @@ public:
     void loadConfig();
     void saveConfig();
 
-    const std::vector<NetworkShare>& getShares() const { return m_shares; }
+    /* A copy: safe on any thread. */
+    std::vector<NetworkShare> getShares() const {
+        std::lock_guard<std::mutex> lock(m_sharesMutex);
+        return m_shares;
+    }
+    /* UI thread only: the pointer is good until the next addShare/removeShare. */
     const NetworkShare* getShare(const std::string& id) const;
     void addShare(const NetworkShare& share);
     void removeShare(const std::string& id);
@@ -101,7 +107,14 @@ public:
     FileCategory classifyFileName(const std::string& fileName) const;
 
 private:
+    /* Copy of a share and the generation it belongs to: safe on any thread. */
+    bool copyShare(const std::string& id, NetworkShare& out, unsigned* gen = nullptr) const;
+
+    /* Guards m_shares: the UI thread edits it while a worker lists a folder.
+     * Never held during network or file work. */
+    mutable std::mutex m_sharesMutex;
     std::vector<NetworkShare> m_shares;
+    std::mutex m_clientMutex;   /* one listing at a time on the clients below */
     std::unique_ptr<FtpClient> m_ftpClient;
     std::unique_ptr<SmbClient> m_smbClient;
     std::string m_lastConnectedShareId;
