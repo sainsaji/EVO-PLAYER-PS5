@@ -794,6 +794,10 @@ static int64_t demux_last_adts = AV_NOPTS_VALUE;
 static int     demux_catching_up;
 static int     demux_recover_tries;
 static int     demux_gave_up_told;
+/* What had been demuxed when the last recovery began: an EOF after a retry
+ * that brought nothing new is the real end, not a dropped connection. */
+static int64_t demux_snap_vdts = AV_NOPTS_VALUE;
+static int64_t demux_snap_adts = AV_NOPTS_VALUE;
 
 /* For the /stats dashboard. */
 volatile int demux_recoveries_total;
@@ -828,11 +832,29 @@ static int demux_read_is_final(int read_result)
         video_stream_index < 0 || demux_last_vdts == AV_NOPTS_VALUE)
         return 1;
     if (read_result == AVERROR_EOF && media_duration_sec > 0.0) {
+        /* The later of the last video and the last audio packet: the sound
+         * (or another track) may run on for seconds after the last picture. */
         const AVStream *st = play_fmt->streams[video_stream_index];
-        const double at = demux_last_vdts * av_q2d(st->time_base) -
-                          (st->start_time != AV_NOPTS_VALUE ? st->start_time * av_q2d(st->time_base) : 0.0);
+        double at = demux_last_vdts * av_q2d(st->time_base) -
+                    (st->start_time != AV_NOPTS_VALUE ? st->start_time * av_q2d(st->time_base) : 0.0);
+        if (demux_last_adts != AV_NOPTS_VALUE && audio_stream_index >= 0 &&
+            audio_stream_index < (int)play_fmt->nb_streams) {
+            const AVStream *as = play_fmt->streams[audio_stream_index];
+            const double aat = demux_last_adts * av_q2d(as->time_base) -
+                               (as->start_time != AV_NOPTS_VALUE ? as->start_time * av_q2d(as->time_base) : 0.0);
+            if (aat > at) at = aat;
+        }
         if (at >= media_duration_sec - 3.0)
             return 1;
+        /* Near the end, an EOF again after a retry that brought nothing new
+         * is the end (a track that outruns the stated duration). Far from
+         * it, a real outage keeps its full set of retries. */
+        if (demux_recover_tries > 0 && at >= media_duration_sec - 60.0 &&
+            demux_last_vdts == demux_snap_vdts && demux_last_adts == demux_snap_adts) {
+            evo_boot_log("demux: EOF again after a retry with nothing new - the stream ended");
+            demux_recovering = 0;
+            return 1;
+        }
     }
     return demux_recover_tries >= DEMUX_RECOVER_TRIES;
 }
@@ -841,6 +863,8 @@ static void demux_recover(int read_result)
 {
     demux_recover_tries++;
     demux_recoveries_total++;
+    demux_snap_vdts = demux_last_vdts;
+    demux_snap_adts = demux_last_adts;
     demux_recovering = 1;
     /* Through the parallel reader the player has already said so
      * (PlayerScreen watches the reader); one toast per outage, not two. */
