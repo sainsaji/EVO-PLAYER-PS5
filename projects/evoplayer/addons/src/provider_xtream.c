@@ -354,8 +354,23 @@ int xtream_connect_async(xtream_auth_cb callback, void *userdata)
 typedef struct {
     evo_provider_items_cb cb;
     void *ud;
+    int page;
     char parent_id[EVO_PROVIDER_MAX_ITEM_ID];
 } catalog_ctx_t;
+
+/* One page of a full list: the server sends every entry at once, EVO shows
+ * EVO_PROVIDER_PAGE_MAX of them per page and says whether more remain. */
+static int xt_page_window(int total, int page, int *off, int *more)
+{
+    if (page < 0) page = 0;
+    long long o = (long long)page * EVO_PROVIDER_PAGE_MAX;
+    if (o >= total) { *off = total; *more = 0; return 0; }
+    int n = total - (int)o;
+    if (n > EVO_PROVIDER_PAGE_MAX) n = EVO_PROVIDER_PAGE_MAX;
+    *off = (int)o;
+    *more = (o + n) < total;
+    return n;
+}
 
 static void on_categories_resp(int success, int status, const char *body, size_t len, void *ud)
 {
@@ -386,8 +401,9 @@ static void on_categories_resp(int success, int status, const char *body, size_t
         return;
     }
 
-    if (count > EVO_PROVIDER_PAGE_MAX) count = EVO_PROVIDER_PAGE_MAX;
-    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)count, sizeof *items);
+    int pg_off = 0, pg_more = 0;
+    count = xt_page_window(count, ctx->page, &pg_off, &pg_more);
+    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)(count ? count : 1), sizeof *items);
     if (!items) {
         if (ctx->cb) ctx->cb(0, NULL, 0, 0, ctx->ud);
         cJSON_Delete(arr);
@@ -399,7 +415,7 @@ static void on_categories_resp(int success, int status, const char *body, size_t
                          (strcmp(ctx->parent_id, "vod") == 0)  ? "vod_cat:" : "series_cat:";
 
     for (int i = 0; i < count; ++i) {
-        cJSON *obj = cJSON_GetArrayItem(arr, i);
+        cJSON *obj = cJSON_GetArrayItem(arr, pg_off + i);
         if (!obj) continue;
         evo_provider_item_clear(&items[i]);
 
@@ -421,7 +437,7 @@ static void on_categories_resp(int success, int status, const char *body, size_t
         items[i].is_folder = 1;
     }
 
-    if (ctx->cb) ctx->cb(1, items, count, 0, ctx->ud);
+    if (ctx->cb) ctx->cb(1, items, count, pg_more, ctx->ud);
     free(items);
     cJSON_Delete(arr);
     free(ctx);
@@ -456,8 +472,9 @@ static void on_live_streams_resp(int success, int status, const char *body, size
         return;
     }
 
-    if (count > EVO_PROVIDER_PAGE_MAX) count = EVO_PROVIDER_PAGE_MAX;
-    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)count, sizeof *items);
+    int pg_off = 0, pg_more = 0;
+    count = xt_page_window(count, ctx->page, &pg_off, &pg_more);
+    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)(count ? count : 1), sizeof *items);
     if (!items) {
         if (ctx->cb) ctx->cb(0, NULL, 0, 0, ctx->ud);
         cJSON_Delete(arr);
@@ -466,7 +483,7 @@ static void on_live_streams_resp(int success, int status, const char *body, size
     }
 
     for (int i = 0; i < count; ++i) {
-        cJSON *obj = cJSON_GetArrayItem(arr, i);
+        cJSON *obj = cJSON_GetArrayItem(arr, pg_off + i);
         if (!obj) continue;
         evo_provider_item_clear(&items[i]);
 
@@ -528,7 +545,7 @@ static void on_live_streams_resp(int success, int status, const char *body, size
         items[i].is_folder = 0;
     }
 
-    if (ctx->cb) ctx->cb(1, items, count, 0, ctx->ud);
+    if (ctx->cb) ctx->cb(1, items, count, pg_more, ctx->ud);
     free(items);
     cJSON_Delete(arr);
     free(ctx);
@@ -563,8 +580,9 @@ static void on_vod_streams_resp(int success, int status, const char *body, size_
         return;
     }
 
-    if (count > EVO_PROVIDER_PAGE_MAX) count = EVO_PROVIDER_PAGE_MAX;
-    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)count, sizeof *items);
+    int pg_off = 0, pg_more = 0;
+    count = xt_page_window(count, ctx->page, &pg_off, &pg_more);
+    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)(count ? count : 1), sizeof *items);
     if (!items) {
         if (ctx->cb) ctx->cb(0, NULL, 0, 0, ctx->ud);
         cJSON_Delete(arr);
@@ -573,7 +591,7 @@ static void on_vod_streams_resp(int success, int status, const char *body, size_
     }
 
     for (int i = 0; i < count; ++i) {
-        cJSON *obj = cJSON_GetArrayItem(arr, i);
+        cJSON *obj = cJSON_GetArrayItem(arr, pg_off + i);
         if (!obj) continue;
         evo_provider_item_clear(&items[i]);
 
@@ -608,7 +626,7 @@ static void on_vod_streams_resp(int success, int status, const char *body, size_
         items[i].is_folder = 0;
     }
 
-    if (ctx->cb) ctx->cb(1, items, count, 0, ctx->ud);
+    if (ctx->cb) ctx->cb(1, items, count, pg_more, ctx->ud);
     free(items);
     cJSON_Delete(arr);
     free(ctx);
@@ -643,8 +661,9 @@ static void on_series_resp(int success, int status, const char *body, size_t len
         return;
     }
 
-    if (count > EVO_PROVIDER_PAGE_MAX) count = EVO_PROVIDER_PAGE_MAX;
-    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)count, sizeof *items);
+    int pg_off = 0, pg_more = 0;
+    count = xt_page_window(count, ctx->page, &pg_off, &pg_more);
+    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)(count ? count : 1), sizeof *items);
     if (!items) {
         if (ctx->cb) ctx->cb(0, NULL, 0, 0, ctx->ud);
         cJSON_Delete(arr);
@@ -653,7 +672,7 @@ static void on_series_resp(int success, int status, const char *body, size_t len
     }
 
     for (int i = 0; i < count; ++i) {
-        cJSON *obj = cJSON_GetArrayItem(arr, i);
+        cJSON *obj = cJSON_GetArrayItem(arr, pg_off + i);
         if (!obj) continue;
         evo_provider_item_clear(&items[i]);
 
@@ -688,7 +707,7 @@ static void on_series_resp(int success, int status, const char *body, size_t len
         items[i].is_folder = 1;
     }
 
-    if (ctx->cb) ctx->cb(1, items, count, 0, ctx->ud);
+    if (ctx->cb) ctx->cb(1, items, count, pg_more, ctx->ud);
     free(items);
     cJSON_Delete(arr);
     free(ctx);
@@ -731,11 +750,51 @@ static void on_series_info_resp(int success, int status, const char *body, size_
     cJSON *seasons = cJSON_GetObjectItem(root, "seasons");
     cJSON *episodes = cJSON_GetObjectItem(root, "episodes");
 
-    /* If we are at the show level and there are seasons, emit Season folders */
-    if (strncmp(ctx->parent_id, "series_show:", 12) == 0 && seasons && cJSON_IsArray(seasons) && cJSON_GetArraySize(seasons) > 1) {
-        int count = cJSON_GetArraySize(seasons);
-        if (count > EVO_PROVIDER_PAGE_MAX) count = EVO_PROVIDER_PAGE_MAX;
+    /* Some servers send "seasons": [] (or a short list) and put every season
+     * in "episodes" keyed by its number. Then the season folders come from
+     * those keys, or seasons past the first could never be reached. */
+    int show_level = strncmp(ctx->parent_id, "series_show:", 12) == 0;
+    int n_listed = (seasons && cJSON_IsArray(seasons)) ? cJSON_GetArraySize(seasons) : 0;
+    int n_keyed = 0;
+    if (episodes && cJSON_IsObject(episodes))
+        for (cJSON *k = episodes->child; k; k = k->next)
+            if (k->string && cJSON_IsArray(k)) n_keyed++;
+    if (show_level && n_keyed > 1 && n_keyed > n_listed) {
+        int count = n_keyed > EVO_PROVIDER_PAGE_MAX ? EVO_PROVIDER_PAGE_MAX : n_keyed;
         evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)count, sizeof *items);
+        if (!items) {
+            if (ctx->cb) ctx->cb(0, NULL, 0, 0, ctx->ud);
+            cJSON_Delete(root);
+            free(ctx);
+            return;
+        }
+        int n = 0;
+        for (cJSON *k = episodes->child; k && n < count; k = k->next) {
+            if (!k->string || !cJSON_IsArray(k)) continue;
+            evo_provider_item_clear(&items[n]);
+            int num = atoi(k->string);
+            int epc = cJSON_GetArraySize(k);
+            snprintf(items[n].id, sizeof items[n].id, "series_season:%s:%d", series_id, num);
+            snprintf(items[n].parent_id, sizeof items[n].parent_id, "%s", ctx->parent_id);
+            snprintf(items[n].title, sizeof items[n].title, "Season %d", num);
+            snprintf(items[n].subtitle, sizeof items[n].subtitle, "%d episode%s", epc, epc == 1 ? "" : "s");
+            items[n].kind = EVO_MEDIA_FOLDER;
+            items[n].is_folder = 1;
+            n++;
+        }
+        if (ctx->cb) ctx->cb(1, items, n, 0, ctx->ud);
+        free(items);
+        cJSON_Delete(root);
+        free(ctx);
+        return;
+    }
+
+    /* If we are at the show level and there are seasons, emit Season folders */
+    if (show_level && n_listed > 1) {
+        int count = cJSON_GetArraySize(seasons);
+        int pg_off = 0, pg_more = 0;
+        count = xt_page_window(count, ctx->page, &pg_off, &pg_more);
+        evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)(count ? count : 1), sizeof *items);
         if (!items) {
             if (ctx->cb) ctx->cb(0, NULL, 0, 0, ctx->ud);
             cJSON_Delete(root);
@@ -744,7 +803,7 @@ static void on_series_info_resp(int success, int status, const char *body, size_
         }
 
         for (int i = 0; i < count; ++i) {
-            cJSON *s = cJSON_GetArrayItem(seasons, i);
+            cJSON *s = cJSON_GetArrayItem(seasons, pg_off + i);
             if (!s) continue;
             evo_provider_item_clear(&items[i]);
 
@@ -752,7 +811,7 @@ static void on_series_info_resp(int success, int status, const char *body, size_
             cJSON *sname = cJSON_GetObjectItem(s, "name");
             cJSON *ep_count = cJSON_GetObjectItem(s, "episode_count");
 
-            int num = xt_json_int(snum, i + 1);
+            int num = xt_json_int(snum, pg_off + i + 1);
             snprintf(items[i].id, sizeof items[i].id, "series_season:%s:%d", series_id, num);
             snprintf(items[i].parent_id, sizeof items[i].parent_id, "%s", ctx->parent_id);
             snprintf(items[i].title, sizeof items[i].title, "%s",
@@ -765,7 +824,7 @@ static void on_series_info_resp(int success, int status, const char *body, size_
             items[i].is_folder = 1;
         }
 
-        if (ctx->cb) ctx->cb(1, items, count, 0, ctx->ud);
+        if (ctx->cb) ctx->cb(1, items, count, pg_more, ctx->ud);
         free(items);
         cJSON_Delete(root);
         free(ctx);
@@ -797,8 +856,9 @@ static void on_series_info_resp(int success, int status, const char *body, size_
     }
 
     int count = cJSON_GetArraySize(ep_arr);
-    if (count > EVO_PROVIDER_PAGE_MAX) count = EVO_PROVIDER_PAGE_MAX;
-    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)count, sizeof *items);
+    int pg_off = 0, pg_more = 0;
+    count = xt_page_window(count, ctx->page, &pg_off, &pg_more);
+    evo_provider_item_t *items = (evo_provider_item_t *)calloc((size_t)(count ? count : 1), sizeof *items);
     if (!items) {
         if (ctx->cb) ctx->cb(0, NULL, 0, 0, ctx->ud);
         cJSON_Delete(root);
@@ -807,7 +867,7 @@ static void on_series_info_resp(int success, int status, const char *body, size_
     }
 
     for (int i = 0; i < count; ++i) {
-        cJSON *ep = cJSON_GetArrayItem(ep_arr, i);
+        cJSON *ep = cJSON_GetArrayItem(ep_arr, pg_off + i);
         if (!ep) continue;
         evo_provider_item_clear(&items[i]);
 
@@ -825,7 +885,7 @@ static void on_series_info_resp(int success, int status, const char *body, size_
         }
 
         const char *ext_str = (ext && ext->valuestring && ext->valuestring[0]) ? ext->valuestring : "mp4";
-        int num = xt_json_int(ep_num, i + 1);
+        int num = xt_json_int(ep_num, pg_off + i + 1);
 
         snprintf(items[i].id, sizeof items[i].id, "series_ep:%s:%s", id_str, ext_str);
         snprintf(items[i].parent_id, sizeof items[i].parent_id, "%s", ctx->parent_id);
@@ -846,7 +906,7 @@ static void on_series_info_resp(int success, int status, const char *body, size_
         items[i].is_folder = 0;
     }
 
-    if (ctx->cb) ctx->cb(1, items, count, 0, ctx->ud);
+    if (ctx->cb) ctx->cb(1, items, count, pg_more, ctx->ud);
     free(items);
     cJSON_Delete(root);
     free(ctx);
@@ -855,7 +915,6 @@ static void on_series_info_resp(int success, int status, const char *body, size_
 static int xtream_list_catalog(const char *parent_id, int page,
                                evo_provider_items_cb cb, void *ud)
 {
-    (void)page;
     if (!g_cfg.host[0] || !g_cfg.username[0] || !g_cfg.password[0]) {
         if (cb) cb(0, NULL, 0, 0, ud);
         return -1;
@@ -894,6 +953,7 @@ static int xtream_list_catalog(const char *parent_id, int page,
     if (!ctx) return -2;
     ctx->cb = cb;
     ctx->ud = ud;
+    ctx->page = page;
     snprintf(ctx->parent_id, sizeof ctx->parent_id, "%s", parent_id);
 
     char url[1024];

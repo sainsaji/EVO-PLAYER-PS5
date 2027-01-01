@@ -32,13 +32,14 @@ static void auth_cb(int ok, const char *msg, void *ud)
     snprintf(auth_msg, sizeof auth_msg, "%s", msg ? msg : "");
 }
 
-static int got_ok, got_count;
+static int got_ok, got_count, got_more;
 static evo_provider_item_t got[8];
 static void items_cb(int ok, const evo_provider_item_t *items, int count, int has_more, void *ud)
 {
-    (void)has_more; (void)ud;
+    (void)ud;
     got_ok = ok;
     got_count = count;
+    got_more = has_more;
     for (int i = 0; i < count && i < 8; ++i)
         got[i] = items[i];
 }
@@ -205,6 +206,64 @@ static void xt_series_info(void)
     TEST_ASSERT(!got_ok, "bad json");
     on_series_info_resp(0, 0, NULL, 0, cat_ctx("series_show:4"));
     TEST_ASSERT(!got_ok, "error");
+    TEST_PASS();
+}
+
+/* #386: a list longer than a page comes in pages, not cut at the first one. */
+static void xt_paging(void)
+{
+    TEST_START("Xtream: lists past 512 entries page on (#386)");
+    const int total = 1500;
+    size_t cap = (size_t)total * 48 + 16, n = 0;
+    char *live = (char *)malloc(cap);
+    TEST_ASSERT(live != NULL, "alloc");
+    n += (size_t)snprintf(live + n, cap - n, "[");
+    for (int i = 1; i <= total; ++i)
+        n += (size_t)snprintf(live + n, cap - n, "%s{\"stream_id\":%d,\"name\":\"Ch %d\"}",
+                              i > 1 ? "," : "", i, i);
+    snprintf(live + n, cap - n, "]");
+
+    catalog_ctx_t *c = cat_ctx("live_cat:1");
+    on_live_streams_resp(1, 200, live, strlen(live), c);
+    TEST_ASSERT(got_ok && got_count == EVO_PROVIDER_PAGE_MAX && got_more, "page 0: full, more");
+    TEST_ASSERT(!strcmp(got[0].id, "live_stream:1"), "page 0 starts at the first");
+    c = cat_ctx("live_cat:1"); c->page = 1;
+    on_live_streams_resp(1, 200, live, strlen(live), c);
+    TEST_ASSERT(got_ok && got_count == EVO_PROVIDER_PAGE_MAX && got_more, "page 1: full, more");
+    TEST_ASSERT(!strcmp(got[0].id, "live_stream:513"), "page 1 starts at 513");
+    c = cat_ctx("live_cat:1"); c->page = 2;
+    on_live_streams_resp(1, 200, live, strlen(live), c);
+    TEST_ASSERT(got_ok && got_count == total - 2 * EVO_PROVIDER_PAGE_MAX && !got_more, "page 2: the rest, no more");
+    c = cat_ctx("live_cat:1"); c->page = 3;
+    on_live_streams_resp(1, 200, live, strlen(live), c);
+    TEST_ASSERT(got_ok && got_count == 0 && !got_more, "page 3: past the end");
+
+    c = cat_ctx("vod"); c->page = 0;
+    { const char *one = "[{\"category_id\":1}]"; on_categories_resp(1, 200, one, strlen(one), c); }
+    TEST_ASSERT(got_ok && got_count == 1 && !got_more, "short list: no more");
+    free(live);
+    TEST_PASS();
+}
+
+/* #393: "seasons": [] with every season in "episodes". */
+static void xt_keyed_seasons(void)
+{
+    TEST_START("Xtream: seasons from the episode keys (#393)");
+    const char *info =
+        "{\"seasons\":[],\"episodes\":{\"1\":[{\"id\":1},{\"id\":2}],\"2\":[{\"id\":3}],\"3\":[{\"id\":4}]}}";
+    on_series_info_resp(1, 200, info, strlen(info), cat_ctx("series_show:6"));
+    TEST_ASSERT(got_ok && got_count == 3, "three season folders");
+    TEST_ASSERT(!strcmp(got[0].id, "series_season:6:1") && !strcmp(got[0].title, "Season 1") &&
+                !strcmp(got[0].subtitle, "2 episodes") && got[0].is_folder, "season 1");
+    TEST_ASSERT(!strcmp(got[2].id, "series_season:6:3") && !strcmp(got[2].subtitle, "1 episode"), "season 3");
+    on_series_info_resp(1, 200, info, strlen(info), cat_ctx("series_season:6:2"));
+    TEST_ASSERT(got_ok && got_count == 1 && !strcmp(got[0].id, "series_ep:3:mp4") &&
+                !strcmp(got[0].title, "S02E01 - Episode"), "season 2 reachable");
+    /* A short list (one entry, three keys) also goes by the keys. */
+    const char *short_list =
+        "{\"seasons\":[{\"season_number\":1}],\"episodes\":{\"1\":[{\"id\":1}],\"2\":[{\"id\":3}]}}";
+    on_series_info_resp(1, 200, short_list, strlen(short_list), cat_ctx("series_show:7"));
+    TEST_ASSERT(got_ok && got_count == 2 && !strcmp(got[1].id, "series_season:7:2"), "short seasons list");
     TEST_PASS();
 }
 
@@ -681,6 +740,8 @@ void test_cov_xtream(void)
     xt_signin();
     xt_lists();
     xt_series_info();
+    xt_paging();
+    xt_keyed_seasons();
     xt_accounts();
     xt_net();
 }
