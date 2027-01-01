@@ -180,23 +180,37 @@ const NetworkShare* NetworkStorageService::getShare(const std::string& id) const
     return nullptr;
 }
 
+bool NetworkStorageService::copyShare(const std::string& id, NetworkShare& out, unsigned* gen) const {
+    std::lock_guard<std::mutex> lock(m_sharesMutex);
+    const NetworkShare* found = getShare(id);
+    if (!found) return false;
+    out = *found;
+    if (gen) *gen = m_sharesGen.load();
+    return true;
+}
+
 void NetworkStorageService::addShare(const NetworkShare& share) {
+    std::unique_lock<std::mutex> lock(m_sharesMutex);
     for (auto& s : m_shares) {
         if (s.id == share.id) {
             s = share;
             ++m_sharesGen;
+            lock.unlock();
             saveConfig();
             return;
         }
     }
     m_shares.push_back(share);
+    lock.unlock();
     saveConfig();
 }
 
 void NetworkStorageService::removeShare(const std::string& id) {
+    std::unique_lock<std::mutex> lock(m_sharesMutex);
     m_shares.erase(std::remove_if(m_shares.begin(), m_shares.end(),
         [&id](const NetworkShare& s) { return s.id == id; }), m_shares.end());
     ++m_sharesGen;
+    lock.unlock();
     saveConfig();
 }
 
@@ -295,7 +309,7 @@ void NetworkStorageService::saveConfig() {
     cJSON* root = cJSON_CreateArray();
     if (!root) return;
 
-    for (const auto& s : m_shares) {
+    for (const auto& s : getShares()) {
         cJSON* item = cJSON_CreateObject();
         if (!item) continue;
 
@@ -726,9 +740,9 @@ std::vector<std::string> NetworkStorageService::filterChosenShares(
 }
 
 std::string NetworkStorageService::buildMediaUrl(const std::string& shareId, const std::string& remotePath) const {
-    const NetworkShare* share = getShare(shareId);
-    if (!share) return "";
-    return buildMediaUrl(*share, remotePath);
+    NetworkShare share;
+    if (!copyShare(shareId, share)) return "";
+    return buildMediaUrl(share, remotePath);
 }
 
 FileCategory NetworkStorageService::classifyFileName(const std::string& fileName) const {
@@ -833,7 +847,20 @@ bool NetworkStorageService::listEntries(const std::string& shareId, const std::s
     outEntries.clear();
     outError.clear();
 
-    const NetworkShare* share = getShare(shareId);
+    /* The browser runs one listing at a time, but Up Next can ask while an
+     * abandoned one is still waiting. Refuse: this may be the UI thread. */
+    std::unique_lock<std::mutex> busy(m_clientMutex, std::try_to_lock);
+    if (!busy.owns_lock()) {
+        outError = "Another folder is still loading";
+        EVO_LOGW("netstore", "list: '%s' refused, another listing is running", shareId.c_str());
+        return false;
+    }
+
+    /* A copy: the user may edit or remove a server while this one is slow, and
+     * the login sent must stay this server's. */
+    NetworkShare copy;
+    unsigned gen = 0;
+    const NetworkShare* share = copyShare(shareId, copy, &gen) ? &copy : nullptr;
     if (!share) {
         outError = "Network share not found";
         EVO_LOGE("netstore", "list: no share with id '%s'", shareId.c_str());
@@ -842,14 +869,14 @@ bool NetworkStorageService::listEntries(const std::string& shareId, const std::s
 
     if (share->protocol == NetworkProtocol::FTP) {
         if (!m_ftpClient->isConnected() || m_lastConnectedShareId != shareId ||
-            m_connectedGen != m_sharesGen.load()) {
+            m_connectedGen != gen) {
             m_ftpClient->disconnect();
             if (!m_ftpClient->connectServer(share->host, share->port, share->user, share->password, 3)) {
                 outError = m_ftpClient->getLastError();
                 return false;
             }
             m_lastConnectedShareId = shareId;
-            m_connectedGen = m_sharesGen.load();
+            m_connectedGen = gen;
         }
 
         std::vector<FtpFileEntry> ftpEntries;

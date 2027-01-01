@@ -202,11 +202,11 @@ evo_text_status evo_text_load(evo_text_doc *doc, const char *path)
     }
 
     /*
-     * Fold into the document buffer. Worst case a codepoint expands to three
-     * bytes, so the output can be larger than the input - size for that rather
+     * Fold into the document buffer. Worst case a tab expands to four spaces,
+     * so the output can be larger than the input - size for that rather
      * than reallocating in the middle of a decode.
      */
-    doc->buf = (char *)malloc(raw_len * 3 + 2);
+    doc->buf = (char *)malloc(raw_len * 4 + 2);
     if (!doc->buf) {
         free(raw);
         return (doc->status = EVO_TEXT_ERR_MEMORY);
@@ -249,7 +249,7 @@ evo_text_status evo_text_load(evo_text_doc *doc, const char *path)
                 doc->buf[out++] = folded[i];
         }
 
-        doc->buf[out] = 0; /* NOSONAR: buf is raw_len * 3 + 2; folding never grows past 3x */
+        doc->buf[out] = 0; /* NOSONAR: buf is raw_len * 4 + 2; folding never grows past 4x */
         doc->buf_len = out;
     }
 

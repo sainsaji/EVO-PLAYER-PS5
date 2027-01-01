@@ -79,7 +79,7 @@ typedef struct channel {
     char  *group;      /* heap, "" when the row had no group-title */
     char  *logo;       /* heap, "" when it had no tvg-logo */
     char  *tvg_id;     /* heap, "" when it had no tvg-id; the EPG key */
-    char  *epg_id;     /* heap or NULL - the guide's own id, found by name */
+    char  *epg_id;     /* heap or NULL - the guide's own id, found by name; "" = tvg_id is in the guide */
     char  *now;        /* heap or NULL - filled by the XMLTV pass */
     char  *next;       /* heap or NULL */
     char  *lang;       /* heap or NULL - detected language code e.g. "EN" */
@@ -1039,18 +1039,34 @@ static void xml_decode_entities(char *s)
  * "Animax Asia India (1080p) [Geo-blocked]" and "Animax" are the same channel.
  * Lower-case letters and digits only, anything in (...) or [...] dropped, and a
  * trailing quality tag (HD, FHD, UHD, SD, 4K) cut, so playlists and guides that
- * dress the name differently still meet.
+ * dress the name differently still meet. Letters of other scripts are kept
+ * ("Кино 1" is not "Спорт 1"); accented Latin, punctuation and emoji are dropped.
  */
 static void norm_name(const char *s, char *out, size_t osz)
 {
     size_t n = 0;
     int depth = 0;
+    unsigned char lead = 0; /* of the UTF-8 letter being kept, 0 = none */
     for (; *s && n + 1 < osz; ++s) {
         unsigned char c = (unsigned char)*s;
         if (c == '(' || c == '[') { depth++; continue; }
         if (c == ')' || c == ']') { if (depth) depth--; continue; }
         if (depth) continue;
         if (isalnum(c)) out[n++] = (char)tolower(c);
+        if (c < 0x80 || c >= 0xC0) lead = 0;
+        if (c >= 0xCE && c < 0xEE && c != 0xE2) { /* Greek and up, less U+2000-2FFF */
+            unsigned char d = (unsigned char)s[1];
+            if ((c == 0xE1 && d >= 0xB8 && d <= 0xBB) || (c == 0xE3 && d == 0x80)) continue; /* Vietnamese, CJK marks */
+            lead = c;
+            out[n++] = (char)c;
+        } else if (lead && c >= 0x80 && c < 0xC0) {
+            /* Cyrillic capitals: U+0400-040F +0x50, U+0410-042F +0x20 */
+            if (lead == 0xD0 && c < 0xB0) {
+                if (c < 0x90 || c >= 0xA0) out[n - 1] = (char)0xD1;
+                c = (unsigned char)(c < 0x90 ? c + 0x10 : c < 0xA0 ? c + 0x20 : c - 0x20);
+            }
+            out[n++] = (char)c;
+        }
     }
     out[n] = 0;
 
@@ -1153,8 +1169,9 @@ static void parse_xmltv(const char *body, size_t len)
             guide_channels++;
 
             char icon_src[256] = {0};
-            const char *ic = strstr(hdr_end, "<icon");
-            if (ic && ic < ce) {
+            const char *ic = hdr_end;
+            while ((ic = memchr(ic, '<', (size_t)(ce - ic))) && strncmp(ic, "<icon", 5) != 0) ic++;
+            if (ic) {
                 const char *ic_end = memchr(ic, '>', (size_t)(ce - ic));
                 if (ic_end) {
                     tag_attr(ic, ic_end, "src", icon_src, sizeof icon_src);
@@ -1163,6 +1180,11 @@ static void parse_xmltv(const char *body, size_t len)
 
             if (chan_id[0] && pn) {
                 for (int i = 0; i < G.ch_count; ++i) {
+                    /* The guide has the playlist's own id: "" keeps a name match out. */
+                    if (strcmp(G.ch[i].tvg_id, chan_id) == 0) {
+                        free(G.ch[i].epg_id);
+                        G.ch[i].epg_id = dup_str("");
+                    }
                     if (!pn[i][0]) continue; /* NOSONAR: every row written by norm_name above */
                     int match = idn[0] && strcmp(pn[i], idn) == 0;
                     for (int d = 0; !match && d < dn_count; ++d)

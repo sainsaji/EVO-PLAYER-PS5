@@ -69,6 +69,18 @@ void text_reader_load_and_fold()
     TEST_PASS();
 }
 
+void text_reader_all_tabs()
+{
+    TEST_START("Text reader: a file of tabs fits the buffer");
+    std::string tabs(4096, '\t');
+    std::string p = write_tmp("tabs.txt", tabs.data(), tabs.size());
+    evo_text_doc d;
+    TEST_ASSERT(evo_text_load(&d, p.c_str()) == EVO_TEXT_OK, "load");
+    TEST_ASSERT(std::string(d.buf, d.buf_len) == std::string(4096 * 4, ' '), "four spaces each");
+    evo_text_free(&d);
+    TEST_PASS();
+}
+
 void text_reader_errors()
 {
     TEST_START("Text reader: missing, empty, binary, NULL");
@@ -221,6 +233,43 @@ void charset_code_pages()
     TEST_PASS();
 }
 
+void charset_western_token_after_title()
+{
+    TEST_START("Charset: a title word is not the language");
+    const char *name = NULL;
+    /* "Perche non e cosi?" with accents, in windows-1252. */
+    static const char it[] = "Perch\xE9 non \xE8 cos\xEC?";
+    static const char *const western[] = {
+        "There.Will.Be.Blood.2007.it.srt", "He.Got.Game.1998.ita.srt",
+        "Et.Dieu.crea.la.femme.fr.srt", "Movie.2024.HR.WEB.en.srt",
+    };
+    for (const char *path : western) {
+        TEST_ASSERT(conv(it, sizeof it - 1, path, &name) ==
+                    "Perch\xC3\xA9 non \xC3\xA8 cos\xC3\xAC?", path);
+        TEST_ASSERT(strcmp(name, "windows-1252") == 0, path);
+    }
+    /* Every other language keeps its code page, also after a Western word. */
+    static const struct { const char *path, *want; } kept[] = {
+        {"No.Man.ru.srt", "windows-1251"}, {"No.Man.el.srt", "windows-1253"},
+        {"No.Man.he.srt", "windows-1255"}, {"No.Man.ar.srt", "windows-1256"},
+        {"No.Man.tr.srt", "windows-1254"}, {"No.Man.pl.srt", "windows-1250"},
+        {"No.Man.lt.srt", "windows-1257"}, {"Movie.en.hu.srt", "windows-1250"},
+        {"Movie.tr.en.srt", "windows-1254"},
+    };
+    for (const auto &k : kept) {
+        conv(it, sizeof it - 1, k.path, &name);
+        TEST_ASSERT(strcmp(name, k.want) == 0, k.path);
+    }
+    /* A Western word does not overrule Cyrillic bytes ("Privet, kak dela"). */
+    static const char ru[] = "\xCF\xF0\xE8\xE2\xE5\xF2, \xEA\xE0\xEA \xE4\xE5\xEB\xE0";
+    conv(ru, sizeof ru - 1, "Dr.No.srt", &name);
+    TEST_ASSERT(strcmp(name, "windows-1251") == 0, "bytes decide");
+    /* "chs" is checked against the bytes, so a second language keeps it. */
+    conv("\xD6\xD0\xCE\xC4\xD7\xD6\xC4\xBB\xB2\xE2\xCA\xD4", 12, "Movie.chs.WEB.eng.srt", &name);
+    TEST_ASSERT(strcmp(name, "GBK") == 0, "two-byte hint kept");
+    TEST_PASS();
+}
+
 void charset_dbcs_guess()
 {
     TEST_START("Charset: two-byte code page from bytes alone");
@@ -354,11 +403,13 @@ void hls_parse_master_codecs()
 extern "C" void test_cov_text(void)
 {
     text_reader_load_and_fold();
+    text_reader_all_tabs();
     text_reader_errors();
     text_reader_wrap_and_scroll();
     text_reader_truncates_big_file();
     charset_unicode_forms();
     charset_code_pages();
+    charset_western_token_after_title();
     charset_dbcs_guess();
     hls_join_url();
     hls_parse_master();
