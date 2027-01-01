@@ -233,6 +233,25 @@ void charset_code_pages()
     TEST_PASS();
 }
 
+void charset_damaged_utf8()
+{
+    TEST_START("Charset: UTF-8 with a stray byte stays UTF-8");
+    const char *name = NULL;
+    std::string good;
+    for (int i = 0; i < 5; ++i) good += "citt\xC3\xA0 ";
+    std::string s = good + "L\x92" "amico";
+    TEST_ASSERT(conv(s.data(), s.size(), "Movie.it.srt", &name) ==
+                good + "L\xEF\xBF\xBD" "amico", "stray byte replaced");
+    TEST_ASSERT(strcmp(name, "UTF-8") == 0, "stray byte name");
+    s = good + "\xC3";                              /* cut inside a character */
+    TEST_ASSERT(conv(s.data(), s.size(), "Movie.ru.srt", &name) == good + "\xEF\xBF\xBD", "cut end");
+    /* Too much damage for so little UTF-8: still a legacy file. */
+    s = "\xC3\xA0 \xE8 \xE9";
+    conv(s.data(), s.size(), "Movie.ru.srt", &name);
+    TEST_ASSERT(strcmp(name, "windows-1251") == 0, "legacy kept");
+    TEST_PASS();
+}
+
 void charset_western_token_after_title()
 {
     TEST_START("Charset: a title word is not the language");
@@ -409,6 +428,7 @@ extern "C" void test_cov_text(void)
     text_reader_truncates_big_file();
     charset_unicode_forms();
     charset_code_pages();
+    charset_damaged_utf8();
     charset_western_token_after_title();
     charset_dbcs_guess();
     hls_join_url();
