@@ -421,6 +421,19 @@ static void ft_move_delete(void)
                 !transfer_dest_inside_source("/a/b", "/a/bc") && !transfer_dest_inside_source("/a/b", "/a") &&
                 !transfer_dest_inside_source("", "/a"), "inside check");
 
+    /* Cut and paste where it already is: refused (it used to copy the files
+     * next to themselves and then delete the folder, copies included). */
+    if (symlink(FX "/m/src", FX "/m/lnk") != 0) { TEST_FAIL("symlink"); return; }
+    writeFile(FX "/m/src/own.txt", "own");
+    TEST_ASSERT(!t.startMove(FX "/m/src/dir", FX "/m/src") && !t.startMove(FX "/m/src/dir/", FX "/m//src/") &&
+                !t.startMove(FX "/m//src//dir", FX "/m/src") && !t.startMove(FX "/m/src/own.txt", FX "/m/src"),
+                "move into its own folder refused");
+    TEST_ASSERT(!t.startMove(FX "/m/lnk/dir", FX "/m/src") && !t.startMove(FX "/m/src/dir", FX "/m/lnk"),
+                "own folder through a link refused");
+    TEST_ASSERT(readFile(FX "/m/src/dir/in/f.txt") == "f" && readFile(FX "/m/src/own.txt") == "own", "still there");
+    TEST_ASSERT(transfer_dest_is_own_folder("/x", "/") && !transfer_dest_is_own_folder("/no/a/x", "/no") &&
+                !transfer_dest_is_own_folder("/no/a/x", "/no/ab") && !transfer_dest_is_own_folder("", "/"), "own folder check");
+
     /* Delete. */
     mkdirs(FX "/m/del/sub");
     writeFile(FX "/m/del/sub/x", "x");
@@ -432,6 +445,26 @@ static void ft_move_delete(void)
     TEST_ASSERT(p.status == TransferStatus::Completed && p.opType == FileOpType::Delete && p.currentItemName == "del", "progress");
     TEST_ASSERT(t.startDelete(FX "/m/del", true) && waitDone(t) && t.getProgress().status == TransferStatus::Completed,
                 "already gone: done");
+
+    /* A link inside goes, the files it points to stay; a dead link goes too. */
+    mkdirs(FX "/m/del");
+    mkdirs(FX "/m/keep");
+    writeFile(FX "/m/keep/k", "k");
+    if (symlink(FX "/m/keep", FX "/m/del/link") != 0 || symlink(FX "/m/none", FX "/m/del/dead") != 0) { TEST_FAIL("symlink"); return; }
+    TEST_ASSERT(t.startDelete(FX "/m/del", true) && waitDone(t) && t.getProgress().status == TransferStatus::Completed &&
+                !exists(FX "/m/del") && readFile(FX "/m/keep/k") == "k", "delete does not follow links");
+
+    /* Copy + delete move (the name is taken): same, and the dead link, which
+     * was not copied, stays. */
+    mkdirs(FX "/m/mv");
+    mkdirs(FX "/m/dst/mv");
+    writeFile(FX "/m/mv/f", "f");
+    if (symlink(FX "/m/keep", FX "/m/mv/link") != 0 || symlink(FX "/m/none", FX "/m/mv/dead") != 0) { TEST_FAIL("symlink"); return; }
+    TEST_ASSERT(t.startMove(FX "/m/mv", FX "/m/dst") && waitDone(t) && readFile(FX "/m/dst/mv/f") == "f" &&
+                readFile(FX "/m/dst/mv/link/k") == "k" && readFile(FX "/m/keep/k") == "k", "move does not empty a link's target");
+    struct stat ls;
+    TEST_ASSERT(!exists(FX "/m/mv/f") && lstat(FX "/m/mv/link", &ls) != 0 && lstat(FX "/m/mv/dead", &ls) == 0,
+                "only what was copied left the source");
 
     /* Clipboard and paste. */
     writeFile(FX "/m/src/c.txt", "c");
@@ -455,6 +488,13 @@ static void ft_move_delete(void)
     TEST_ASSERT(!t.renameItem("", "x") && !t.renameItem(FX "/m/dst/a.txt", ""), "rename refused");
     TEST_ASSERT(t.renameItem(FX "/m/dst/a.txt", "renamed.txt") && exists(FX "/m/dst/renamed.txt"), "renamed");
     TEST_ASSERT(!t.renameItem(FX "/m/dst/missing.txt", "x.txt"), "missing");
+    writeFile(FX "/m/dst/other.txt", "other");
+    TEST_ASSERT(!t.renameItem(FX "/m/dst/renamed.txt", "other.txt") && errno == EEXIST &&
+                readFile(FX "/m/dst/other.txt") == "other" && exists(FX "/m/dst/renamed.txt"), "taken name refused");
+    TEST_ASSERT(t.renameItem(FX "/m/dst/other.txt", "Other.TXT") && readFile(FX "/m/dst/Other.TXT") == "other", "case only");
+    writeFile(FX "/m/dst/other.txt", "second");
+    TEST_ASSERT(!t.renameItem(FX "/m/dst/other.txt", "Other.TXT") && readFile(FX "/m/dst/Other.TXT") == "other",
+                "case only, but both exist");
     TEST_ASSERT(!t.createDirectory("", "x") && !t.createDirectory(FX "/m", ""), "folder refused");
     TEST_ASSERT(t.createDirectory(FX "/m", "made") && exists(FX "/m/made"), "folder made");
     TEST_ASSERT(t.createDirectory(FX "/m", "made"), "already there is fine");
