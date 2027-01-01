@@ -192,6 +192,13 @@ PQ range. With HDR OUTPUT off it is the tone-mapped SDR picture. Dolby Vision
 goes through the same pass and is not special-cased.
 
 Motion smoothing still bypasses 10-bit: its own passes are 8-bit.
+## Automatic upscaling
+
+Upscaling **Auto** selects AI at playback open for recognized anime and Sharp
+otherwise. The detector checks anime catalogue identifiers, anime directories
+and familiar fansub naming patterns. An unrecognized title can still be played
+with AI by selecting it explicitly. The **AI Network** setting still chooses
+the network whenever AI runs.
 
 ## Scope guards and fallbacks
 

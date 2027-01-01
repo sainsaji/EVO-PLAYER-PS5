@@ -91,7 +91,8 @@ enum class DecoderPreference : int {
 enum class Upscaler : int {
     Off = 0,
     Sharp = 1,   // FSR1 EASU + RCAS
-    AI = 2       // Anime4K CNN x2 in shaders (larger network on PS5 Pro)
+    AI = 2,      // Anime4K CNN x2 in shaders (larger network on PS5 Pro)
+    Auto = 3     // Resolved to a renderer mode when a video opens
 };
 
 // Which network AI upscaling runs (#103). Values match EVO_AGC_UPNET_*.
