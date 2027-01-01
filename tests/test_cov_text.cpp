@@ -249,6 +249,9 @@ void charset_damaged_utf8()
     s = "\xC3\xA0 \xE8 \xE9";
     conv(s.data(), s.size(), "Movie.ru.srt", &name);
     TEST_ASSERT(strcmp(name, "windows-1251") == 0, "legacy kept");
+    TEST_PASS();
+}
+
 void charset_western_token_after_title()
 {
     TEST_START("Charset: a title word is not the language");
