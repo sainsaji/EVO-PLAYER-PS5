@@ -27,11 +27,11 @@
 #include "evo_playlist_sniff.h"
 #include "evo_changelog.h"
 #include "SDL_ps5tilemap.inc"
-#include <sys/time.h>
 #include <sys/stat.h>
 #include "evo_data_path.h"
 #include "pp_playback.h"
 #include "evo_subtitle_sidecar.h"
+#include "evo_hevc_au.h"
 #include "evo_audio_gain.h"
 #include "evo_langpref.h"
 #include "evo_stremio_account.h"
@@ -949,6 +949,43 @@ static void test_subtitle_sidecar_names(void)
     TEST_PASS();
 }
 
+static void test_hevc_base_layer(void)
+{
+    TEST_START("HEVC cleaner preserves original RPU and keeps current PPS");
+    const uint8_t au[] = {
+        0, 0, 0, 1, 0x44, 1, 0xe0, 0x55, /* older PPS 0 */
+        0, 0, 1, 0x7c, 1, 0x82,         /* RPU NAL */
+        0, 0, 1, 0x44, 1, 0xc0, 0x99,   /* current PPS 0 */
+        0, 0, 1, 0x7e, 1, 0x91,         /* enhancement NAL */
+        0, 0, 0, 1, 0x26, 1, 0x80        /* base-layer picture */
+    };
+    const uint8_t expected[] = {
+        0, 0, 1, 0x44, 1, 0xc0, 0x99,
+        0, 0, 0, 1, 0x26, 1, 0x80
+    };
+    uint8_t original[sizeof au], cleaned[sizeof au];
+    memcpy(original, au, sizeof au);
+    int stripped, dups;
+    const int n = evo_hevc_copy_base_layer(cleaned, original, sizeof original, &stripped, &dups);
+    TEST_ASSERT(n == (int)sizeof expected && memcmp(cleaned, expected, sizeof expected) == 0, "base-layer bytes");
+    TEST_ASSERT(stripped == 2 && dups == 1, "strip counts");
+    TEST_ASSERT(memcmp(original, au, sizeof au) == 0, "Dolby Vision input must stay byte-for-byte intact");
+
+    const uint8_t incomplete[] = {
+        0, 0, 1, 0x44, 1, 0x02, 0x04, /* valid ID field: PPS 63 */
+        0, 0, 1, 0x44, 1, 0x02        /* truncated code that would read as 63 with zero fill */
+    };
+    TEST_ASSERT(evo_hevc_copy_base_layer(cleaned, incomplete, sizeof incomplete, &stripped, &dups) == (int)sizeof incomplete &&
+                dups == 0 && memcmp(cleaned, incomplete, sizeof incomplete) == 0,
+                "incomplete PPS ID cannot replace the earlier PPS");
+
+    const uint8_t other[] = {0x26, 1, 0x80};
+    TEST_ASSERT(evo_hevc_copy_base_layer(cleaned, other, sizeof other, &stripped, &dups) == (int)sizeof other &&
+                !stripped && !dups && memcmp(cleaned, other, sizeof other) == 0,
+                "unrecognized framing passes through");
+    TEST_PASS();
+}
+
 /* ==========================================================================
  * IPTV #180: a broken entry is skipped, the rest of the playlist loads
  * ========================================================================== */
@@ -1030,11 +1067,9 @@ static int simulate_interp_plan(uint32_t src_w, uint32_t src_h, int ten_bit, dou
     return 1;
 }
 
-static uint64_t test_now_us(void)
+static int64_t interpolation_time(void *user)
 {
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (uint64_t)tv.tv_sec * 1000000ull + (uint64_t)tv.tv_usec;
+    return *(const int64_t *)user;
 }
 
 static void test_frame_interpolation(void)
@@ -1115,6 +1150,8 @@ static void test_frame_interpolation(void)
      * Tick 3: elapsed 8334 us  -> phase 0.200
      * Tick 4: elapsed 25000 us -> phase 0.600
      */
+    int64_t simulated_pts = 0;
+    pp_clock_set_clock_source(&pb.clock, interpolation_time, &simulated_pts);
     const int64_t simulated_elapsed[5] = { 0, 16666, 33333, 8334, 25000 };
     const float expected_phase[5] = { 0.0f, 0.400f, 0.800f, 0.200f, 0.600f };
 
@@ -1126,9 +1163,7 @@ static void test_frame_interpolation(void)
             pb.next_pts_us = pb.display_pts_us + frame_dur_us;
         }
 
-        uint64_t now = test_now_us();
-        pb.clock.host_start_us = now - (uint64_t)simulated_elapsed[i];
-        pb.clock.media_start_pts_us = pb.display_pts_us;
+        simulated_pts = pb.display_pts_us + simulated_elapsed[i];
 
         int rc = pp_playback_get_interp_phase(&pb, &phase);
         TEST_ASSERT(rc == 1, "Valid phase calculation should return 1");
@@ -1141,9 +1176,7 @@ static void test_frame_interpolation(void)
     pb.prev_pts_us = 2000000 - frame_dur_us;
     pb.next_pts_us = pb.display_pts_us; /* no future frame known yet */
 
-    uint64_t now = test_now_us();
-    pb.clock.host_start_us = now - 20833; /* half frame elapsed */
-    pb.clock.media_start_pts_us = pb.display_pts_us;
+    simulated_pts = pb.display_pts_us + 20833; /* half frame elapsed */
 
     int rc = pp_playback_get_interp_phase(&pb, &phase);
     TEST_ASSERT(rc == 1, "Fallback to prev_pts_us should succeed");
@@ -1539,6 +1572,7 @@ int main(void)
     test_iptv_huge_vod_search();
     test_iptv_broken_playlist();
     test_subtitle_sidecar_names();
+    test_hevc_base_layer();
     test_xtream_scan_list();
     test_xtream_scan_huge_vod();
     test_frame_interpolation();

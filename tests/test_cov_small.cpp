@@ -367,6 +367,7 @@ static void sm_speaker_cal(void)
     c.gain_db[0] = 20.0f * std::log10(2.0f);     /* x2 */
     c.delay_ms[1] = 1.0f;                         /* 48 samples */
     c.gain_db[2] = NAN;
+    c.gain_db[7] = -3.0f;
     c.gain_db[3] = 50.0f;
     c.delay_ms[4] = -5.0f;
     c.delay_ms[5] = 100.0f;
@@ -379,11 +380,16 @@ static void sm_speaker_cal(void)
     for (int n = 0; n < 64; n++) {
         for (int ch = 0; ch < 8; ch++) pcm[n * 8 + ch] = (int16_t)(ch == 1 ? n + 1 : 1000);
         if (n == 0) pcm[0] = 30000;
+        pcm[n * 8 + 7] = (int16_t)(n - 32);
     }
     evo_speaker_cal_process(pcm, 64, 8);
     TEST_ASSERT(pcm[0] == 32767 && std::abs(pcm[8] - 2000) <= 1, "x2 gain, clipped at full scale");
     TEST_ASSERT(pcm[1] == 0 && pcm[47 * 8 + 1] == 0 && pcm[48 * 8 + 1] == 1 && pcm[63 * 8 + 1] == 16, "1 ms late");
     TEST_ASSERT(pcm[6] == 1000, "untouched channel");
+    for (int n = 0; n < 64; ++n) {
+        const double target = (n - 32) * std::pow(10.0, -3.0 / 20.0);
+        TEST_ASSERT(std::fabs(pcm[n * 8 + 7] - target) <= 0.5, "trim within half an S16 step");
+    }
     int16_t two[4] = {5, 5, 5, 5};
     evo_speaker_cal_process(two, 2, 2);
     evo_speaker_cal_process(nullptr, 2, 8);
