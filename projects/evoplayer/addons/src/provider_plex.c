@@ -1977,10 +1977,181 @@ static int plex_panel(const char *item_id, const char *kind, evo_provider_rows_c
     return rc;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Search (#396)                                                             */
+/*                                                                           */
+/* GET <server>/hubs/search?query=... on every server found, with that       */
+/* server's token. The reply is hubs (<Hub type="movie">, "show", "episode")  */
+/* holding the same <Video>/<Directory> elements a library listing has, so    */
+/* plex_parse_xml_media gives rows with the catalog's ids: opening and        */
+/* playing a result go through the normal paths. Actor, genre and music hubs  */
+/* are dropped. Before any browse the server list is empty: the root listing  */
+/* is fetched first, and the search runs when it answers.                     */
+/* ------------------------------------------------------------------------- */
+
+#define PLEX_SEARCH_MAX     128
+#define PLEX_SEARCH_PER_HUB 30
+
+typedef struct {
+    evo_provider_items_cb cb;
+    void *ud;
+    int remaining;
+    int answered;                 /* servers that gave a readable reply */
+    int count;
+    char query[256];
+    evo_provider_item_t items[PLEX_SEARCH_MAX];
+} plex_search_t;
+
+typedef struct {
+    plex_search_t *s;
+    int server_index;
+} plex_search_req_t;
+
+static void plex_search_finish(plex_search_t *s)
+{
+    if (--s->remaining > 0)
+        return;
+    EVO_LOGI("plex", "search: '%s' -> %d results from %d server(s)",
+             s->query, s->count, s->answered);
+    if (s->answered > 0 || s->count > 0)
+        s->cb(1, s->items, s->count, 0, s->ud);
+    else
+        s->cb(0, NULL, 0, 0, s->ud);
+    free(s);
+}
+
+/* The rows a search reply holds, minus everything that is no movie, show,
+ * season or episode. Returns the number kept, or -1 for an unreadable reply. */
+static int plex_parse_search(const char *body, size_t len, int server_index,
+                             evo_provider_item_t *out, int capacity)
+{
+    if (!body || !len || !out || capacity <= 0)
+        return -1;
+    evo_provider_item_t *tmp =
+        (evo_provider_item_t *)calloc(PLEX_SEARCH_MAX, sizeof *tmp);
+    if (!tmp)
+        return -1;
+    const int n = plex_parse_xml_media(body, len, server_index, tmp, PLEX_SEARCH_MAX);
+    int kept = 0;
+    for (int i = 0; i < n && kept < capacity; ++i) {
+        if (!strncmp(tmp[i].id, "folder:", 7))
+            continue;             /* an album, a collection, a photo folder */
+        out[kept++] = tmp[i];
+    }
+    free(tmp);
+    return n < 0 ? -1 : kept;
+}
+
+static void plex_on_search(int ok, int status, const char *body, size_t len, void *ud)
+{
+    plex_search_req_t *r = (plex_search_req_t *)ud;
+    plex_search_t *s = r->s;
+    if (ok && status == 200) {
+        const int got = plex_parse_search(body, len, r->server_index,
+                                          s->items + s->count,
+                                          PLEX_SEARCH_MAX - s->count);
+        if (got >= 0) {
+            s->answered++;
+            s->count += got;
+        } else {
+            EVO_LOGW("plex", "search: server %d reply unreadable (%zu bytes)",
+                     r->server_index, len);
+        }
+    } else {
+        EVO_LOGW("plex", "search: server %d failed ok=%d HTTP=%d",
+                 r->server_index, ok, status);
+    }
+    free(r);
+    plex_search_finish(s);
+}
+
+static void plex_search_run(plex_search_t *s)
+{
+    char q[768];
+    if (evo_provider_url_escape(s->query, q, sizeof q) < 0) {
+        s->cb(0, NULL, 0, 0, s->ud);
+        free(s);
+        return;
+    }
+    s->remaining = 1;             /* held until every request is queued */
+    for (int i = 0; i < plex_server_count; ++i) {
+        plex_server_t *server = &plex_servers[i];
+        if (!server->uri[0])
+            continue;
+        plex_search_req_t *r = (plex_search_req_t *)calloc(1, sizeof *r);
+        if (!r)
+            break;
+        r->s = s;
+        r->server_index = i;
+
+        char url[1600];
+        snprintf(url, sizeof url,
+                 "%s/hubs/search?query=%s&limit=%d&includeCollections=0&includeExternalMedia=0",
+                 server->uri, q, PLEX_SEARCH_PER_HUB);
+        char auth_header[1200];
+        snprintf(auth_header, sizeof auth_header,
+                 "X-Plex-Token: %s", server->access_token);
+        const char *req_headers[] = {
+            PLEX_HEADERS,
+            PLEX_PRODUCT,
+            "Accept: application/xml",   /* plex_parse_xml_media reads XML */
+            auth_header
+        };
+        s->remaining++;
+        if (evo_net_request_async("GET", url, NULL, req_headers, 4,
+                                  plex_on_search, r) != 0) {
+            s->remaining--;
+            free(r);
+        }
+    }
+    plex_search_finish(s);        /* drops the hold; answers now if nothing went out */
+}
+
+/* The root listing answered: the servers are known now. */
+static void plex_search_after_resources(int ok, const evo_provider_item_t *items,
+                                        int count, int has_more, void *ud)
+{
+    (void)items; (void)count; (void)has_more;
+    plex_search_t *s = (plex_search_t *)ud;
+    if (!ok || plex_server_count == 0) {
+        EVO_LOGW("plex", "search: no Plex server found (ok=%d)", ok);
+        s->cb(ok, NULL, 0, 0, s->ud);
+        free(s);
+        return;
+    }
+    plex_search_run(s);
+}
+
+static int plex_search(const char *query, int page, evo_provider_items_cb cb, void *ud)
+{
+    if (!cb || !plex_signed_in() || !query)
+        return -1;
+    if (page > 0 || !query[0]) {  /* one page: each hub is already capped */
+        cb(1, NULL, 0, 0, ud);
+        return 0;
+    }
+    plex_search_t *s = (plex_search_t *)calloc(1, sizeof *s);
+    if (!s)
+        return -1;
+    s->cb = cb;
+    s->ud = ud;
+    snprintf(s->query, sizeof s->query, "%s", query);
+    if (plex_server_count > 0) {
+        plex_search_run(s);
+        return 0;
+    }
+    const int rc = plex_list_catalog(NULL, 0, plex_search_after_resources, s);
+    if (rc != 0)
+        free(s);
+    return rc;
+}
+
 const evo_provider_t evo_provider_plex = {
     .id = "plex", .name = "Plex", .icon = "brand_plex.png",
     .caps = EVO_PROVIDER_CAP_AUTH | EVO_PROVIDER_CAP_CATALOG |
-            EVO_PROVIDER_CAP_RESOLVE | EVO_PROVIDER_CAP_PROGRESS,
+            EVO_PROVIDER_CAP_RESOLVE | EVO_PROVIDER_CAP_PROGRESS |
+            EVO_PROVIDER_CAP_SEARCH,
+    .search = plex_search,
     .api_version = EVO_PROVIDER_API_VERSION,
     .init = plex_init, .shutdown = plex_shutdown,
     .is_configured = plex_configured, .auth = plex_auth,
