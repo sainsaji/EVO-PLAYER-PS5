@@ -1992,8 +1992,7 @@ static void prospero_subtitle_clean_line(
     }
 
     size_t write_index = 0;
-    int inside_angle_tag = 0;
-    int inside_brace_tag = 0;
+    int drawing = 0;   /* ASS \p1..: the text is vector drawing commands */
 
     for (
         size_t index = 0;
@@ -2004,36 +2003,31 @@ static void prospero_subtitle_clean_line(
         unsigned char value =
             (unsigned char)input[index];
 
+        /* An HTML-style tag is '<' then a letter or '/', closed by '>'.
+         * Any other '<' is text ("I <3 you", "2 < 3"). */
         if (value == '<') {
-            inside_angle_tag = 1;
-            continue;
+            unsigned char next = (unsigned char)input[index + 1];
+            const char *close = strchr(input + index + 1, '>');
+            if (close && (next == '/' || isalpha(next))) {
+                index = (size_t)(close - input);
+                continue;
+            }
         }
 
-        if (
-            inside_angle_tag &&
-            value == '>'
-        ) {
-            inside_angle_tag = 0;
-            continue;
-        }
-
+        /* An ASS override block {...}: dropped, but \p<n> inside it turns
+         * drawing mode on (n > 0) or off (0). */
         if (value == '{') {
-            inside_brace_tag = 1;
-            continue;
+            const char *close = strchr(input + index + 1, '}');
+            if (close) {
+                for (const char *c = input + index + 1; c + 2 <= close; c++)
+                    if (c[0] == '\\' && c[1] == 'p' && isdigit((unsigned char)c[2]))
+                        drawing = c[2] != '0';
+                index = (size_t)(close - input);
+                continue;
+            }
         }
 
-        if (
-            inside_brace_tag &&
-            value == '}'
-        ) {
-            inside_brace_tag = 0;
-            continue;
-        }
-
-        if (
-            inside_angle_tag ||
-            inside_brace_tag
-        ) {
+        if (drawing) {
             continue;
         }
 
@@ -2045,6 +2039,15 @@ static void prospero_subtitle_clean_line(
             )
         ) {
             output[write_index++] = '\n';
+            index++;
+            continue;
+        }
+
+        if (
+            value == '\\' &&
+            input[index + 1] == 'h'
+        ) {
+            output[write_index++] = ' ';
             index++;
             continue;
         }

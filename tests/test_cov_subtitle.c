@@ -1338,6 +1338,30 @@ static int sb_utf8_valid(const char *text)
     return 1;
 }
 
+/* #389: '<' as text, ASS drawings, \h. */
+static void sb_clean_markup(void)
+{
+    TEST_START("Subtitles: '<' as text, ASS drawings and \\h (#389)");
+    char out[512];
+    prospero_subtitle_clean_line("I <3 you, Marge.", out, sizeof out);
+    TEST_ASSERT(!strcmp(out, "I <3 you, Marge."), "'<' before a digit is text");
+    prospero_subtitle_clean_line("2 < 3 is true\\Nsecond line", out, sizeof out);
+    TEST_ASSERT(!strcmp(out, "2 < 3 is true\nsecond line"), "'<' before a space is text");
+    prospero_subtitle_clean_line("<i>Hello</i> <font color=\"#fff\">there</font>", out, sizeof out);
+    TEST_ASSERT(!strcmp(out, "Hello there"), "tags still removed");
+    prospero_subtitle_clean_line("a <b", out, sizeof out);
+    TEST_ASSERT(!strcmp(out, "a <b"), "no closing '>': text");
+    prospero_subtitle_clean_line("{\\p1}m 0 0 l 1920 0 1920 120 0 120{\\p0}Caption", out, sizeof out);
+    TEST_ASSERT(!strcmp(out, "Caption"), "drawing dropped, text after \\p0 kept");
+    prospero_subtitle_clean_line("{\\pos(10,20)\\b1}Bold", out, sizeof out);
+    TEST_ASSERT(!strcmp(out, "Bold"), "\\pos is no drawing");
+    prospero_subtitle_clean_line("10\\hkm", out, sizeof out);
+    TEST_ASSERT(!strcmp(out, "10 km"), "\\h is a space");
+    prospero_subtitle_clean_line("a {not closed", out, sizeof out);
+    TEST_ASSERT(!strcmp(out, "a {not closed"), "unclosed brace is text");
+    TEST_PASS();
+}
+
 static void sb_utf8_limits(void)
 {
     TEST_START("Subtitles: UTF-8-safe byte limits");
@@ -1642,4 +1666,5 @@ void test_cov_subtitle(void)
     sb_samples();
     sb_autosync();
     sb_utf8_limits();
+    sb_clean_markup();
 }
