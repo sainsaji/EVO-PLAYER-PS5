@@ -914,6 +914,19 @@ bool skip_press(P& playback, const PlaybackSource& src, uint64_t now)
     return true;
 }
 
+/* Circle while the skip button is up: the viewer wants to watch this stretch.
+ * The button goes for good on it, and the caller lets the OSD fade, so Circle
+ * clears the picture instead of asking to stop. False = not ours. */
+bool skip_dismiss()
+{
+    const auto& segs = skip_segments();
+    if (g_skip.shown < 0 || g_skip.shown >= static_cast<int>(segs.size())) return false;
+    g_skip.flags[g_skip.shown].handled = true;
+    g_skip.shown = -1;
+    evo_boot_log("skip: Circle dismissed the button");
+    return true;
+}
+
 } // namespace
 
 void PlayerScreen::setFolderQueue(const std::vector<std::string>& paths,
@@ -1016,6 +1029,12 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
         return true;
     }
     if (pressed & PadButtons::Circle) {
+        /* With the skip button up, Circle hides it and the OSD (the press
+         * above just restarted the OSD timer, so expire it). */
+        if (skip_dismiss()) {
+            m_controlsLastUsedMs = 0;
+            return true;
+        }
         // Stop playback confirmation prompt
         if (screenMgr) {
             screenMgr->navigateTo(ScreenId::ExitConfirm);
