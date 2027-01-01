@@ -156,20 +156,82 @@ static int state_enabled(const char *id)
     return on;
 }
 
-static void state_save(void)
+/* state.conf is written on a saver thread: a write to /data takes ~12 ms on
+ * the PS5, a missed frame if the main thread did it. state_save() snapshots
+ * the switches; the saver writes the newest snapshot until none is pending.
+ * state_flush() waits for it (shutdown). */
+static pthread_mutex_t g_save_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_save_cv = PTHREAD_COND_INITIALIZER;
+static char g_save_buf[EVO_PLUGIN_MAX * (EVO_PLUGIN_ID_MAX + 4)];
+static char g_save_path[300];
+static int g_save_dirty, g_save_running;
+
+static void state_write(const char *path, const char *text)
 {
-    char path[300], tmp[310];
-    state_path(path, sizeof path);
+    char tmp[310];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     evo_mkdir(g_root);
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
-    for (int i = 0; i < g_count; ++i)
-        if (g_recs[i].info.id[0]) fprintf(f, "%s=%d\n", g_recs[i].info.id, g_recs[i].info.enabled ? 1 : 0);
+    fputs(text, f);
     if (fclose(f) == 0) {
         remove(path);
         rename(tmp, path);
     }
+}
+
+static void *state_saver(void *arg)
+{
+    (void)arg;
+    static char text[sizeof g_save_buf], path[sizeof g_save_path];
+    pthread_mutex_lock(&g_save_mu);
+    while (g_save_dirty) {
+        memcpy(text, g_save_buf, sizeof text);
+        memcpy(path, g_save_path, sizeof path);
+        g_save_dirty = 0;
+        pthread_mutex_unlock(&g_save_mu);
+        state_write(path, text);
+        pthread_mutex_lock(&g_save_mu);
+    }
+    g_save_running = 0;
+    pthread_cond_broadcast(&g_save_cv);
+    pthread_mutex_unlock(&g_save_mu);
+    return NULL;
+}
+
+static void state_save(void)
+{
+    char text[sizeof g_save_buf];
+    size_t len = 0;
+    text[0] = 0;
+    for (int i = 0; i < g_count; ++i) {
+        if (!g_recs[i].info.id[0] || len >= sizeof text) continue;
+        int n = snprintf(text + len, sizeof text - len, "%s=%d\n", g_recs[i].info.id,
+                         g_recs[i].info.enabled ? 1 : 0);
+        if (n > 0) len += (size_t)n;
+    }
+    pthread_mutex_lock(&g_save_mu);
+    memcpy(g_save_buf, text, sizeof text);
+    state_path(g_save_path, sizeof g_save_path);
+    g_save_dirty = 1;
+    int spawn = !g_save_running;
+    if (spawn) g_save_running = 1;
+    pthread_mutex_unlock(&g_save_mu);
+    if (!spawn) return;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    const int rc = pthread_create(&t, &attr, state_saver, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) state_saver(NULL);    /* no thread: write it here */
+}
+
+static void state_flush(void)
+{
+    pthread_mutex_lock(&g_save_mu);
+    while (g_save_running) pthread_cond_wait(&g_save_cv, &g_save_mu);
+    pthread_mutex_unlock(&g_save_mu);
 }
 
 /* ------------------------------------------------------------------ */
@@ -541,6 +603,7 @@ void evo_plugins_shutdown(void)
 {
     if (!g_inited) return;
     for (int i = 0; i < g_count; ++i) stop_worker(i, -1);
+    state_flush();
     /* Results still queued are dropped without their callbacks: the callers
      * are going away with the registry. */
     pthread_mutex_lock(&g_mu);

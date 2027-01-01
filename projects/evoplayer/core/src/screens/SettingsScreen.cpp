@@ -1125,7 +1125,10 @@ int fillSection(int section, int expanded, int cursor, evo_rmlui_settings_params
     }
 
     static char s_counter[32];
-    std::snprintf(s_counter, sizeof s_counter, "%d SETTING%s", n, n == 1 ? "" : "S");
+    const bool plugins = section >= 0 && section < kSectionCount &&
+                         kSections[section].screen == ScreenId::SettingsPlugins;
+    std::snprintf(s_counter, sizeof s_counter, "%d %s%s", n, plugins ? "PLUGIN" : "SETTING",
+                  n == 1 ? "" : "S");
     p.counter = s_counter;
     p.row_count = visible_count;
     return visible_count;

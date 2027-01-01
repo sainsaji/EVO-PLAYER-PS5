@@ -491,11 +491,11 @@ static void t_registry(void)
     TEST_ASSERT(evo_plugins_set_enabled("org.evo.hello", 0) == 0, "switch off");
     TEST_ASSERT(state_of("org.evo.hello") == EVO_PLUGIN_STATE_OFF, "off state");
     TEST_ASSERT(evo_plugins_call("org.evo.hello", "greet", "[\"x\"]", on_result, NULL) == -1, "off plugin takes calls");
+    evo_plugins_shutdown();            /* waits for the state.conf saver */
     FILE *f = fopen(ROOT "/state.conf", "rb");
     char buf[512] = "";
     if (f) { buf[fread(buf, 1, sizeof buf - 1, f)] = 0; fclose(f); }
     TEST_ASSERT(strstr(buf, "org.evo.hello=0") != NULL, "state.conf");
-    evo_plugins_shutdown();
 
     /* a new session keeps it off */
     evo_plugins_init(&kOps);
