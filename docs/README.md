@@ -26,6 +26,7 @@ ones expensive to relearn on real hardware) are in the root [CLAUDE.md](../CLAUD
 | [release.md](build/release.md) | Cutting a release, the CI workflows, the in-app updater |
 | [tooling.md](build/tooling.md) | Every script and tool, with a pointer to the page that explains it |
 | [validation.md](build/validation.md) | Unit tests, host harnesses, hardware checks, the codec sweep |
+| [video-presentation.md](build/video-presentation.md) | Who owns a decoded frame, when it is shown, how to check it |
 | [agy.md](build/agy.md) | Delegating mechanical work to a worker agent |
 | [graph.md](build/graph.md) | The graphify code graph: who calls what, what a change affects |
 
