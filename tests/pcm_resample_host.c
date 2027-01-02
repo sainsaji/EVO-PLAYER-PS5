@@ -17,7 +17,8 @@ static void check_layout(AVChannelLayout layout, int channels)
     assert(swr == prospero_audio_resampler_ctx());
     AVChannelLayout port = channels == 8 ? (AVChannelLayout)AV_CHANNEL_LAYOUT_7POINT1
                                          : (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
-    int16_t input[8] = {0}, output[8] = {0};
+    int16_t input[8] = {0};
+    float output[8] = {0};
     const uint8_t *in[] = {(uint8_t *)input};
     uint8_t *out[] = {(uint8_t *)output};
     for (int i = 0; i < layout.nb_channels; ++i) {
@@ -26,7 +27,7 @@ static void check_layout(AVChannelLayout layout, int channels)
         for (int j = 0; j < channels; ++j) {
             int same = av_channel_layout_channel_from_index(&layout, i) ==
                        av_channel_layout_channel_from_index(&port, j);
-            assert(output[j] == (same ? input[i] : 0));
+            assert(output[j] == (same ? input[i] / 32768.0f : 0));
         }
         input[i] = 0;
     }
@@ -48,13 +49,13 @@ int main(void)
         assert(prospero_audio_resampler_configure(&frame, 2, NULL));
         SwrContext *swr = prospero_audio_resampler_ctx();
         static float zeros[192000];
-        static int16_t pcm[49000 * 2];
+        static float pcm[49000 * 2];
         memset(pcm, 1, sizeof pcm);
         const uint8_t *in[] = {(uint8_t *)zeros};
         uint8_t *out[] = {(uint8_t *)pcm};
         int n = swr_convert(swr, out, 49000, in, rates[r]);
         assert(n > 0 && n <= 48000);
-        out[0] += 2 * n * sizeof(int16_t);
+        out[0] += 2 * n * sizeof(float);
         n += swr_convert(swr, out, 49000 - n, NULL, 0);
         assert(n == 48000);
         for (int i = 0; i < n * 2; ++i)

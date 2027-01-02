@@ -1527,13 +1527,13 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
                     evo_audio_gain_set_boost(0);
                     evo_av_set_audio_delay_ms(0);
                     if (chCount > 2) {
-                        handle = sceAudioOutOpen(0xFF, 0, 0, AUDIO_BLOCK_SAMPLES, 48000, 2);
+                        handle = evo_audio_port_open(8);
                         if (handle >= 1)
                             evo_audio_channels = 8;
                     }
                     if (handle < 1) {
                         evo_audio_channels = 2;
-                        handle = sceAudioOutOpen(0xFF, 0, 0, AUDIO_BLOCK_SAMPLES, 48000, 1);
+                        handle = evo_audio_port_open(2);
                     }
                     audio_handle = handle;
                     evo_boot_log("audio: source %dch -> PCM %dch handle=%d",

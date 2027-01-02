@@ -50,6 +50,8 @@ extern int                detected_audio_rate;
 
 /* PCM block queue accessors and reset helper. Use evo_audio_queue_reset()
  * only when both audio threads are parked or stopped/joined. */
+/* Open the main port for 2 or 8 channels. Returns the handle, < 1 on error. */
+int      evo_audio_port_open(int channels);
 int      evo_audio_queue_count(void);
 uint64_t evo_audio_queue_drops(void);
 void     evo_audio_queue_reset(void);

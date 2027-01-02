@@ -14,12 +14,19 @@ AVFormatContext *play_fmt;
 static FILE *capture;
 static int rejected;
 static unsigned opens, closes;
+/* Argument 3: "s16" makes the device refuse float ports. */
+static int refuse_float;
+static size_t width;
 void toast(const char *title, const char *msg) { abort(); }
 int sceAudioOutOpen(int user, int type, int index, unsigned len, unsigned rate, unsigned format)
 {
     assert(len == AUDIO_BLOCK_SAMPLES && rate == 48000);
-    ++opens;
-    return 2;
+    assert(format == (unsigned)(evo_audio_channels == 8 ? 2 : 1) + 0u ||
+           format == (unsigned)(evo_audio_channels == 8 ? 5 : 4));
+    if (format >= 4 && refuse_float)
+        return -1;
+    width = format >= 4 ? sizeof(float) : sizeof(int16_t);
+    return (int)++opens;
 }
 int sceAudioOutClose(int handle)
 {
@@ -36,12 +43,12 @@ int evo_pt_sample_rate(void) { return 0; }
 int evo_pt_grain_frames(void) { return 0; }
 size_t evo_pt_grain_bytes(void) { return 0; }
 int evo_pt_pop_grain(uint8_t *data, size_t n) { abort(); }
-void evo_controller_speaker_feed(const int16_t *p, size_t n, int ch, double time) {}
+void evo_controller_speaker_feed(const float *p, size_t n, int ch, double time) {}
 int evo_controller_speaker_is_phone_active(void) { return 0; }
 
 int sceAudioOutOutput(int handle, const void *ptr)
 {
-    size_t bytes = sizeof(int16_t) * evo_audio_channels * AUDIO_BLOCK_SAMPLES;
+    size_t bytes = width * evo_audio_channels * AUDIO_BLOCK_SAMPLES;
     if (ptr == emergency_pcm) {
         usleep(100);
         return 0;
@@ -58,15 +65,16 @@ int sceAudioOutOutput(int handle, const void *ptr)
         assert(handle == 2);
     }
     unsigned n = audio_queue[evo_audio_queue_state_read_index(&g_audio_q)].frames;
-    for (size_t i = n * evo_audio_channels * sizeof(int16_t); i < bytes; ++i)
+    for (size_t i = n * evo_audio_channels * width; i < bytes; ++i)
         assert(((const uint8_t *)ptr)[i] == 0);
-    assert(fwrite(ptr, evo_audio_channels * sizeof(int16_t), n, capture) == n);
+    assert(fwrite(ptr, evo_audio_channels * width, n, capture) == n);
     return 0;
 }
 
 int main(int argc, char **argv)
 {
-    assert(argc == 3);
+    assert(argc == 3 || argc == 4);
+    refuse_float = argc == 4 && !strcmp(argv[3], "s16");
     capture = fopen(argv[2], "wb");
     assert(capture && avformat_open_input(&play_fmt, argv[1], NULL, NULL) == 0);
     assert(avformat_find_stream_info(play_fmt, NULL) >= 0);
@@ -77,7 +85,9 @@ int main(int argc, char **argv)
     assert(audio_ctx && avcodec_parameters_to_context(audio_ctx, play_fmt->streams[audio_stream_index]->codecpar) == 0);
     assert(avcodec_open2(audio_ctx, decoder, NULL) == 0);
     evo_audio_channels = audio_ctx->ch_layout.nb_channels > 2 ? 8 : 2;
-    audio_handle = audio_thread_running = audio_decode_thread_running = 1;
+    audio_handle = evo_audio_port_open(evo_audio_channels);
+    assert(audio_handle == 1);
+    audio_thread_running = audio_decode_thread_running = 1;
     evo_audio_queue_reset();
     assert(pthread_create(&audio_thread, NULL, audio_output_thread, NULL) == 0);
     AVPacket *pkt = av_packet_alloc();
@@ -96,7 +106,7 @@ int main(int argc, char **argv)
     }
     __atomic_store_n(&audio_thread_running, 0, __ATOMIC_RELEASE);
     pthread_join(audio_thread, NULL);
-    assert(opens == 1 && closes == 1 && rejected == 4 && output_failures == 3);
+    assert(opens == 2 && closes == 1 && rejected == 4 && output_failures == 3);
     assert(audio_samples_played == audio_samples_decoded);
     printf("%s %d channels %lld media frames, retry exact, tail clean\n",
            decoder->name, evo_audio_channels, audio_samples_played);

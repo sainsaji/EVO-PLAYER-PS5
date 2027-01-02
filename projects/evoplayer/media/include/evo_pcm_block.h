@@ -11,12 +11,12 @@
 #define AUDIO_QUEUE_BLOCKS 4
 
 typedef struct evo_pcm_block {
-    int16_t data[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
+    float data[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
     unsigned frames;
 } evo_pcm_block;
 
 static inline unsigned evo_pcm_append(evo_pcm_block *block, unsigned offset,
-                                      const int16_t *src, unsigned frames, unsigned channels)
+                                      const float *src, unsigned frames, unsigned channels)
 {
     if (!block || !src || !channels || channels > EVO_AUDIO_MAX_CH || offset >= AUDIO_BLOCK_SAMPLES)
         return 0;
@@ -31,7 +31,31 @@ static inline void evo_pcm_pad(evo_pcm_block *block, unsigned channels)
 {
     if (block->frames < AUDIO_BLOCK_SAMPLES && channels <= EVO_AUDIO_MAX_CH)
         memset(block->data + block->frames * channels, 0,
-               (AUDIO_BLOCK_SAMPLES - block->frames) * channels * sizeof(int16_t));
+               (AUDIO_BLOCK_SAMPLES - block->frames) * channels * sizeof(float));
+}
+
+/* Decoders may overshoot full scale. Limit here, so the port never has to
+ * interpret values outside its range. A NaN becomes silence. */
+static inline float evo_pcm_limit(float v)
+{
+    return v >= 1.0f ? 1.0f : v <= -1.0f ? -1.0f : v == v ? v : 0.0f;
+}
+
+static inline void evo_pcm_from_s16(float *dst, const int16_t *src, unsigned samples)
+{
+    for (unsigned i = 0; i < samples; ++i)
+        dst[i] = (float)src[i] * (1.0f / 32768.0f);
+}
+
+/* For a port that refuses float. Samples that began as 16 bits return
+ * unchanged. */
+static inline void evo_pcm_to_s16(int16_t *dst, const float *src, unsigned samples)
+{
+    for (unsigned i = 0; i < samples; ++i) {
+        float v = evo_pcm_limit(src[i]) * 32768.0f;
+        int n = (int)(v + (v < 0.0f ? -0.5f : 0.5f));
+        dst[i] = (int16_t)(n > 32767 ? 32767 : n);
+    }
 }
 
 /* AudioOut reports errors as negative results. Never credit padding or

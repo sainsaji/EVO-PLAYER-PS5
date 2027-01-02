@@ -74,6 +74,23 @@ long long now_ms(void);
  * Audio-out session state (exported via evo_audio_out.h).
  * ------------------------------------------------------------------------ */
 int audio_handle = -1;
+/* Port parameter: 32-bit float when the console accepts it, otherwise S16.
+ * Float keeps the full precision of 24-bit and lossy sources. */
+enum { PORT_S16_STEREO = 1, PORT_S16_8CH = 2, PORT_FLOAT_STEREO = 4, PORT_FLOAT_8CH = 5 };
+static int port_is_float;
+
+int evo_audio_port_open(int channels)
+{
+    int handle = sceAudioOutOpen(0xff, 0, 0, AUDIO_BLOCK_SAMPLES, 48000,
+                                 channels == 8 ? PORT_FLOAT_8CH : PORT_FLOAT_STEREO);
+    port_is_float = handle >= 1;
+    if (!port_is_float)
+        handle = sceAudioOutOpen(0xff, 0, 0, AUDIO_BLOCK_SAMPLES, 48000,
+                                 channels == 8 ? PORT_S16_8CH : PORT_S16_STEREO);
+    evo_boot_log("AudioOut: %dch %s handle=%d", channels, port_is_float ? "float32" : "s16", handle);
+    return handle;
+}
+
 static evo_pcm_block audio_queue[AUDIO_QUEUE_BLOCKS];
 static unsigned drain_generation;
 enum port_state { PORT_READY, PORT_REOPEN, PORT_OFFLINE };
@@ -249,8 +266,7 @@ static int port_available(void)
     if (port_state == PORT_REOPEN) {
         if (!reopen_attempted && !evo_pt_is_active() && sceAudioOutClose(audio_handle) >= 0) {
             reopen_attempted = 1;
-            audio_handle = sceAudioOutOpen(0xff, 0, 0, AUDIO_BLOCK_SAMPLES, 48000,
-                                           evo_audio_channels == 8 ? 2 : 1);
+            audio_handle = evo_audio_port_open(evo_audio_channels);
             if (audio_handle >= 1) {
                 consecutive_errors = 0;
                 port_state = PORT_READY;
@@ -280,7 +296,7 @@ static int pcm_writable(void)
     return 0;
 }
 
-static void queue_samples(const int16_t *samples, int frames)
+static void queue_samples(const float *samples, int frames)
 {
     while (frames > 0 && pcm_writable()) {
         evo_pcm_block *block = &audio_queue[evo_audio_queue_state_write_index(&g_audio_q)];
@@ -315,10 +331,25 @@ static int submit_audio(const void *data)
     return result;
 }
 
-static const int16_t emergency_pcm[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
+/* One whole block. The limit applies to a copy: a rejected block is sent
+ * again from the queue. */
+static int submit_pcm(const float *data, int channels)
+{
+    static union { float f[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
+                   int16_t s[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH]; } out;
+    const unsigned n = AUDIO_BLOCK_SAMPLES * (unsigned)channels;
+    if (!port_is_float)
+        evo_pcm_to_s16(out.s, data, n);
+    else
+        for (unsigned i = 0; i < n; ++i)
+            out.f[i] = evo_pcm_limit(data[i]);
+    return submit_audio(&out);
+}
+
+static const float emergency_pcm[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
 
 void *audio_output_thread(void *arg) {
-    static int16_t ducked[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
+    static float ducked[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
     output_failures = pcm_underruns = 0;
 #ifdef EVO_DIAG_ZERO_PCM
     unsigned zero_left = 480000;
@@ -372,16 +403,16 @@ void *audio_output_thread(void *arg) {
             } else if (evo_audio_queue_state_count(&g_audio_q) > 0) {
                 const int read_idx = evo_audio_queue_state_read_index(&g_audio_q);
                 const evo_pcm_block *block = &audio_queue[read_idx];
-                const int16_t *data = block->data;
+                const float *data = block->data;
                 int ch = evo_audio_channels;
                 if (evo_controller_speaker_is_phone_active()) {
                     memcpy(ducked, data, AUDIO_BLOCK_SAMPLES * ch * sizeof(*data));
                     if (ch >= 6) {
                         for (int i = 0; i < AUDIO_BLOCK_SAMPLES; ++i)
-                            ducked[i * ch + 2] = (int16_t)(data[i * ch + 2] * 0.15f);
+                            ducked[i * ch + 2] = data[i * ch + 2] * 0.15f;
                     } else if (ch == 2) {
                         for (int i = 0; i < AUDIO_BLOCK_SAMPLES * 2; ++i)
-                            ducked[i] = (int16_t)(data[i] * 0.20f);
+                            ducked[i] = data[i] * 0.20f;
                     }
                     data = ducked;
                 }
@@ -394,7 +425,7 @@ void *audio_output_thread(void *arg) {
                     data = ducked;
                 }
 #endif
-                unsigned accepted = evo_pcm_accepted(block, submit_audio(data));
+                unsigned accepted = evo_pcm_accepted(block, submit_pcm(data, ch));
                 if (!accepted)
                     continue;
 #ifdef EVO_DIAG_ZERO_PCM
@@ -474,7 +505,14 @@ static void mix_audio_frame_to_queue(
     if (frame->format == AV_SAMPLE_FMT_S16 && input_rate == PROSPERO_AUDIO_OUTPUT_RATE &&
         delay == 0 && prospero_audio_resampler_get_speed() == 1.0 &&
         av_channel_layout_compare(&frame->ch_layout, &port) == 0) {
-        queue_samples((const int16_t *)frame->extended_data[0], frame->nb_samples);
+        const int16_t *src = (const int16_t *)frame->extended_data[0];
+        float chunk[256 * EVO_AUDIO_MAX_CH];
+        for (int done = 0; done < frame->nb_samples;) {
+            int n = frame->nb_samples - done < 256 ? frame->nb_samples - done : 256;
+            evo_pcm_from_s16(chunk, src + done * evo_audio_channels, n * evo_audio_channels);
+            queue_samples(chunk, n);
+            done += n;
+        }
         return;
     }
 
@@ -494,7 +532,7 @@ static void mix_audio_frame_to_queue(
     static size_t   output_buffer_cap;
 
     size_t need = (size_t)output_capacity * (size_t)evo_audio_channels *
-                  sizeof(int16_t);
+                  sizeof(float);
     if (need > output_buffer_cap) {
         uint8_t *grown = (uint8_t *)av_realloc(output_buffer, need);
         if (!grown) {
@@ -520,7 +558,7 @@ static void mix_audio_frame_to_queue(
 
     if (converted > 0) {
         s_speed_converted = converted;
-        queue_samples((const int16_t *)output_buffer, converted);
+        queue_samples((const float *)output_buffer, converted);
     }
 }
 
@@ -560,7 +598,7 @@ static void decode_packet(AVPacket *pkt, AVFrame *af)
 static void drain_pcm(void)
 {
     SwrContext *swr = prospero_audio_resampler_ctx();
-    static int16_t tail[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
+    static float tail[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
     uint8_t *planes[] = { (uint8_t *)tail };
     while (swr && pcm_writable()) {
         int n = swr_convert(swr, planes, AUDIO_BLOCK_SAMPLES, NULL, 0);
