@@ -55,7 +55,7 @@ if ! curl -sSfL "${URL}" -o "${SVG_SRC}"; then
     exit 1
 fi
 
-# Force stroke="#ffffff" for RmlUi white-on-transparent icon convention
+# Force stroke="#ffffff" for the white-on-transparent icon convention
 sed -E 's/stroke="[^"]*"/stroke="#ffffff"/g' "${SVG_SRC}" > "${SVG_MOD}"
 
 mkdir -p "$(dirname "${OUT}")"

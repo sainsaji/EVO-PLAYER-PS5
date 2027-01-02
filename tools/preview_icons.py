@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-tools/preview_icons.py - Contact-sheet preview for RmlUi icons onto the theme background (Issue #107)
+tools/preview_icons.py - Contact-sheet preview for EVO's icons onto the theme background (Issue #107)
 """
 import os
 import glob

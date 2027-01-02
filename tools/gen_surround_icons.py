@@ -6,8 +6,8 @@ source approved in the icon sources in tools/lucide_icon.sh).
 
     python3 tools/gen_surround_icons.py      # writes projects/evoplayer/assets/icons/
 
-Every icon is WHITE on transparent, so the RmlUi document tints it per state
-with `image-color` (EvoRmlApp::SetImageColor). The speaker is split into two
+Every icon is WHITE on transparent, so the kit screen tints it per state
+by the kit. The speaker is split into two
 layers on one canvas so the woofer can light up on its own:
 
     icon_speaker_body.png   cabinet + tweeter          (Lucide "speaker")

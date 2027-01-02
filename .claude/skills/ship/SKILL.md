@@ -13,7 +13,7 @@ Run the console loop yourself (CLAUDE.md); do not hand testing to the user.
 
 | Change is about | Route |
 |---|---|
-| UI layout / look / text rendering | Host renderer `./tools/hui_preview.sh` (kit screens -> `output/uiview/hui_*.png`) or `./tools/uiview.sh --all` (RmlUi). No console. |
+| UI layout / look / text rendering | Host renderer `./tools/hui_preview.sh` (kit screens -> `output/uiview/hui_*.png`). No console. |
 | Decode, GPU, audio, `/data`, input, anything needing hardware | App module loop below |
 | Compile check only | `docker compose run --rm ps5-dev ./scripts/build-evoplayer.sh` |
 
@@ -36,9 +36,9 @@ timeout 200 ./tools/evo-remote.sh launch   # waits for ShadowMount idle
 
 - Status line: `evo-remote.sh status` (`build=... fatal=0 parked=0`). Log: `evo-remote.sh log | grep -i hui`.
 - A tool call blocked by the user = they want to drive that part; wait for their word.
-- Generated `projects/evoplayer/ui_rml/src/evo_rmlui_bundle_data.cpp` is tracked and regenerates on package (huge diff, expected).
+- Generated `projects/evoplayer/core/gen/` (asset blob + index) is gitignored and regenerates on every build.
 - Adding a source file: list it in `projects/evoplayer/Makefile` (media/*.c and ui_kit/*.cpp are listed by hand, not globbed).
-- Assets under `projects/evoplayer/assets/{rml,fonts,icons,wallpaper,hui}` are embedded automatically at package time.
+- Assets under `projects/evoplayer/assets/{fonts,icons,wallpaper,hui,web,plugins}` are embedded automatically at package time.
 
 ## 2b. Issue to done (checklist)
 

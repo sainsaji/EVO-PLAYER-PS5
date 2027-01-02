@@ -28,7 +28,7 @@ mkdir -p "${BUILD}/obj" "${OUT}"
 CXX="$(command -v clang++-18 || command -v g++)"
 FLAGS=(-std=c++20 -O2 -w -DGL_GLEXT_PROTOTYPES=1
        -I"${KIT}/src" -I"${KIT}" -I"${KIT}/host"
-       -I"${EVO}/ui_kit/include" -I"${EVO}/ui_rml/include" -I"${EVO}/include")
+       -I"${EVO}/ui_kit/include" -I"${EVO}/include")
 
 SOURCES=("${ROOT}/tools/hui_preview/hui_preview.cpp"
          "${EVO}/ui_kit/src/evo_hui_screens.cpp"

@@ -22,7 +22,6 @@ def main():
         "-Iprojects/evoplayer/include",
         "-Iprojects/evoplayer/core/include",
         "-Iprojects/evoplayer/ui_kit/include",
-        "-Iprojects/evoplayer/ui_rml/include",
         "-Iprojects/evoplayer/pp/include",
         "-Iprojects/evoplayer/ui/include",
         "-Iprojects/evoplayer/media/include",

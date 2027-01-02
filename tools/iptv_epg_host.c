@@ -28,7 +28,7 @@ void evo_provider_stream_choice_clear(evo_stream_choice_t *c)
 
 /* Mock symbols needed by provider_iptv.c */
 static int g_reload_called = 0;
-void evo_rmlui_provider_reload(void)
+void evo_ui_provider_reload(void)
 {
     g_reload_called++;
 }

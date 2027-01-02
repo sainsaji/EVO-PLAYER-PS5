@@ -4,9 +4,9 @@ Minimal TrueType text rasteriser — standard library only.
 
 WHY THIS EXISTS
     gen_app_icon.py drew E, V and O as line segments and a circle, with a
-    comment explaining that no font was available. That was wrong: the player
-    ships Lato, Roboto, Noto and DejaVu in assets/fonts/, and RmlUi renders the
-    real interface with them. The hand-drawn letters were the reason the icon's
+    comment explaining that no font was available. That was wrong: the
+    project keeps Lato and Roboto in tools/fonts/ for exactly this. The
+    hand-drawn letters were the reason the icon's
     typography looked wrong - they are not letterforms, they are an
     approximation of letterforms, and P and R in particular have a bowl that no
     arrangement of primitives fakes convincingly.
@@ -27,7 +27,7 @@ WHAT IT SUPPORTS
 
 USAGE
     import ttf_text
-    f = ttf_text.Font("projects/evoplayer/assets/fonts/Lato-Bold.ttf")
+    f = ttf_text.Font("tools/fonts/Lato-Bold.ttf")
     mask, w, h = f.text_mask("PRO", 96)      # coverage 0..1, row-major
 """
 

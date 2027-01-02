@@ -13,7 +13,7 @@ both land. Without fastembed it still works, keyword-only.
   python tools/rag/evo_rag.py eval             # does it find the right file?
 
 Sources (the `source` filter):
-  code     .c .h .cpp .hpp .py .sh .rml .rcss ... from `git ls-files` (+ untracked)
+  code     .c .h .cpp .hpp .py .sh ... from `git ls-files` (+ untracked)
   docs     *.md in the repo
   issues   every GitHub issue, open and closed, with comments (needs `gh`)
   memory   the Claude Code memory notes for this project
@@ -50,7 +50,7 @@ MODEL_NAME = os.environ.get("EVO_RAG_MODEL", "BAAI/bge-small-en-v1.5")
 QUERY_PREFIX = ("Represent this sentence for searching relevant passages: "
                 if "bge" in MODEL_NAME.lower() else "")
 
-CODE_EXT = {".c", ".h", ".cpp", ".hpp", ".cc", ".py", ".sh", ".rml", ".rcss",
+CODE_EXT = {".c", ".h", ".cpp", ".hpp", ".cc", ".py", ".sh",
             ".yml", ".yaml", ".cmake", ".mk", ".s", ".glsl"}
 CODE_NAMES = {"Makefile", "Dockerfile", "CMakeLists.txt"}
 SKIP_FRAGMENTS = ("third_party/", "/third_party/", ".legacy", "bundle_data",

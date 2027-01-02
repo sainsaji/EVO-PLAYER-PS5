@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# provider-server.sh — serve provider UI bundles and a test playlist to the
-# console over HTTP (#90).
+# provider-server.sh — serve a test IPTV playlist, its EPG and the web probe
+# page to the console over HTTP (#90).
 #
 # WHY THIS RUNS ON THE WINDOWS HOST AND NOT IN THE CONTAINER
 #
@@ -13,8 +13,6 @@
 #
 # WHAT IT SERVES
 #
-#   /ui/<provider>/manifest.json   the bundle manifest, regenerated on start
-#   /ui/<provider>/...             the bundle's .rml / .rcss / fonts / images
 #   /media/iptv.m3u                a small test playlist (generated if absent)
 #   /media/epg.xml                 XMLTV now-and-next for that playlist
 #   /web/probe.html                #101 system-browser probe test page
@@ -28,7 +26,6 @@
 #
 #   playlist=http://<host>:<port>/media/iptv.m3u
 #   xmltv=http://<host>:<port>/media/epg.xml
-#   bundle=http://<host>:<port>/ui/iptv
 #
 # The script prints that file ready to paste.
 set -euo pipefail
@@ -41,7 +38,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --port) shift; PORT="${1:?--port needs a value}" ;;
         --host) shift; BIND_HOST="${1:?--host needs a value}" ;;
-        -h|--help) sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
     shift
@@ -64,29 +61,8 @@ command -v python3 >/dev/null 2>&1 || { echo "error: python3 not found on PATH" 
 
 SERVE_ROOT="${REPO_ROOT}/output/provider-serve"
 rm -rf "${SERVE_ROOT}"
-mkdir -p "${SERVE_ROOT}/ui" "${SERVE_ROOT}/media" "${SERVE_ROOT}/web"
+mkdir -p "${SERVE_ROOT}/media" "${SERVE_ROOT}/web"
 cp "${REPO_ROOT}/tools/web-probe/"*.html "${SERVE_ROOT}/web/"
-
-# ---------------------------------------------------------------------------
-# Bundles: regenerate each manifest, then stage the directory.
-#
-# Regenerating on every start is the point - the manifest carries a sha256 per
-# file and a version string EVO compares against its cache, so serving a stale
-# manifest means an edited .rcss is either rejected for a hash mismatch or
-# silently not picked up. Both look like the edit not working.
-# ---------------------------------------------------------------------------
-shopt -s nullglob
-found_bundle=0
-for dir in "${REPO_ROOT}"/assets/providers/*/; do
-    id="$(basename "${dir}")"
-    echo "--- bundle: ${id}"
-    python3 "${REPO_ROOT}/tools/gen_provider_manifest.py" "${dir}"
-    cp -r "${dir}" "${SERVE_ROOT}/ui/${id}"
-    found_bundle=1
-done
-if [[ "${found_bundle}" != "1" ]]; then
-    echo "warning: no bundles under assets/providers/" >&2
-fi
 
 # ---------------------------------------------------------------------------
 # Test playlist.
@@ -181,7 +157,7 @@ BASE="http://${BIND_HOST}:${PORT}"
 cat <<EOF
 
 =========================================================================
- provider bundle server: ${BASE}
+ provider test server: ${BASE}
 =========================================================================
 
  Write this to /data/evoplayer/iptv.conf on the console (over FTP), then
@@ -189,12 +165,11 @@ cat <<EOF
 
    playlist=${BASE}/media/iptv.m3u
    xmltv=${BASE}/media/epg.xml
-   bundle=${BASE}/ui/iptv
 
  Check reachability from another machine first - a Windows Firewall prompt
  on the first run is normal and must be allowed for Private networks:
 
-   curl -s ${BASE}/ui/iptv/manifest.json | head -5
+   curl -s ${BASE}/media/iptv.m3u | head -5
 
  #101 web probe (a --web-probe build only): write /mnt/usb0/evo_web_probe as
 

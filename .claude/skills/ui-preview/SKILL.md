@@ -13,12 +13,10 @@ build cannot take screenshots reliably, so the host render is the layout evidenc
 
 | Part | File |
 |---|---|
-| Shared list params (row `pills`, details card `panel_*`, busy card `loading`) | `projects/evoplayer/ui_rml/include/evo_rmlui_bridge.h` (`evo_rmlui_list_params_t`) |
+| Shared list params (row `pills`, details card `panel_*`, busy card `loading`) | `projects/evoplayer/include/evo_ui_bridge.h` (`evo_ui_list_params_t`) |
 | Drawing (rows, pills, card, busy card) | `projects/evoplayer/ui_kit/src/evo_hui_screens.cpp` (`ListScreen`) + `.../include/evo_hui_screens.hpp` |
 | Real screens that fill the params | `core/src/screens/ProviderHostScreen.cpp` (`renderStreamPicker`), `core/src/screens/AudioTrackPickerScreen.cpp` (`render`) |
 | Host fixtures (fake data) | `tools/hui_preview/hui_preview.cpp`, the `fixtures[]` list: `list_streams`, `list_streams_wide`, `list_audio_pills`, `list_audio_card`, `list_audio_loading` |
-
-The RmlUi fallback ignores pills, panel and loading. Only the kit UI draws them.
 
 ## 2. Add or change a mockup
 

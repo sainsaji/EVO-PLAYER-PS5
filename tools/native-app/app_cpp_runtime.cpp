@@ -24,7 +24,7 @@ extern "C"
 
 namespace
 {
-// RmlUi expands compressed button artwork into allocations larger than the
+// The UI expands compressed button artwork into allocations larger than the
 // application libc heap can reliably satisfy. Keep small objects on that heap
 // and place bulk buffers in page-backed anonymous mappings.
 constexpr std::size_t kMappedAllocationThreshold = 64 * 1024;

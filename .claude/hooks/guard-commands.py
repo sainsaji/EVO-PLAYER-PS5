@@ -14,7 +14,7 @@ import re
 import sys
 import time
 
-SRC_EXT = (".c", ".cpp", ".h", ".hpp", ".rml", ".rcss")
+SRC_EXT = (".c", ".cpp", ".h", ".hpp")
 STATE = os.path.join(os.environ.get("TEMP", "/tmp"), "evo-hooks-state.json")
 CHECKS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "tools", "checks"))
 SEGMENT_SPLIT = re.compile(r"&&|\|\||;|\||\n")

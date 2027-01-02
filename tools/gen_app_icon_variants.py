@@ -2,8 +2,8 @@
 """
 Candidate app icons, for picking one before it becomes icon0.png.
 
-The wordmarks are set in the player's own font (Lato-Bold, the same face RmlUi
-renders the interface with) via tools/ttf_text.py, rather than approximated
+The wordmarks are set in Lato-Bold (tools/fonts/) via tools/ttf_text.py,
+rather than approximated
 with line segments and circles as gen_app_icon.py did. The hand-drawn letters
 were why the first PRO attempt looked wrong - P and R have a bowl that no
 arrangement of primitives fakes.
@@ -35,7 +35,7 @@ WHITE = (255, 255, 255)
 BG_TOP = (13, 19, 32)
 BG_BOTTOM = (6, 31, 56)
 
-FONT_DIR = os.path.join(ROOT, "projects", "evoplayer", "assets", "fonts")
+FONT_DIR = os.path.join(ROOT, "tools", "fonts")
 _font_cache = {}
 
 

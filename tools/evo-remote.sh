@@ -715,7 +715,7 @@ go)     case "${1:-}" in
           settings-experimental) put_cmd "screen 34" ;;
           about)               put_cmd "screen 14" ;;
           changelog)           put_cmd "screen 19" ;;
-          themes)              put_cmd "screen 29" ;;
+          themes)              put_cmd "screen 26" ;;   # themes live in Settings -> Interface (#399)
           surround)            put_cmd "screen 28" ;;
           devtools)            put_cmd "screen 15" ;;
           [0-9]*)              put_cmd "screen $1" ;;

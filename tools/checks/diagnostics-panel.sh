@@ -6,7 +6,7 @@
 # via evo-remote.sh status and UI telemetry via evo-remote.sh ui, and restores the
 # original setting on exit.
 #
-# Note: As observed in projects/evoplayer/ui_rml/src/evo_rmlui_devstate.cpp:334,
+# Note: As observed in projects/evoplayer/ui_kit/src/evo_ui_bridge.cpp (evo_ui_dev_ui_json),
 # debug_context is skipped during the UI DOM walk and the debug overlay renders
 # directly without emitting log lines in evo.log. As instructed, the check
 # verifies the setting read-back plus evo-remote.sh status showing active playback.

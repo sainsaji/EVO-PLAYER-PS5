@@ -1,7 +1,7 @@
 #include "../../projects/evoplayer/include/evo_changelog.h"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 
-static void fill_dialog_fixture(evo_rmlui_dialog_params_t& p)
+static void fill_dialog_fixture(evo_ui_dialog_params_t& p)
 {
     p.eyebrow = "PLAYBACK";
     p.title = "Stop playback?";
@@ -19,7 +19,7 @@ static void fill_dialog_fixture(evo_rmlui_dialog_params_t& p)
     p.actions[1].is_primary = 0;
 }
 
-static void fill_toast_fixture(evo_rmlui_toast_params_t& p)
+static void fill_toast_fixture(evo_ui_toast_params_t& p)
 {
     p.title = "USB Drive Removed";
     p.message = "The media drive was safely disconnected.";
@@ -29,7 +29,7 @@ static void fill_toast_fixture(evo_rmlui_toast_params_t& p)
     p.slide = 0;
 }
 
-static void fill_about_fixture(evo_rmlui_about_params_t& p)
+static void fill_about_fixture(evo_ui_about_params_t& p)
 {
     p.app_name = "EVO PLAYER";
     p.version = "v1.2.0-beta";
@@ -41,14 +41,14 @@ static void fill_about_fixture(evo_rmlui_about_params_t& p)
 
 // Built from the real in-app changelog (the same fill as ChangelogScreen.cpp),
 // so the preview shows exactly what the console draws, overflow included.
-static void fill_changelog_fixture(evo_rmlui_changelog_params_t& p)
+static void fill_changelog_fixture(evo_ui_changelog_params_t& p)
 {
     static const char* kindLabel[] = {"NEW", "FIXED", "IMPROVED", "REMOVED", "VERSION"};
     p.title = "Changelog";
     p.subtitle = "WHAT CHANGED IN EACH RELEASE";
     p.release_total = EVO_CHANGELOG_RELEASE_COUNT;
     p.release_count = 0;
-    for (int i = 0; i < EVO_RMLUI_CL_RELEASES && i < EVO_CHANGELOG_RELEASE_COUNT; ++i)
+    for (int i = 0; i < EVO_UI_CL_RELEASES && i < EVO_CHANGELOG_RELEASE_COUNT; ++i)
     {
         p.releases[i].version = EVO_CHANGELOG_RELEASES[i].version;
         p.releases[i].tagline = EVO_CHANGELOG_RELEASES[i].tagline;
@@ -61,7 +61,7 @@ static void fill_changelog_fixture(evo_rmlui_changelog_params_t& p)
     p.detail_tagline = r.tagline;
     p.item_total = r.item_count;
     p.item_count = 0;
-    for (int i = 0; i < r.item_count && i < EVO_RMLUI_CL_ITEMS_MAX; ++i)
+    for (int i = 0; i < r.item_count && i < EVO_UI_CL_ITEMS_MAX; ++i)
     {
         int kind = static_cast<int>(r.items[i].kind);
         p.items[i].kind = kindLabel[(kind < 0 || kind > 4) ? 0 : kind];

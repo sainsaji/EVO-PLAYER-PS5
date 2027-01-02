@@ -32,7 +32,7 @@ REPO="${PROJECT_REPO:-EVO-PLAYER-PS5}"
 TITLE="${PROJECT_TITLE:-EVO Player Roadmap}"
 
 # Most specific domain label wins. "documentation" is mapped to "docs".
-AREA_RANK="native-decode rmlui gpu subtitles audio playback memory performance addons app-module network ci ui documentation"
+AREA_RANK="native-decode gpu subtitles audio playback memory performance addons app-module network ci ui documentation"
 
 command -v gh >/dev/null || { echo "error: gh CLI not found on PATH"; exit 1; }
 if ! gh auth status -h github.com 2>&1 | grep -qi "project"; then
@@ -76,7 +76,7 @@ ensure_select() {  # name  "opt,opt,opt"
   fi
 }
 ensure_select Priority "Critical,High,Medium,Low"
-ensure_select Area "playback,ui,gpu,rmlui,native-decode,subtitles,audio,addons,network,memory,performance,app-module,ci,docs"
+ensure_select Area "playback,ui,gpu,native-decode,subtitles,audio,addons,network,memory,performance,app-module,ci,docs"
 
 field_id() {
   gh project field-list "$PNUM" --owner "$OWNER" -L 60 --format json \

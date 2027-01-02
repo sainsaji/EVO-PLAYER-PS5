@@ -2,8 +2,8 @@
 """
 Rasterise Lucide's `power` glyph into projects/evoplayer/assets/icons/icon_power.png.
 
-The RmlUi icons are 72x72 RGBA PNGs, white with alpha coverage, recoloured at
-runtime by SetImageColor() (see the rail code in evo_rmlui_app.cpp), and the
+EVO's icons are 72x72 RGBA PNGs, white with alpha coverage, tinted at
+runtime by the kit (the rail code in ui_kit/src/evo_hui_screens.cpp), and the
 concept icons are Lucide's (ISC licence, the icon sources in tools/lucide_icon.sh). The
 other Lucide PNGs were rasterised from their SVGs; this one is described
 directly, because the glyph is two primitives:

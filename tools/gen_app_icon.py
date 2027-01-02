@@ -41,10 +41,10 @@ def render_icon(size, face="Lato-Bold"):
     bottom. Chosen from tools/gen_app_icon_variants.py, which renders the
     alternatives side by side at tile size.
 
-    The wordmarks are set in the player's own UI font through ttf_text, not
-    drawn as strokes. The previous version approximated E, V and O with line
-    segments and a circle because this file claimed no font was available -
-    it is, in assets/fonts/, and the approximation is what made the typography
+    The wordmarks are set in Lato through ttf_text, not drawn as strokes. The
+    previous version approximated E, V and O with line segments and a circle
+    because this file claimed no font was available - it is, in tools/fonts/,
+    and the approximation is what made the typography
     look wrong once a PRO badge needed a P and an R.
     """
     cv = variants.Canvas(size, face)
@@ -57,7 +57,7 @@ def main():
     ap.add_argument("--size", type=int, default=512,
                     help="edge length in pixels (default 512)")
     ap.add_argument("--font", default="Lato-Bold",
-                    help="face in assets/fonts (default Lato-Bold)")
+                    help="face in tools/fonts (default Lato-Bold)")
     args = ap.parse_args()
 
     here = os.path.dirname(os.path.abspath(__file__))

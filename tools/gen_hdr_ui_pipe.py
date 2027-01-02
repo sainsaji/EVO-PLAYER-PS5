@@ -10,7 +10,7 @@ BT.709 to BT.2020 primaries -> scaled to 203 nits for SDR white (ITU-R
 BT.2408 "HDR reference white" / graphics white) -> PQ.
 
 It is generated from ui_screen_2d.pipe rather than copied, so a fix to the
-UI shader (clipping, feathering) reaches both. Draws into RmlUi's offscreen
+UI shader (clipping, feathering) reaches both. Draws into the offscreen
 layers keep the SDR pipeline; only the scanout gets this one.
 
 It also derives ui_sdf_pq_out.pipe from ui_sdf.pipe, the ps5-homebrew-ui
@@ -45,7 +45,7 @@ vec3 srgb_to_pq(vec3 c) {
 
 """
 
-# RmlUi hands premultiplied colour: un-premultiply, convert, re-premultiply,
+# The vertex colour is premultiplied: un-premultiply, convert, re-premultiply,
 # so the blend (ONE, ONE_MINUS_SRC_ALPHA) composites PQ over PQ video.
 TAIL_OLD = "    out_color = texel;\n}"
 TAIL_NEW = """    if (texel.a > 0.0)

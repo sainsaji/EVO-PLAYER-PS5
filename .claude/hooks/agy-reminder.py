@@ -12,7 +12,7 @@ import os
 import sys
 import time
 
-SRC_EXT = (".c", ".cpp", ".h", ".hpp", ".rml", ".rcss")
+SRC_EXT = (".c", ".cpp", ".h", ".hpp")
 WINDOW_S = 6 * 3600
 
 MSG = (

@@ -26,7 +26,6 @@ compile_commands.json
 # old monolith, not compiled
 projects/evoplayer/main.c.legacy
 # generated embedded asset bundle (huge byte arrays)
-projects/evoplayer/**/evo_rmlui_bundle_data.cpp
 # vendored libraries
 projects/evoplayer/addons/src/quickjs-amalgam.c
 projects/evoplayer/addons/src/lua/

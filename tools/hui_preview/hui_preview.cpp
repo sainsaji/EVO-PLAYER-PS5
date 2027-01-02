@@ -93,7 +93,7 @@ class HostTextures final : public evo::kit::TextureHost
         /* An absolute path is a file on disk (a plugin's icon.png, #397). */
         if (!path.empty() && path[0] == '/')
             return hui::save::read_file(path, bytes);
-        /* Bundle paths are relative to assets/rml ("../icons/x.png"). */
+        /* Screen params name icons as "../icons/x.png"; the key is "icons/x.png". */
         std::string rel = path;
         while (rel.rfind("../", 0) == 0)
             rel = rel.substr(3);
@@ -222,7 +222,7 @@ int main(int argc, char **argv)
             { return (a << 24) | (b << 16) | (g << 8) | r; };
             static std::string s_name;
             s_name = tn;
-            evo_rmlui_theme_t t = {s_name.c_str(), c(8,13,22,255), c(3,5,10,255), c(16,26,44,240), c(22,34,58,250),
+            evo_ui_theme_t t = {s_name.c_str(), c(8,13,22,255), c(3,5,10,255), c(16,26,44,240), c(22,34,58,250),
                                    c(90,125,180,51), c(255,205,0,255), c(255,205,0,255), c(255,205,0,50),
                                    c(0,205,255,255), c(238,244,255,255), c(163,182,208,255), c(94,113,140,255)};
             /* "key": "#RRGGBB[AA]" pairs; anything else is ignored */
@@ -280,7 +280,7 @@ int main(int argc, char **argv)
                                    "Dune Part Two",      "The Bear S03E02", "Interstellar"};
     const int recent_progress[] = {620, 140, 900, -1, 330, 760};
 
-    evo_rmlui_launch_params_t launch{};
+    evo_ui_launch_params_t launch{};
     launch.app_name = "EVO PLAYER";
     launch.version = "VERSION 0.14.5";
     launch.clock = "21:47";
@@ -324,7 +324,7 @@ int main(int argc, char **argv)
         launch.library[i].progress = -1;
     }
 
-    evo_rmlui_nav_params_t nav{};
+    evo_ui_nav_params_t nav{};
     nav.visible = 1;
 
     /* ---- browser ---- */
@@ -338,7 +338,7 @@ int main(int argc, char **argv)
         {"Soundtrack.flac", "1.1 GB", "AUDIO", "00:58:20"},
         {"Holiday 2025", "Folder - 318 items", "DIR", ""},
     };
-    evo_rmlui_browser_params_t bp{};
+    evo_ui_browser_params_t bp{};
     bp.path = "USB Drive / Media / Movies";
     bp.title = "USB Drive";
     bp.active_source = 0;
@@ -396,7 +396,7 @@ int main(int argc, char **argv)
         {"Soundtrack - Hans Zimmer.flac", "FLAC 24/96 - 1.1 GB", "AUDIO"},
     };
     const int file_progress[] = {620, 140, 900, -1, 330, 760, -1, 50, -1};
-    evo_rmlui_list_params_t lp{};
+    evo_ui_list_params_t lp{};
     lp.title = "Recent Files";
     lp.subtitle = "Pick up where you left off";
     lp.section = 0;
@@ -428,18 +428,18 @@ int main(int argc, char **argv)
     lp.menu[3] = {"Remove from recent", "Forget the position too", "../icons/icon_trash.png", 1};
 
     /* ---- fixtures ---- */
-    evo_rmlui_settings_params_t sp{};
-    evo_rmlui_dialog_params_t dialogp{};
-    evo_rmlui_toast_params_t toastp{};
-    evo_rmlui_reader_params_t readerp{};
-    evo_rmlui_image_params_t imagep{};
+    evo_ui_settings_params_t sp{};
+    evo_ui_dialog_params_t dialogp{};
+    evo_ui_toast_params_t toastp{};
+    evo_ui_reader_params_t readerp{};
+    evo_ui_image_params_t imagep{};
     std::vector<uint32_t> image_px;
     evo_keyboard_params_t kbp{};
-    evo_rmlui_surround_params_t srp{};
+    evo_ui_surround_params_t srp{};
     evo_hui_provider_params_t prp{};
     std::vector<uint32_t> provider_art;
-    evo_rmlui_about_params_t aboutp{};
-    evo_rmlui_changelog_params_t changelogp{};
+    evo_ui_about_params_t aboutp{};
+    evo_ui_changelog_params_t changelogp{};
 
     /* ---- player OSD ---- */
     evo_playback_osd_params_t op{};
@@ -477,7 +477,7 @@ int main(int argc, char **argv)
     hud.ram_total_mb = 1024;
     hud.cpu_pct = 22;
 
-    evo_rmlui_subtitles_params_t subp{};
+    evo_ui_subtitles_params_t subp{};
     subp.eyebrow = "SUBTITLES";
     subp.title = "Select subtitle track";
     subp.size_str = "MEDIUM";
@@ -501,7 +501,7 @@ int main(int argc, char **argv)
     subp.tracks[2].is_focused = 1;
     subp.tracks[5].is_action = 1;
 
-    evo_rmlui_mediainfo_params_t mip{};
+    evo_ui_mediainfo_params_t mip{};
     mip.title = "Blade Runner 2049";
     mip.path = "/mnt/usb0/Movies/Blade.Runner.2049.2160p.UHD.BluRay.mkv";
     mip.res_badge = "4K";
