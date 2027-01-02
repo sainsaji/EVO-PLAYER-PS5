@@ -1052,8 +1052,9 @@ constexpr UpcmpMode kUpcmpModes[] = {
     { EVO_AGC_UPSCALE_AI,    EVO_AGC_UPNET_LARGE },
     { EVO_AGC_UPSCALE_AI,    EVO_AGC_UPNET_MAXIMUM },
     { EVO_AGC_UPSCALE_AI,    EVO_AGC_UPNET_LIVE },   /* #123 FSRCNNX */
+    { EVO_AGC_UPSCALE_AI,    EVO_AGC_UPNET_BEST },   /* FSRCNNX 16 */
 };
-constexpr const char* kUpcmpNames[] = { "off", "sharp", "ai", "ai_large", "ai_max", "ai_live" };
+constexpr const char* kUpcmpNames[] = { "off", "sharp", "ai", "ai_large", "ai_max", "ai_live", "ai_best" };
 /* #119 `dbcompare`: the same held frame with Deep Blacks Off / Low / High. */
 constexpr const char* kDbcmpNames[] = { "off", "low", "high" };
 inline int upcmpSteps() { return s_upcmp.kind ? 3 : static_cast<int>(sizeof kUpcmpModes / sizeof kUpcmpModes[0]); }
@@ -2388,9 +2389,10 @@ int Application::run() {
                     evo_agc_upscale_set_mode(kUpcmpModes[s_upcmp.step].mode);
                     evo_agc_upscale_set_network(kUpcmpModes[s_upcmp.step].net);
                 } else {
-                    /* Preserve native pixels and avoid synthetic detail. */
-                    const bool enlarge = f.disp_w < g_pp_pb.out_w && f.disp_h < g_pp_pb.out_h;
-                    evo_agc_upscale_set_mode(static_cast<int>(enlarge ? Upscaler::Sharp : Upscaler::Off));
+                    /* The runtime leaves native-size pictures alone and
+                     * picks the largest network that fits the GPU time. */
+                    evo_agc_upscale_set_mode(EVO_AGC_UPSCALE_AI);
+                    evo_agc_upscale_set_network(EVO_AGC_UPNET_BEST);
                     evo_agc_upscale_set_restore(0);
                 }
                 if (new_frame) g_pace.new_frame();
@@ -2400,7 +2402,7 @@ int Application::run() {
                                  f.u, f.u_pitch, f.v, f.v_pitch,
                                  static_cast<int>(f.coded_w), static_cast<int>(f.coded_h),
                                  static_cast<int>(f.disp_w), static_cast<int>(f.disp_h), f.sample_aspect,
-                                 view_mode, f.ten_bit, f.color_trc, f.color_space,
+                                 view_mode, f.ten_bit, f.color_trc, f.color_space, f.chroma_loc,
                                  f.native_refs, current_pts, f.serial, f.dovi);
                 if (blit_result == 0)
                     s_last_serial = f.serial;

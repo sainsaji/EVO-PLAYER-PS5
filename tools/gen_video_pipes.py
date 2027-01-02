@@ -18,6 +18,7 @@ Two things differ from the UI pipeline and are easy to get wrong:
 Run inside the amdllpc image, then compile with tools/build_agc_pipes.py.
 """
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,18 +32,66 @@ layout(set = 0, binding = 0, std140) uniform VideoConstants {
     float uBlack;   /* Deep Blacks (#119): floor, toe knee, toe slope. All 0 = off. */
     float uKnee;
     float uSlope;
+    vec2 uSite;     /* chroma sample offset, in chroma texels */
 } video;
 
 layout(location = 0) out vec2 vUV;
 layout(location = 1) flat out vec3 vDeep;
+layout(location = 2) flat out vec4 vGeo;   /* visible part of the planes, chroma offset */
 
 void main() {
     vec2 p = vec2(float(gl_VertexIndex & 1), float((gl_VertexIndex >> 1) & 1));
     vUV = vec2(p.x, 1.0 - p.y) * video.uCrop;
     vDeep = vec3(video.uBlack, video.uKnee, video.uSlope);
+    vGeo = vec4(video.uCrop, video.uSite);
     gl_Position = vec4((p * 2.0 - 1.0) * video.uScale, 0.0, 1.0);
 }
 """
+
+# Plane sampling. 4:2:0 chroma has half the luma resolution and, in nearly every
+# stream, sits on the even luma columns rather than between them. Sampling it
+# with the luma coordinate shifts colour by half a luma pixel. `site` removes
+# that shift. Catmull-Rom replaces bilinear: against 4:4:4 originals the pair is
+# worth 1.5 dB on average. It passes through the samples, so a plane drawn 1:1
+# is unchanged and takes one fetch. Rows and columns outside the crop are never
+# read. texelFetch avoids the 8-bit filter weights of the sampler.
+SAMPLE_PLANE = """
+layout(location = 2) flat in vec4 vGeo;
+
+vec4 catmull(float t) {
+    float t2 = t * t, t3 = t2 * t;
+    return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0,
+                -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+}
+
+vec4 plane(sampler2D s, vec2 site) {
+    vec2 size = vec2(textureSize(s, 0));
+    ivec2 last = max(ivec2(ceil(vGeo.xy * size - 0.001)) - 1, ivec2(0));
+    vec2 q = vUV * size - 0.5 + site;
+    vec2 base = floor(q + 0.002);
+    vec2 f = clamp(q - base, 0.0, 1.0);
+    f *= step(vec2(0.004), f);
+    ivec2 p = ivec2(base);
+    if (f.x + f.y == 0.0)
+        return texelFetch(s, clamp(p, ivec2(0), last), 0);
+    vec4 wx = catmull(f.x), wy = catmull(f.y), sum = vec4(0.0);
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i)
+            sum += texelFetch(s, clamp(p + ivec2(i - 1, j - 1), ivec2(0), last), 0) * (wx[i] * wy[j]);
+    return sum;
+}
+"""
+
+
+def with_plane_sampling(fs: str) -> str:
+    """Route every plane read through plane()."""
+    fs, luma = re.subn(r"texture\(uY, vUV\)", "plane(uY, vec2(0.0))", fs)
+    fs, chroma = re.subn(r"texture\((uUV|uU|uV), vUV\)", r"plane(\1, vGeo.zw)", fs)
+    assert luma and chroma and "texture(" not in fs, "unexpected plane access"
+    decl = "layout(location = 0) in vec2 vUV;\n"
+    assert fs.count(decl) == 1, "unexpected fragment layout"
+    return fs.replace(decl, decl + SAMPLE_PLANE)
+
 
 # Deep Blacks (#119). The fragment stage cannot see the vertex uniform block, so
 # the vertex stage forwards the three parameters as a flat varying. Applied to
@@ -661,7 +710,7 @@ void main() {
 
 
 def build(name: str, fs: str, samplers: int, comment: str, dovi: bool = False) -> None:
-    fs = resolve_yuv(fs)
+    fs = with_plane_sampling(resolve_yuv(fs))
     if "pq_out" not in name and "pq_dyn" not in name:
         fs = with_deep_black(fs)
     text = f"""; {name} - {comment}

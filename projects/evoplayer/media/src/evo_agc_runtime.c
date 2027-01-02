@@ -4,6 +4,7 @@
 #include "pp_video_geometry.h"
 #include "evo_agc_shader_header.h"
 #include "evo_agc_pipes.h"
+#include <libavutil/pixfmt.h>
 #include "evo_boot_log.h"
 #include "evo_direct_mem.h"
 #include "evo_dovi.h"
@@ -358,6 +359,7 @@ typedef struct evo_agc_device {
         int          downgrade_notice; /* -1, or the mode just capped to */
         int          net_pref;         /* EVO_AGC_UPNET_* from Settings */
         int          net_cap;          /* largest network GPU time allows: 0 S, 1 M, 2 UL */
+        int          fx_cap;           /* the same for FSRCNNX: 4 wide, 3 narrow, 0 none */
         int          restore_req;      /* AI RESTORE from Settings */
         int          restore_cap;      /* 0 once GPU time dropped it for the session */
         int          restore_on;       /* the last plan ran it */
@@ -1142,6 +1144,7 @@ int evo_agc_runtime_init(int width, int height, int hdr)
     g_agc_dev.up.cap = EVO_AGC_UPSCALE_AI;
     g_agc_dev.up.downgrade_notice = -1;
     g_agc_dev.up.net_cap = 2;
+    g_agc_dev.up.fx_cap = 4;
     g_agc_dev.up.restore_cap = 1;
     g_agc_dev.up.label = "Off";
     g_agc_dev.up.mem_offset[0] = g_agc_dev.up.mem_offset[1] = -1;
@@ -1390,6 +1393,7 @@ int evo_agc_runtime_init(int width, int height, int hdr)
         {EVO_AGC_PIPE_UP_M_ACC0 + 6, &upscale_a4k_m_acc6_metadata, "upscale_a4k_m_acc6"},
         {EVO_AGC_PIPE_UP_RGB_FINAL, &upscale_a4k_rgb_final_metadata, "upscale_a4k_rgb_final"},
 #include "upscale_wide_pipes.inc"
+#include "upscale_fsrcnnx16_pipes.inc"
         /* #123 FSRCNNX ("Live action") */
         {EVO_AGC_PIPE_UP_FX_P0 + 0,  &upscale_fsrcnnx8_p00_metadata, "upscale_fsrcnnx8_p00"},
         {EVO_AGC_PIPE_UP_FX_P0 + 1,  &upscale_fsrcnnx8_p01_metadata, "upscale_fsrcnnx8_p01"},
@@ -3504,7 +3508,7 @@ void evo_agc_composite_bgra(const uint32_t *fb, int w, int h, int upload)
  * ========================================================================= */
 
 #define EVO_AGC_UP_SURFACES   7
-#define EVO_AGC_UP_EXT_SURFACES 8   /* Anime4K UL only */
+#define EVO_AGC_UP_EXT_SURFACES 8   /* Anime4K UL and FSRCNNX 16 */
 /* 36 MB: colour targets are 64KB_R_X tiled, so a 4K RGBA8 image takes
  * 30 x 17 blocks of 64 KB = 33.4 MB, not its 31.6 MB linear size. */
 #define EVO_AGC_UP_SLOT_BYTES UINT64_C(0x02400000)
@@ -3890,7 +3894,23 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
             reason = "size";
     }
     /* AI: Anime4K only engages above 1.2x, and needs its feature maps to fit. */
-    if (!reason && mode == EVO_AGC_UPSCALE_AI && g_agc_dev.up.net_pref == EVO_AGC_UPNET_LIVE) {
+    if (!reason && mode == EVO_AGC_UPSCALE_AI && g_agc_dev.up.net_pref == EVO_AGC_UPNET_BEST) {
+        /* The wide network, then the narrow one, then the plain bicubic quad.
+         * Never Sharp: against 4K originals it scores below no upscaler. */
+        net = g_agc_dev.up.fx_cap;
+        if (net == 4 && !(up_pipes_valid(EVO_AGC_PIPE_UP_FX16_P0, EVO_AGC_UP_FX16_PASSES) &&
+                          up_fits(src_w, src_h, 8u) && agc_upscale_alloc(1) == 0))
+            net = 3;
+        if (ratio < 1.2f)
+            reason = "small enlargement";
+        else if (net < 3)
+            reason = "GPU time";
+        else if (!up_fits(src_w, src_h, 8u))
+            reason = "size";
+        else if (!up_pipes_valid(EVO_AGC_PIPE_UP_FX_FINAL, 1) ||
+                 (net == 3 && !up_pipes_valid(EVO_AGC_PIPE_UP_FX_P0, EVO_AGC_UP_FX_PASSES)))
+            reason = "pipeline missing";
+    } else if (!reason && mode == EVO_AGC_UPSCALE_AI && g_agc_dev.up.net_pref == EVO_AGC_UPNET_LIVE) {
         /* #123 FSRCNNX: its own network, not a size of Anime4K, so it never
          * steps down to another network - it gives way to Sharp. */
         net = 3;
@@ -3943,7 +3963,7 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
         mode = EVO_AGC_UPSCALE_OFF;
     } else {
         static const char *const k_net_label[] = { "AI (Standard)", "AI (Large)", "AI (Maximum)",
-                                                   "AI (Live action)" };
+                                                   "AI (Live action)", "AI (Live action wide)" };
         static const char *const k_net_rst_label[] = { "AI (Standard) + Restore",
                                                        "AI (Large) + Restore",
                                                        "AI (Maximum) + Restore" };
@@ -3980,7 +4000,7 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
                              "(image %dx%d, %.2fx) cap=%s",
                              k_up_mode_name[mode], /* NOSONAR: mode is one of the 3 EVO_AGC_UPSCALE_* values */
                              mode != EVO_AGC_UPSCALE_AI ? "fsr1"
-                             : net == 3 ? (g_agc_dev.up.bar_state > 0 && !agc_fx_plain_barrier()
+                             : net == 4 ? "fsrcnnx16" : net == 3 ? (g_agc_dev.up.bar_state > 0 && !agc_fx_plain_barrier()
                                                ? "fsrcnnx (wait barrier)"
                                                : "fsrcnnx (plain barrier)")
                              : net == 2 ? "anime4k-UL" : net ? "anime4k-M" : "anime4k-S",
@@ -4086,10 +4106,11 @@ static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
     static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     const int s_plain = agc_fx_plain_barrier();
     const uint32_t sw = pl->src_w, sh = pl->src_h;
-    agc_up_surface_t s[7];
-    for (int i = 1; i < 7; ++i)
+    const int wide = pl->net == 4;
+    agc_up_surface_t s[13];
+    for (int i = 1; i < (wide ? 13 : 7); ++i)
         s[i] = up_surface(i, sw, sh, 1);
-    enum { F1 = 1, F2 = 2, M21 = 3, M22 = 4, M1 = 5, M2 = 6, RES1 = 3, RES2 = 4, SUB = 1 };
+    enum { F1 = 1, F2 = 2, M21 = 3, M22 = 4, M1 = 5, M2 = 6, RES1 = 3, RES2 = 4, FX_SUB = 1 };
     /* {output slot, inputs (0 = L0)} per pass, in draw order. */
     static const struct { int out; int in[3]; int n; } k_pass[EVO_AGC_UP_FX_PASSES] = {
         { F1,   { 0 },            1 },  /* feature map 1     <- LUMA */
@@ -4104,11 +4125,29 @@ static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
         { M2,   { M21, M22 },     2 },  /* mapping 4_2 */
         { RES1, { M1, M2, F1 },   3 },  /* sub-band residuals 1 */
         { RES2, { M1, M2, F2 },   3 },  /* sub-band residuals 2 */
-        { SUB,  { RES1, RES2 },   2 },  /* sub-pixel convolution */
+        { FX_SUB, { RES1, RES2 }, 2 },  /* sub-pixel convolution */
     };
+    /* 16-0-4-1: the same shape, four textures wide. Slots 1-4 hold the feature
+     * maps, 5-8 and 9-12 alternate. Residuals reuse 5-8, SUBCONV1 slot 1. */
     g_agc_dev.up.strong_bar = !s_plain;
     int rc = 0;
-    for (int p = 0; !reuse && p < EVO_AGC_UP_FX_PASSES && rc == 0; ++p) {
+    for (int p = 0; !reuse && wide && p < EVO_AGC_UP_FX16_PASSES && rc == 0; ++p) {
+        const int stage = p / 4, j = p % 4;   /* features, 4 mappings, residuals, sub-pixel */
+        const int from = stage == 0 ? 0 : stage == 1 ? 1 : (stage & 1) ? 9 : 5;
+        const int out = stage == 0 || stage == 6 ? 1 + j : (stage & 1) ? 5 + j : 9 + j;
+        agc_up_tex_t in[5];
+        int n = 0;
+        if (!from)
+            in[n++] = *l0_tex;
+        else
+            for (; n < 4; ++n)
+                in[n] = up_tex(&s[from + n], 0);
+        if (stage == 5)
+            in[n++] = up_tex(&s[1 + j], 0);
+        rc = agc_up_pass(EVO_AGC_PIPE_UP_FX16_P0 + p, &s[out], 0, 0,
+                         (int)sw, (int)sh, full, in, n);
+    }
+    for (int p = 0; !reuse && !wide && p < EVO_AGC_UP_FX_PASSES && rc == 0; ++p) {
         agc_up_tex_t in[3];
         for (int j = 0; j < k_pass[p].n; ++j)
             in[j] = k_pass[p].in[j] ? up_tex(&s[k_pass[p].in[j]], 0) : *l0_tex;
@@ -4117,7 +4156,7 @@ static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
     }
     g_agc_dev.up.strong_bar = 0;
     if (rc == 0) {
-        const agc_up_tex_t fin[2] = { *l0_tex, up_tex(&s[SUB], 0) };
+        const agc_up_tex_t fin[2] = { *l0_tex, up_tex(&s[FX_SUB], 0) };
         rc = agc_up_pass(EVO_AGC_PIPE_UP_FX_FINAL, scan, pl->x0, pl->y0,
                          pl->x1 - pl->x0, pl->y1 - pl->y0, pl->uv, fin, 2);
     }
@@ -4170,7 +4209,7 @@ static int agc_upscale_run(const agc_up_plan_t *pl, int pipe_id, int ten_bit,
 
     /* #293: order L0 and all dependent writes, including optional Restore.
      * Keep Standard redraws uncached until verified on hardware. */
-    if (!reuse && pl->mode == EVO_AGC_UPSCALE_AI && pl->net < 2) {
+    if (!reuse && pl->mode == EVO_AGC_UPSCALE_AI && pl->net != 2) {
         g_agc_dev.up.strong_bar = 1;
         agc_up_barrier();
     }
@@ -4222,7 +4261,7 @@ static int agc_upscale_run(const agc_up_plan_t *pl, int pipe_id, int ten_bit,
             rc = agc_upscale_run_ul(pl, &l0_tex, &scan, reuse);
             goto done;
         }
-        if (pl->net == 3) {
+        if (pl->net >= 3) {
             rc = agc_upscale_run_fx(pl, &l0_tex, &scan, reuse);
             goto done;
         }
@@ -4311,6 +4350,12 @@ static void agc_upscale_note_gpu_time(uint64_t us)
                      "for this session", (unsigned long long)avg, EVO_AGC_UP_BUDGET_US);
         return;
     }
+    if (g_agc_dev.up.net_pref == EVO_AGC_UPNET_BEST) {
+        g_agc_dev.up.fx_cap = g_agc_dev.up.last_key[2] == 4 ? 3 : 0;
+        evo_boot_log("agc upscale: over budget (us=%llu > %u) - network %d for this session",
+                     (unsigned long long)avg, EVO_AGC_UP_BUDGET_US, g_agc_dev.up.fx_cap);
+        return;
+    }
     /* A big network steps down one size before AI gives way to Sharp. */
     /* FSRCNNX (net 3) has no smaller size: it goes straight to Sharp below. */
     if (g_agc_dev.up.last_key[1] == EVO_AGC_UPSCALE_AI && g_agc_dev.up.last_key[2] > 0 &&
@@ -4370,6 +4415,7 @@ void evo_agc_upscale_set_mode(int mode)
     g_agc_dev.up.requested = mode;
     g_agc_dev.up.cap = EVO_AGC_UPSCALE_AI;
     g_agc_dev.up.net_cap = 2;
+    g_agc_dev.up.fx_cap = 4;
     g_agc_dev.up.restore_cap = 1;
     g_agc_dev.up.over_budget_windows = 0;
     g_agc_dev.up.window_frames = 0;
@@ -4378,12 +4424,13 @@ void evo_agc_upscale_set_mode(int mode)
 
 void evo_agc_upscale_set_network(int pref)
 {
-    if (pref < EVO_AGC_UPNET_AUTO || pref > EVO_AGC_UPNET_LIVE)
+    if (pref < EVO_AGC_UPNET_AUTO || pref > EVO_AGC_UPNET_BEST)
         pref = EVO_AGC_UPNET_AUTO;
     if (pref == g_agc_dev.up.net_pref)
         return;
     g_agc_dev.up.net_pref = pref;
     g_agc_dev.up.net_cap = 2;
+    g_agc_dev.up.fx_cap = 4;
     g_agc_dev.up.restore_cap = 1;
     g_agc_dev.up.over_budget_windows = 0;
     g_agc_dev.up.window_frames = 0;
@@ -4850,6 +4897,16 @@ void evo_agc_runtime_set_hdr_static_peak(int nits)
 
 int evo_agc_runtime_hdr_map_mode(void) { return g_hdr_map_mode; }
 
+/* Where 4:2:0 chroma sits, as an offset from the centre of its 2x2 luma block
+ * (AVChromaLocation). Unspecified means left, the H.264 and HEVC default. */
+static void evo_chroma_site(int loc, float site[2])
+{
+    site[0] = (loc == AVCHROMA_LOC_CENTER || loc == AVCHROMA_LOC_TOP ||
+               loc == AVCHROMA_LOC_BOTTOM) ? 0.0f : 0.25f;
+    site[1] = (loc == AVCHROMA_LOC_TOPLEFT || loc == AVCHROMA_LOC_TOP) ? 0.25f
+            : (loc == AVCHROMA_LOC_BOTTOMLEFT || loc == AVCHROMA_LOC_BOTTOM) ? -0.25f : 0.0f;
+}
+
 int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                       const uint8_t *uv, int uv_pitch,
                       const uint8_t *u,  int u_pitch,
@@ -4857,6 +4914,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                       int coded_w, int coded_h,
                       int disp_w, int disp_h, float sample_aspect,
                       int view_mode, int ten_bit, int color_trc, int color_space,
+                      int chroma_loc,
                       unsigned *native_refs, int64_t pts_us, int64_t serial, const void *dovi)
 {
     if (!g_agc_dev.initialized || !y || y_pitch <= 0 || coded_w <= 0 || coded_h <= 0)
@@ -5039,11 +5097,13 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         float knee;
         float slope;
         float pad;
+        float site[2];  /* chroma sample offset, in chroma texels */
     } constants;
     constants.black = k_deep_black[g_deep_black_mode][0];
     constants.knee  = k_deep_black[g_deep_black_mode][1];
     constants.slope = k_deep_black[g_deep_black_mode][2];
     constants.pad   = 0.0f;
+    evo_chroma_site(chroma_loc, constants.site);
 
     float cx = (disp_w > 0 && disp_w <= coded_w) ? (float)disp_w / (float)coded_w : 1.0f;
     float cy = (disp_h > 0 && disp_h <= coded_h) ? (float)disp_h / (float)coded_h : 1.0f;
