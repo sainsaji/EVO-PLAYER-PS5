@@ -48,6 +48,7 @@ extern volatile int      pb_prebuffer_hold;
 extern volatile int      pb_scrub_hold;
 extern double            video_clock_seconds;
 extern double            first_video_pts_seconds;
+extern volatile int      demux_audio_gap;         /* evo_demux.c */
 extern int               video_stream_index;
 extern int               video_decode_ready;
 extern int               video_decode_done;
@@ -93,6 +94,9 @@ int evo_audio_port_open(int channels)
 
 static evo_pcm_block audio_queue[AUDIO_QUEUE_BLOCKS];
 static unsigned drain_generation;
+/* Set by the decode thread when the track has nothing more to give while the
+ * video goes on: it ended first, or has a hole. Cleared by the next packet. */
+static _Atomic int audio_dry;
 enum port_state { PORT_READY, PORT_REOPEN, PORT_OFFLINE };
 static _Atomic int port_state;
 static unsigned consecutive_errors;
@@ -159,6 +163,7 @@ void evo_audio_queue_reset(void)
 {
     evo_audio_queue_state_reset(&g_audio_q);
     ++drain_generation;
+    audio_dry = 0;
     consecutive_errors = 0;
     if (!__atomic_load_n(&audio_thread_running, __ATOMIC_ACQUIRE)) {
         port_state = PORT_READY;
@@ -445,8 +450,24 @@ void *audio_output_thread(void *arg) {
                 publish_position(start, (int64_t)(audio_clock_seconds * 1000000.0 + 0.5), accepted);
                 evo_audio_queue_state_commit_pop(&g_audio_q, AUDIO_QUEUE_BLOCKS);
             } else {
-                if (submit_audio(emergency_pcm) >= 0)
-                    ++pcm_underruns;
+                if (submit_audio(emergency_pcm) < 0)
+                    continue;
+                ++pcm_underruns;
+                /*
+                 * The clock waits when audio is late. It must not wait for audio
+                 * that will never come: the picture would stop with it. Count
+                 * the silence instead, up to the picture that is waiting, so the
+                 * clock stands still again after the last one.
+                 */
+                if (audio_dry && video_stream_index >= 0 && first_video_pts_seconds >= 0.0 &&
+                    audio_clock_seconds < video_clock_seconds - first_video_pts_seconds +
+                                              (double)AUDIO_BLOCK_SAMPLES / 48000.0) {
+                    int64_t start = (int64_t)(audio_clock_seconds * 1000000.0 + 0.5);
+                    audio_samples_played += AUDIO_BLOCK_SAMPLES;
+                    audio_clock_seconds = audio_clock_for_samples(audio_samples_played);
+                    publish_position(start, (int64_t)(audio_clock_seconds * 1000000.0 + 0.5),
+                                     AUDIO_BLOCK_SAMPLES);
+                }
             }
         } else {
             evo_audio_park_set_parked(&audio_output_parked, 1);
@@ -667,6 +688,8 @@ void *audio_decode_thread_func(void *arg) {
             continue;
 
         AVPacket *pkt = packet_queue_pop(&audio_packet_queue);
+        if (pkt)
+            audio_dry = 0;
         if (pkt && audio_seek_discard_until >= 0.0) {
             /*
              * Seek discard window. av_seek_frame lands on the keyframe at or
@@ -730,6 +753,8 @@ void *audio_decode_thread_func(void *arg) {
                 drain_pcm();
                 drained = drain_generation;
             }
+            if (demux_audio_gap || (video_decode_done && drained == drain_generation))
+                audio_dry = 1;
             /*
              * Do not terminate at EOF. The demux thread stays alive
              * so an in-place backward seek can refill this queue.

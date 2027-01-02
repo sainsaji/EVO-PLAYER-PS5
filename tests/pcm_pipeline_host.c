@@ -7,7 +7,8 @@
 int screen = 2, player_paused, video_stream_index = -1;
 int video_decode_ready, video_decode_done, audio_stream_index, evo_audio_channels;
 volatile int pb_prebuffer_hold, pb_scrub_hold;
-double first_video_pts_seconds, resume_base_offset_seconds;
+double video_clock_seconds, first_video_pts_seconds, resume_base_offset_seconds;
+volatile int demux_audio_gap;
 pp_playback g_pp_pb;
 AVCodecContext *audio_ctx;
 AVFormatContext *play_fmt;
@@ -104,12 +105,28 @@ int main(int argc, char **argv)
         assert(port_available());
         usleep(100);
     }
+    /* A picture waits 1 s past the last sample. The clock stands still until
+     * the track is known to be over, then reaches that picture and stops. */
+    const long long media = audio_samples_played;
+    const double end = audio_clock_seconds, block = AUDIO_BLOCK_SAMPLES / 48000.0;
+    first_video_pts_seconds = 5.0;
+    video_clock_seconds = 6.0 + end;
+    video_stream_index = 0;
+    usleep(20000);
+    assert(audio_samples_played == media);
+    audio_dry = 1;
+    for (int i = 0; i < 1000 && audio_clock_seconds < end + 1.0 + block; ++i)
+        usleep(1000);
+    usleep(20000);
+    assert(audio_clock_seconds >= end + 1.0 + block - 1e-6 &&
+           audio_clock_seconds < end + 1.0 + 2 * block + 1e-6);
+    audio_dry = 0;
     __atomic_store_n(&audio_thread_running, 0, __ATOMIC_RELEASE);
     pthread_join(audio_thread, NULL);
     assert(opens == 2 && closes == 1 && rejected == 4 && output_failures == 3);
-    assert(audio_samples_played == audio_samples_decoded);
+    assert(media == audio_samples_decoded);
     printf("%s %d channels %lld media frames, retry exact, tail clean\n",
-           decoder->name, evo_audio_channels, audio_samples_played);
+           decoder->name, evo_audio_channels, media);
     fclose(capture);
     av_packet_free(&pkt);
     av_frame_free(&frame);
