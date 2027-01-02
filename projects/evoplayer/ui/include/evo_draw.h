@@ -1,11 +1,11 @@
 /*
  * evo_draw — GL-5 (#81): the bitmap font, the icon/glyph atlases, the vtable
  * binding and the immediate-mode text/layout helpers are all gone. Every screen
- * and overlay renders text through RmlUi (FreeType) now.
+ * and overlay renders text through the UI kit now.
  *
  * What survives is the two small enums other code still keys off:
  *   - evo_face   — the size buckets (subtitle size cycle, text-reader size)
- *   - EVO_IC_*   — icon indices, mapped to PNG paths for the RmlUi screens
+ *   - EVO_IC_*   — icon indices, mapped to PNG paths for the screens
  */
 #ifndef EVO_DRAW_H
 #define EVO_DRAW_H
@@ -23,7 +23,7 @@ typedef enum {
     EVO_FACE_TITLE = 3    /* page titles; subtitle LARGE */
 } evo_face;
 
-/* ---- icon indices (mapped to PNG icon paths by the RmlUi screens) ---- */
+/* ---- icon indices (mapped to PNG icon paths by the screens) ---- */
 
 enum {
     EVO_IC_USB       = 0,

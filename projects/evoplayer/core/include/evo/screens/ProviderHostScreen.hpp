@@ -12,10 +12,9 @@ namespace evo {
 /**
  * @brief The generic provider screen (#90).
  *
- * One screen class for every provider. It draws nothing itself: the markup on
- * screen is the provider's own, fetched at runtime and rendered by
- * EvoRmlProviderHost in its own Rml context. This class is only the bridge
- * between EVO's screen/input/playback machinery and that host.
+ * One screen class for every provider. It draws nothing itself: EvoProviderHost
+ * keeps the catalog and the cursor and the kit draws them. This class is only
+ * the bridge between EVO's screen/input/playback machinery and that host.
  *
  * It fills the `ScreenId::EmbyBrowse` slot, which had no class registered at
  * all - the id existed, the rail could reach it and nothing answered. The id
@@ -26,8 +25,8 @@ namespace evo {
  * WHAT IT DOES NOT DO
  *
  * It never inspects a catalog row, never formats a title, never decides which
- * row is selected. Selection lives in RmlUi's focus, the rows live in a bound
- * data model, and this class's entire contribution is: forward the D-pad, take
+ * row is selected. Selection and rows live in the provider host
+ * (ui_kit/src/evo_provider_host.cpp), and this class's entire contribution is: forward the D-pad, take
  * the activated item out of the host's mailbox, run it through the resolver
  * chain, and hand the result to PlaybackController.
  */
@@ -98,7 +97,7 @@ private:
     bool m_streamPick = false;
     int  m_streamIndex = 0;
 
-    /* Open `id`: an RmlUi bundle for most providers, the system browser for
+    /* Open `id`: EVO's provider screen for most providers, the system browser for
      * one with EVO_PROVIDER_CAP_WEBUI (openWebProvider). */
     void openProvider(const std::string& id);
     void openWebProvider();
@@ -175,7 +174,7 @@ private:
     void renderResumePrompt(uint32_t* framebuffer, int width, int height);
 
     /* #101: hosting a web-UI provider. The browser is a system overlay, so
-     * m_opened (the RmlUi host) stays false; m_webSeen notes that the session
+     * m_opened (the provider host) stays false; m_webSeen notes that the session
      * really started, so its end can be told from "not open yet". */
     bool m_web = false;
     bool m_webSeen = false;

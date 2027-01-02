@@ -1,10 +1,10 @@
 /*
  * evo_screens — the screen *models*, kept out of main.c.
  *
- * The immediate-mode screen renderers were retired with the RmlUi migration
- * (#44). What remains is the model vocabulary: plain descriptions of what each
+ * The immediate-mode screen renderers were retired with the move to
+ * retained UI screens (#44). What remains is the model vocabulary: plain descriptions of what each
  * screen shows (`evo_launch_model`, `evo_browser_model`, `evo_list_model`, …),
- * which main.c still fills in from its own state and then hands to the RmlUi
+ * which main.c still fills in from its own state and then hands to the UI
  * bridge. A few pure layout helpers (grid sync, row capacity, reader wrap
  * width) also survive here; they are implemented in ui/src/evo_layout.c.
  *
@@ -217,7 +217,7 @@ typedef struct evo_dialog_model {
 /* ---- media info --------------------------------------------------------- */
 
 /* (evo_info_model / the media-info property panel model was removed with the
- * bitmap-font UI in #81 - Media Info is an RmlUi document, see mediainfo.rml.) */
+ * bitmap-font UI in #81 - Media Info is a kit screen, see evo_hui_modals.cpp.) */
 
 /* ---- changelog screen --------------------------------------------------- */
 

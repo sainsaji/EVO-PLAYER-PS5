@@ -2,10 +2,10 @@
  * evo_chrome — page description + shared layout geometry.
  *
  * The immediate-mode chrome renderer (background, rail, header, footer) was
- * retired with the RmlUi migration (#44). What survives here is the page
+ * retired with the move to retained UI screens (#44). What survives here is the page
  * description (`evo_page`, `evo_hint`, the standard hint sets) and the pure
  * geometry helpers — content bounds, row capacity, rail metrics — still used
- * by main.c to keep the RmlUi DOM in step with the focus model. The
+ * by main.c to keep the screens in step with the focus model. The
  * implementations live in ui/src/evo_layout.c.
  */
 #ifndef EVO_CHROME_H
@@ -45,7 +45,7 @@ typedef struct evo_hint {
     const char *label;
 } evo_hint;
 
-/* The standard footer hint set, still fed to the RmlUi list screens. */
+/* The standard footer hint set, still fed to the list screens. */
 extern const evo_hint EVO_HINTS_LIST[3];      /* select, back, page */
 extern const int      EVO_HINTS_LIST_N;
 
@@ -53,8 +53,8 @@ extern const int      EVO_HINTS_LIST_N;
 
 /*
  * Where content may draw. These account for the rail, so a screen never has
- * to know whether it has one. main.c derives the RmlUi row window from
- * evo_chrome_row_capacity() so the DOM stays in step with the focus model.
+ * to know whether it has one. main.c derives the list's row window from
+ * evo_chrome_row_capacity() so it stays in step with the focus model.
  */
 int evo_chrome_content_x(const evo_page *p);
 int evo_chrome_content_r(const evo_page *p);

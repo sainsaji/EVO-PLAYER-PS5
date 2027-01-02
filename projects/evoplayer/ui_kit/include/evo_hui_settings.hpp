@@ -1,5 +1,5 @@
 /*
- * evo_hui_settings.hpp - the settings screen (settings.rml) on ps5-homebrew-ui:
+ * evo_hui_settings.hpp - the settings screen on ps5-homebrew-ui:
  * six sections on the left, the section's rows in a card on the right. The
  * card scrolls to keep the focused row in view (a VALUE row expanded into its
  * OPTIONs can be twenty rows long).
@@ -19,7 +19,7 @@ namespace evo::kit
 class SettingsScreen
 {
   public:
-    void set(const evo_rmlui_settings_params_t &params);
+    void set(const evo_ui_settings_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;
@@ -55,7 +55,7 @@ class SettingsScreen
     void detect_preview();
     SettingsPreview preview_;
 
-    evo_rmlui_settings_params_t params_{};
+    evo_ui_settings_params_t params_{};
     std::string title_;
     std::string subtitle_;
     std::string counter_;
@@ -70,7 +70,7 @@ class SettingsScreen
     hui::ui::SpringRect row_cursor_;
     bool row_cursor_snapped_ = false;
 
-    hui::tween::Spring toggles_[EVO_RMLUI_SETTINGS_ROWS];
+    hui::tween::Spring toggles_[EVO_UI_SETTINGS_ROWS];
     hui::tween::Spring scroll_;
     /* 0 = the section list at full width (sidebar focused), 1 = icons only
      * (the rows have focus), so row text is not cut short by the preview. */

@@ -1,12 +1,12 @@
 #include "evo_features.h"
 #include "evo/screens/ScreenManager.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 
 extern "C" {
 extern int screen;
-void evo_sync_rmlui_nav(int section, int rail_focused, int rail_index, int visible);
+void evo_sync_ui_nav(int section, int rail_focused, int rail_index, int visible);
 }
 
 namespace evo {
@@ -195,7 +195,7 @@ void ScreenManager::activateRail() {
 
     /* The entry after the last section is QUIT EVO: not a place to go but
      * the soft close - release everything, show the safe-to-close screen,
-     * park. navbar.rml pins it to the foot of the rail. */
+     * park. The kit's rail pins it to the foot of the rail. */
     if (targetSection == railSectionCount()) {
         evo_feedback(EVO_FB_OPEN);
         m_railIndex = 0;
@@ -233,7 +233,7 @@ void ScreenManager::navigateTo(ScreenId screenId) {
     m_history.push_back(screenId);
     m_currentScreenId = screenId;
     m_navFsm.postEvent(NavigationEvent::NavigateScreen);
-    screen = static_cast<int>(screenId); // Sync global for legacy/RmlUi hooks
+    screen = static_cast<int>(screenId); // Sync global for legacy C hooks
 
     m_railFocused = false;
     int sec = getSectionForScreen(screenId);
@@ -387,7 +387,7 @@ void ScreenManager::syncNavRail() {
     bool visible = (section >= 0);
     if (!visible) section = 0;
 
-    evo_sync_rmlui_nav(section, m_railFocused ? 1 : 0, m_railIndex, visible ? 1 : 0);
+    evo_sync_ui_nav(section, m_railFocused ? 1 : 0, m_railIndex, visible ? 1 : 0);
 }
 
 } // namespace evo

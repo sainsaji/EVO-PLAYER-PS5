@@ -19,10 +19,10 @@ namespace evo {
  * rather than upscaled from 1080p.
  *
  * This is NOT the UI's unit system. Stylesheets stay authored against the
- * EVO_UI_DESIGN_W x _H canvas in dp (ui/include/evo_metrics.h); the RmlUi
- * contexts get a density-independent pixel ratio of DisplayWidth /
- * EVO_UI_DESIGN_W, so layout and glyph rasterisation happen at the real
- * pixel size while the source geometry never changes.
+ * EVO_UI_DESIGN_W x _H canvas in dp (ui/include/evo_metrics.h); the kit
+ * scales that canvas to DisplayWidth / EVO_UI_DESIGN_W, so layout and glyph
+ * rasterisation happen at the real pixel size while the source geometry never
+ * changes.
  */
 extern int DisplayWidth;
 extern int DisplayHeight;

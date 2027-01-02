@@ -1,6 +1,6 @@
 #include "evo/screens/AudioTrackPickerScreen.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_toast.h"
 #include "evo_nav.h"
@@ -23,8 +23,8 @@ void AudioTrackPickerScreen::onEnter() {
     refreshTracks();
     m_selectedIndex = m_activeIndex;
     m_scrollOffset = 0;
-    if (m_selectedIndex >= EVO_RMLUI_LIST_ROWS) {
-        m_scrollOffset = m_selectedIndex - EVO_RMLUI_LIST_ROWS + 1;
+    if (m_selectedIndex >= EVO_UI_LIST_ROWS) {
+        m_scrollOffset = m_selectedIndex - EVO_UI_LIST_ROWS + 1;
     }
 }
 
@@ -228,8 +228,8 @@ void AudioTrackPickerScreen::navigate(int delta) {
     if (next >= n)     { m_selectedIndex = n - 1; evo_feedback(EVO_FB_BOUNDARY); return; }
     m_selectedIndex = next;
 
-    if (m_selectedIndex >= m_scrollOffset + EVO_RMLUI_LIST_ROWS) {
-        m_scrollOffset = m_selectedIndex - EVO_RMLUI_LIST_ROWS + 1;
+    if (m_selectedIndex >= m_scrollOffset + EVO_UI_LIST_ROWS) {
+        m_scrollOffset = m_selectedIndex - EVO_UI_LIST_ROWS + 1;
     } else if (m_selectedIndex < m_scrollOffset) {
         m_scrollOffset = m_selectedIndex;
     }
@@ -334,7 +334,7 @@ void AudioTrackPickerScreen::update(double deltaMs) {
 }
 
 void AudioTrackPickerScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_list_params_t params;
+    evo_ui_list_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     params.title = m_hasQuality ? "QUALITY & AUDIO" : "AUDIO TRACKS";
@@ -353,7 +353,7 @@ void AudioTrackPickerScreen::render(uint32_t* framebuffer, int width, int height
         params.empty_hint = "This file has no decodable audio stream.";
         params.empty_icon = "../icons/icon_folder.png";
     } else {
-        int rowsToDisplay = std::min(EVO_RMLUI_LIST_ROWS, std::max(0, total - m_scrollOffset));
+        int rowsToDisplay = std::min(EVO_UI_LIST_ROWS, std::max(0, total - m_scrollOffset));
         params.row_count = rowsToDisplay;
         for (int i = 0; i < rowsToDisplay; ++i) {
             int idx = m_scrollOffset + i;
@@ -397,8 +397,8 @@ void AudioTrackPickerScreen::render(uint32_t* framebuffer, int width, int height
     params.hints[1].glyph_path = "../icons/btn_circle.png";
     params.hints[1].label = "BACK";
 
-    evo_rmlui_update_list(&params);
-    evo_rmlui_render_list(framebuffer, width, height);
+    evo_ui_update_list(&params);
+    evo_ui_render_list(framebuffer, width, height);
 }
 
 } // namespace evo

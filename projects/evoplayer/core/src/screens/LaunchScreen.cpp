@@ -7,7 +7,7 @@
 #include "evo/screens/BrowserScreen.hpp"
 #include "evo/Application.hpp"
 #include "evo/services/NetworkStorageService.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_cast_receiver.h"
 #include "evo_recent.h"
 #include "evo_favorites.h"
@@ -44,8 +44,8 @@ struct LibTile {
     const char* provider = nullptr;
 };
 
-static_assert(EVO_RMLUI_TILES >= 6);
-LibTile g_library[EVO_RMLUI_TILES];
+static_assert(EVO_UI_TILES >= 6);
+LibTile g_library[EVO_UI_TILES];
 int g_libraryCount = 0;
 
 void rebuildLibrary() {
@@ -200,7 +200,7 @@ void LaunchScreen::navigate(int dx, int dy) {
     if (m_selectedRow == 0) {
         maxCol = 0;
     } else if (m_selectedRow == 1) {
-        maxCol = (recent_file_count > 0) ? std::min(recent_file_count - 1, EVO_RMLUI_TILES - 1) : 0;
+        maxCol = (recent_file_count > 0) ? std::min(recent_file_count - 1, EVO_UI_TILES - 1) : 0;
     } else if (m_selectedRow == 2) {
         maxCol = g_libraryCount - 1;
     }
@@ -370,7 +370,7 @@ bool LaunchScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
 }
 
 void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_launch_params_t params;
+    evo_ui_launch_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     params.app_name = "EVO PLAYER";
@@ -409,7 +409,7 @@ void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
 
     char safeHeroTitle[128];
     char safeHeroDetail[512];
-    char safeRecentTitles[EVO_RMLUI_TILES][128];
+    char safeRecentTitles[EVO_UI_TILES][128];
 
     /* A file's name tidied again on the way out, so entries saved before the
      * title cleaner learned release tags read well too. Provider titles are
@@ -478,7 +478,7 @@ void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
     // Recent shelf
     params.recent_total = rowShown(1) ? recent_file_count : 0;
     params.recent_cursor = (!railFocused && m_selectedRow == 1) ? m_selectedCol : -1;
-    params.recent_visible = std::min(params.recent_total, EVO_RMLUI_TILES);
+    params.recent_visible = std::min(params.recent_total, EVO_UI_TILES);
 
     for (int i = 0; i < params.recent_visible; ++i) {
         const auto& r = recent_files[i];
@@ -545,13 +545,13 @@ void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
 
     fillHomeTips(params);
 
-    evo_rmlui_update_launch(&params);
-    evo_rmlui_render_launch(framebuffer, width, height);
+    evo_ui_update_launch(&params);
+    evo_ui_render_launch(framebuffer, width, height);
 
     /* Remove-entry confirmation, drawn over Home like the browser's delete
      * confirm: same dialog channel, CANCEL default, REMOVE on the right. */
     if (m_removeConfirmOpen) {
-        evo_rmlui_dialog_params_t dlg;
+        evo_ui_dialog_params_t dlg;
         std::memset(&dlg, 0, sizeof(dlg));
         dlg.eyebrow = "REMOVE FROM RECENT";
         dlg.title = m_removeConfirmName.c_str();
@@ -568,16 +568,16 @@ void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
         dlg.actions[1].icon_path = "../icons/btn_cross.png";
         dlg.actions[1].is_primary = (m_removeConfirmButton == 1) ? 1 : 0;
 
-        evo_rmlui_update_dialog(&dlg);
-        evo_rmlui_render_dialog(framebuffer, width, height);
+        evo_ui_update_dialog(&dlg);
+        evo_ui_render_dialog(framebuffer, width, height);
     }
 }
 
 /* "Did you know" at the foot of Home: what EVO can do that is easy to miss.
  * The phone-page tips name this console's real address, and drop out when
  * the phone & log server has no address or port. */
-void LaunchScreen::fillHomeTips(evo_rmlui_launch_params_t& params) {
-    static std::string s_tips[EVO_RMLUI_HOME_TIPS];
+void LaunchScreen::fillHomeTips(evo_ui_launch_params_t& params) {
+    static std::string s_tips[EVO_UI_HOME_TIPS];
     char ip[32] = {0};
     evo_cast_receiver_get_local_ip(ip, sizeof(ip));
     const int port = evo_log_server_port();
@@ -585,7 +585,7 @@ void LaunchScreen::fillHomeTips(evo_rmlui_launch_params_t& params) {
     const std::string addr = web ? std::string(ip) + ":" + std::to_string(port) : std::string();
 
     int n = 0;
-    auto add = [&](const std::string& t) { if (n < EVO_RMLUI_HOME_TIPS) s_tips[n++] = t; };
+    auto add = [&](const std::string& t) { if (n < EVO_UI_HOME_TIPS) s_tips[n++] = t; };
     if (web) add("Your phone can be the remote: open " + addr + "/remote");
     if (web) add("Paste a YouTube link and EVO plays the whole video: " + addr + "/input");
     add("Cast from the YouTube app: pick EVO Player in the cast list");

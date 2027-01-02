@@ -7,7 +7,7 @@
 #include "evo_toast.h"
 #include "evo_feedback.h"
 #include "evo_keyboard.h"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_subtitle.h"
 #include "evo_vdec.h"
 #include "evo_langpref.h"
@@ -181,7 +181,7 @@ void SettingsService::setThemeName(const std::string& themeName) {
 
     m_themeName = themeName;
     evo_theme_set_by_name(m_themeName.c_str());
-    syncThemeToRmlUi();
+    syncThemeToUi();
     evo_feedback_refresh_lightbar();
 }
 
@@ -649,7 +649,7 @@ bool SettingsService::loadSettings() {
     if (schema < 2) setSubtitleFontFace(0);
     if (schema < kSettingsSchema) saveSettings();
 
-    syncThemeToRmlUi();
+    syncThemeToUi();
     evo_feedback_refresh_lightbar();
     return true;
 }
@@ -668,26 +668,26 @@ void SettingsService::setHomeShortcut(int slot, int index) {
                          : (slot == 0 ? kShortcutProviders : kShortcutAbout);
 }
 
-void SettingsService::syncThemeToRmlUi() {
+void SettingsService::syncThemeToUi() {
     const evo_theme* t = evo_theme_current();
     if (!t) return;
 
-    evo_rmlui_theme_t rmlUiTheme;
-    rmlUiTheme.name = t->name;
-    rmlUiTheme.bg_top = t->bg_top;
-    rmlUiTheme.bg_bottom = t->bg_bottom;
-    rmlUiTheme.surface = t->surface;
-    rmlUiTheme.surface_sel = t->surface_sel;
-    rmlUiTheme.border = t->border;
-    rmlUiTheme.border_sel = t->border_sel;
-    rmlUiTheme.accent = t->accent;
-    rmlUiTheme.accent_soft = t->accent_soft;
-    rmlUiTheme.accent_alt = t->accent_alt;
-    rmlUiTheme.text_primary = t->text_primary;
-    rmlUiTheme.text_secondary = t->text_secondary;
-    rmlUiTheme.text_muted = t->text_muted;
+    evo_ui_theme_t uiTheme;
+    uiTheme.name = t->name;
+    uiTheme.bg_top = t->bg_top;
+    uiTheme.bg_bottom = t->bg_bottom;
+    uiTheme.surface = t->surface;
+    uiTheme.surface_sel = t->surface_sel;
+    uiTheme.border = t->border;
+    uiTheme.border_sel = t->border_sel;
+    uiTheme.accent = t->accent;
+    uiTheme.accent_soft = t->accent_soft;
+    uiTheme.accent_alt = t->accent_alt;
+    uiTheme.text_primary = t->text_primary;
+    uiTheme.text_secondary = t->text_secondary;
+    uiTheme.text_muted = t->text_muted;
 
-    evo_rmlui_set_theme(&rmlUiTheme);
+    evo_ui_set_theme(&uiTheme);
 }
 
 } // namespace evo

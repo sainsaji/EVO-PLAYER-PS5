@@ -1,15 +1,15 @@
 /*
- * evo_hui_osd.hpp - the player's on-screen display (playback.rml) on
- * ps5-homebrew-ui: drawn over the video in the same AGC frame.
+ * evo_hui_osd.hpp - the player's on-screen display on ps5-homebrew-ui:
+ * drawn over the video in the same AGC frame.
  *
  * Title and format badges at the top, the timeline and controls at the
  * bottom, a centre badge for paused / loading / seeking, captions, the music
  * view for audio-only files, the "stats for nerds" HUD and the FPS pill. The
  * caller's `alpha` fades the chrome; `chrome_hidden` leaves captions only.
  *
- * can_draw() is false when a caption holds characters the kit's baked fonts
- * do not have: the caller then keeps RmlUi's OSD (Noto) for that frame, so
- * subtitles in any script still show until the kit gets a dynamic font.
+ * Captions in any script: the kit fonts fall back to the Noto fallback font
+ * and the complex-script faces (evo_hui_complex); a character none of them
+ * has draws as '?'.
  */
 #ifndef EVO_HUI_OSD_HPP
 #define EVO_HUI_OSD_HPP
@@ -27,7 +27,6 @@ class OsdScreen
     void set_hud(const evo_perf_hud_t &hud);
     void enter();
     void update(float dt);
-    bool can_draw(const hui::ui::Fonts &fonts) const;
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;
     bool focus(FocusInfo *out) const;
 

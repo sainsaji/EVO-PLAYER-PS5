@@ -1,7 +1,7 @@
 /*
  * evo_hui_modals.hpp - the player's pop-ups on ps5-homebrew-ui, drawn over the
- * video: the subtitle track picker (subtitles.rml) as a side sheet with a live
- * caption preview, and Media Info (mediainfo.rml) as a centred card.
+ * video: the subtitle track picker as a side sheet with a live
+ * caption preview, and Media Info as a centred card.
  */
 #ifndef EVO_HUI_MODALS_HPP
 #define EVO_HUI_MODALS_HPP
@@ -14,7 +14,7 @@ namespace evo::kit
 class SubtitlePicker
 {
   public:
-    void set(const evo_rmlui_subtitles_params_t &params);
+    void set(const evo_ui_subtitles_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;
@@ -44,7 +44,7 @@ class SubtitlePicker
 class MediaInfoCard
 {
   public:
-    void set(const evo_rmlui_mediainfo_params_t &params);
+    void set(const evo_ui_mediainfo_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;

@@ -16,7 +16,7 @@
 #include "evo_boot_log.h"
 #include "evo_keyboard.h"
 #include "evo_playback.h"
-#include "evo_rmlui_devstate.h"
+#include "evo_ui_devstate.h"
 #include "evo/Application.hpp"
 
 #include <atomic>
@@ -55,7 +55,7 @@ struct Snapshot
 };
 Snapshot g_snap;             /* guarded by g_mx */
 
-/* UI snapshot (evo_rmlui_dev_ui_json): built on the main thread only while a
+/* UI snapshot (evo_ui_dev_ui_json): built on the main thread only while a
  * client asked within kUiWantMs, at most every kUiEveryMs. */
 constexpr long long kUiWantMs = 5000;
 constexpr long long kUiEveryMs = 100;
@@ -260,7 +260,7 @@ void sample_ui(long long now)
     if (now - g_ui_wanted_ms.load() > kUiWantMs || now - last < kUiEveryMs)
         return;
     last = now;
-    const char *json = evo_rmlui_dev_ui_json(screen, evo_pb_is_paused());
+    const char *json = evo_ui_dev_ui_json(screen, evo_pb_is_paused());
     if (!json)
         return;
     std::lock_guard<std::mutex> lock(g_mx);

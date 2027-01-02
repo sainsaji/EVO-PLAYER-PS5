@@ -4,10 +4,11 @@
  * Owns the AGC batch, the fonts and the screen objects. Started lazily on the
  * first kit render, which is always inside an AGC frame on the main thread, so
  * the runtime and ui_sdf.pipe are known to be up. If anything fails the kit
- * stays off for the session and every screen keeps its RmlUi version.
+ * stays off for the session and Application shows the kit-free error screen
+ * (ui/src/evo_fail_screen.c).
  */
 #include "evo_plugin.h"   /* #399 theme plugin assets */
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_hui.h"
 
 #include "evo_hui_browser.hpp"
@@ -26,7 +27,7 @@
 #include "evo_agc_runtime.h"
 #include "evo_boot_log.h"
 #include "evo_browser_engine.h"
-#include "evo_rmlui_bundle.h"
+#include "evo_assets.h"
 
 #include "gfx/font.hpp"
 #include "ui/fonts.hpp"
@@ -72,8 +73,8 @@ class BundleTextures final : public evo::kit::TextureHost
             bytes->resize(n);
             return true;
         }
-        /* Screens use the RmlUi documents' relative paths ("../icons/x.png");
-         * bundle keys are relative to assets/. */
+        /* Screen params name icons as "../icons/x.png"; asset keys are
+         * relative to assets/. */
         std::string key = path;
         while (key.compare(0, 3, "../") == 0)
             key.erase(0, 3);
@@ -85,7 +86,7 @@ class BundleTextures final : public evo::kit::TextureHost
             std::free(mine);
             return true;
         }
-        const EvoRmlBundleFile *f = evo_rmlui_bundle_find(key);
+        const EvoAssetFile *f = evo_assets_find(key);
         if (!f)
             return false;
         bytes->assign(reinterpret_cast<const char *>(f->data), f->size);
@@ -444,10 +445,11 @@ struct Kit
             evo_boot_log("hui: theme font %s unreadable, using EVO's", key.c_str());
             std::free(mine);
         }
-        const EvoRmlBundleFile *f = evo_rmlui_bundle_find(path);
+        const EvoAssetFile *f = evo_assets_find(path);
         if (!f || !font->load(std::string_view(reinterpret_cast<const char *>(f->data), f->size)))
         {
             evo_boot_log("hui: font %s missing or unreadable", path);
+            snprintf(fail_reason, sizeof fail_reason, "The interface font %s is missing or unreadable.", path);
             return false;
         }
         ref->font = font;
@@ -455,10 +457,13 @@ struct Kit
         if (!ref->texture)
         {
             evo_boot_log("hui: font %s upload failed", path);
+            snprintf(fail_reason, sizeof fail_reason, "The interface font %s could not be sent to the GPU.", path);
             return false;
         }
         return true;
     }
+
+    char fail_reason[256] = "The interface has not been started.";
 
     bool start()
     {
@@ -467,13 +472,27 @@ struct Kit
         state = failed;
         for (unsigned &s : overlay_serial)
             s = 0x80000000u;
-        if (access("/mnt/usb0/evo_no_hui", F_OK) == 0)
+        /* fopen, not access(): access() fails for every file under /mnt/usb0 on
+         * the console (see CoverArtService.cpp), so the switch never fired. */
+        if (FILE *sw = fopen("/mnt/usb0/evo_no_hui", "rb"))
         {
+            fclose(sw);
             evo_boot_log("hui: /mnt/usb0/evo_no_hui present, kit screens off");
+            snprintf(fail_reason, sizeof fail_reason,
+                     "Turned off on purpose: /mnt/usb0/evo_no_hui is present. Delete it to get the interface back.");
             return false;
         }
-        if (!evo_agc_runtime_is_active() || !batch.init())
+        if (!evo_agc_runtime_is_active())
+        {
+            snprintf(fail_reason, sizeof fail_reason, "The GPU runtime is not running.");
             return false;
+        }
+        if (!batch.init())
+        {
+            snprintf(fail_reason, sizeof fail_reason,
+                     "The interface's GPU pipeline did not start (its shader may be missing from the package).");
+            return false;
+        }
         if (!load_font("hui/fonts/inter-regular.huifont", &font_regular, &fonts.regular) ||
             !load_font("hui/fonts/inter-semibold.huifont", &font_semibold, &fonts.semibold) ||
             !load_font("hui/fonts/montserrat-medium.huifont", &font_display, &fonts.display) ||
@@ -506,6 +525,7 @@ struct Kit
         textures = std::make_unique<evo::kit::TextureCache>(*host);
         last_time = now_seconds();
         state = up;
+        fail_reason[0] = 0;
         evo_boot_log("hui: kit screens up");
         return true;
     }
@@ -632,7 +652,7 @@ struct Kit
 
 Kit &kit()
 {
-    /* Never destroyed: shutdown is explicit, like EvoRmlApp's. */
+    /* Never destroyed: shutdown is explicit (evo_hui_shutdown). */
     static Kit *k = new Kit();
     return *k;
 }
@@ -640,6 +660,16 @@ Kit &kit()
 } // namespace
 
 extern "C" {
+
+int evo_hui_start(void)
+{
+    return kit().start() ? 1 : 0;
+}
+
+const char *evo_hui_fail_reason(void)
+{
+    return kit().fail_reason;
+}
 
 void evo_hui_shutdown(void)
 {
@@ -666,7 +696,7 @@ void evo_hui_end_frame(void)
     k.batch.end_frame();
     ++k.frame_serial;
     k.textures->tick();
-    /* A frame in which no kit screen drew means an RmlUi screen took over. */
+    /* A frame in which no kit screen drew: nothing of the kit is on screen. */
     if (++k.idle_frames > 1)
     {
         k.drawn_last_frame = Screen::none;
@@ -681,21 +711,23 @@ void evo_hui_theme_assets_changed(void)
         k.textures->clear();
 }
 
-void evo_hui_set_theme(const evo_rmlui_theme_t *theme)
+void evo_hui_set_theme(const evo_ui_theme_t *theme)
 {
     if (theme)
         kit().palette = evo::kit::Palette::from(*theme);
 }
 
-void evo_hui_update_nav(const evo_rmlui_nav_params_t *params)
+void evo_hui_update_nav(const evo_ui_nav_params_t *params)
 {
     if (params)
         kit().rail.set(*params);
 }
 
-const char *evo_hui_dev_focus_json(const char **screen_doc)
+const char *evo_hui_dev_focus_json(const char **screen_doc, const char **modal)
 {
     Kit &k = kit();
+    if (modal)
+        *modal = nullptr;
     if (k.state != Kit::up || k.drawn_last_frame == Screen::none)
         return nullptr;
     const char *doc = doc_name(k.drawn_last_frame);
@@ -706,12 +738,19 @@ const char *evo_hui_dev_focus_json(const char **screen_doc)
     const bool dialog_shown = k.overlay_serial[static_cast<int>(Screen::dialog)] + 1 >= k.frame_serial;
     const bool kb_shown = k.overlay_serial[static_cast<int>(Screen::keyboard)] + 1 >= k.frame_serial;
     bool has = kb_shown && k.keyboard.focus(&f);
-    if (has && screen_doc)
-        *screen_doc = "hui_keyboard";
-    if (!has)
-        has = dialog_shown && k.dialog.focus(&f);
-    if (has && screen_doc)
-        *screen_doc = "hui_dialog";
+    if (has)
+    {
+        doc = "hui_keyboard";
+        if (modal)
+            *modal = "keyboard";
+    }
+    if (!has && dialog_shown && k.dialog.focus(&f))
+    {
+        has = true;
+        doc = "hui_dialog";
+        if (modal)
+            *modal = "dialog";
+    }
     if (!has)
         has = k.rail.focus(&f);
     if (!has && k.drawn_last_frame == Screen::home)
@@ -798,7 +837,7 @@ const char *evo_hui_dev_focus_json(const char **screen_doc)
     return o.c_str();
 }
 
-void evo_hui_update_launch(const evo_rmlui_launch_params_t *params)
+void evo_hui_update_launch(const evo_ui_launch_params_t *params)
 {
     if (params)
         kit().home.set(*params);
@@ -814,7 +853,7 @@ int evo_hui_render_launch(int width, int height)
                     });
 }
 
-void evo_hui_update_list(const evo_rmlui_list_params_t *params)
+void evo_hui_update_list(const evo_ui_list_params_t *params)
 {
     if (params)
         kit().list.set(*params);
@@ -830,7 +869,7 @@ int evo_hui_render_list(int width, int height)
                     });
 }
 
-void evo_hui_update_browser(const evo_rmlui_browser_params_t *params)
+void evo_hui_update_browser(const evo_ui_browser_params_t *params)
 {
     if (params)
         kit().browser.set(*params);
@@ -846,7 +885,7 @@ int evo_hui_render_browser(int width, int height)
                     });
 }
 
-void evo_hui_update_settings(const evo_rmlui_settings_params_t *params)
+void evo_hui_update_settings(const evo_ui_settings_params_t *params)
 {
     if (params)
         kit().settings.set(*params);
@@ -877,7 +916,7 @@ void evo_hui_update_perf_hud(const evo_perf_hud_t *hud)
 int evo_hui_render_playback_osd(int width, int height)
 {
     Kit &k = kit();
-    if (!k.start() || !k.osd.can_draw(k.fonts))
+    if (!k.start())
         return 0;
     /* Over the video: no rail, no backdrop. */
     return k.render(
@@ -889,7 +928,7 @@ int evo_hui_render_playback_osd(int width, int height)
         false);
 }
 
-void evo_hui_update_subtitles(const evo_rmlui_subtitles_params_t *params)
+void evo_hui_update_subtitles(const evo_ui_subtitles_params_t *params)
 {
     if (params)
         kit().subtitles.set(*params);
@@ -907,7 +946,7 @@ int evo_hui_render_subtitles(int width, int height)
         false);
 }
 
-void evo_hui_update_mediainfo(const evo_rmlui_mediainfo_params_t *params)
+void evo_hui_update_mediainfo(const evo_ui_mediainfo_params_t *params)
 {
     if (params)
         kit().mediainfo.set(*params);
@@ -925,7 +964,7 @@ int evo_hui_render_mediainfo(int width, int height)
         false);
 }
 
-void evo_hui_update_about(const evo_rmlui_about_params_t *params)
+void evo_hui_update_about(const evo_ui_about_params_t *params)
 {
     if (params)
         kit().about.set(*params);
@@ -941,7 +980,7 @@ int evo_hui_render_about(int width, int height)
                     });
 }
 
-void evo_hui_update_changelog(const evo_rmlui_changelog_params_t *params)
+void evo_hui_update_changelog(const evo_ui_changelog_params_t *params)
 {
     if (params)
         kit().changelog.set(*params);
@@ -969,7 +1008,7 @@ int evo_hui_render_closed(int width, int height)
         false);
 }
 
-void evo_hui_update_dialog(const evo_rmlui_dialog_params_t *params)
+void evo_hui_update_dialog(const evo_ui_dialog_params_t *params)
 {
     if (params)
         kit().dialog.set(*params);
@@ -985,7 +1024,7 @@ int evo_hui_render_dialog(int width, int height)
                             });
 }
 
-void evo_hui_update_toast(const evo_rmlui_toast_params_t *params)
+void evo_hui_update_toast(const evo_ui_toast_params_t *params)
 {
     if (params)
         kit().toast.set(*params);
@@ -1001,7 +1040,7 @@ int evo_hui_render_toast(int width, int height)
                             });
 }
 
-void evo_hui_update_reader(const evo_rmlui_reader_params_t *params)
+void evo_hui_update_reader(const evo_ui_reader_params_t *params)
 {
     if (params)
         kit().reader.set(*params);
@@ -1017,7 +1056,7 @@ int evo_hui_render_reader(int width, int height)
                     });
 }
 
-void evo_hui_update_image(const evo_rmlui_image_params_t *params)
+void evo_hui_update_image(const evo_ui_image_params_t *params)
 {
     if (params)
         kit().image.set(*params);
@@ -1035,7 +1074,7 @@ int evo_hui_render_image(int width, int height)
         false);
 }
 
-void evo_hui_update_surround(const evo_rmlui_surround_params_t *params)
+void evo_hui_update_surround(const evo_ui_surround_params_t *params)
 {
     if (!params)
         return;
@@ -1132,7 +1171,7 @@ int evo_hui_render_keyboard(int width, int height)
 {
     Kit &k = kit();
     if (!k.keyboard_visible)
-        return 0; /* nothing to draw: RmlUi's keyboard is hidden too */
+        return 0; /* nothing to draw */
     return k.render_overlay(Screen::keyboard, width, height,
                             [&](float dt, hui::gfx::DrawList &list, const Context &ctx) {
                                 k.keyboard.update(dt);

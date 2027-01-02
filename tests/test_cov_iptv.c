@@ -409,8 +409,7 @@ static void tv_failures_and_conf(void)
     TEST_ASSERT(provider_iptv_pin_guide("x") == -1 && !strcmp(iptv_get_source(), ""), "no playlist: no pin");
 
     provider_iptv_set_playlist("http://p/x.m3u");
-    provider_iptv_set_bundle("http://b/ui");
-    TEST_ASSERT(!strcmp(provider_iptv_playlist_url(), "http://p/x.m3u") && !strcmp(G.bundle_url, "http://b/ui") &&
+    TEST_ASSERT(!strcmp(provider_iptv_playlist_url(), "http://p/x.m3u") &&
                 !strcmp(provider_iptv_playlist_name(), "http://p/x.m3u"), "setters");
     TEST_PASS();
 }

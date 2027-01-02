@@ -16,7 +16,7 @@
 #include "evo_favorites.h"
 #include "evo_theme.h"
 #include "evo_subtitle.h"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_boot_log.h"
 #include "evo/services/NetworkStorageService.hpp"
 
@@ -70,7 +70,6 @@ int perf_decode_fps = 0;
 int perf_render_frames = 0;
 int perf_decode_frames = 0;
 double g_gl_present_ms = 0.0;
-int show_debug_overlay = 0;
 
 int current_profile = 0;
 int playback_profile = 1;
@@ -458,9 +457,9 @@ void prospero_settings_load(void) {
     }
 }
 
-void evo_sync_rmlui_theme(void) {
+void evo_sync_ui_theme(void) {
     if (auto s = evo::Application::getInstance().getSettingsService()) {
-        s->syncThemeToRmlUi();
+        s->syncThemeToUi();
     }
 }
 
@@ -472,34 +471,28 @@ void evo_sfx_play(int kind) {
 
 /* The DEBUG OVERLAY setting drives both FPS readouts: the player pill during
  * playback and the rail pill everywhere else. It used to drive neither -
- * show_debug_overlay was never assigned and the debug document's update entry
- * point was never called, so the setting was a dead end. */
+ * the setting was never read, so it was a dead end. Both pills are kit
+ * drawn (the player OSD and the rail). */
 int evo_fps_counter_enabled(void) {
     if (auto s = evo::Application::getInstance().getSettingsService())
         return s->isDebugOverlayEnabled() ? 1 : 0;
     return 0;
 }
 
-void evo_sync_rmlui_nav(int section, int rail_focused, int rail_index, int visible) {
-    if (!evo_rmlui_is_initialized()) return;
-    evo_rmlui_nav_params_t nav;
+void evo_sync_ui_nav(int section, int rail_focused, int rail_index, int visible) {
+    if (!evo_ui_is_initialized()) return;
+    evo_ui_nav_params_t nav;
     nav.active_section = section;
     nav.rail_focused   = rail_focused;
     nav.cursor_index   = rail_focused ? rail_index : section;
     nav.visible        = visible;
     nav.fps            = perf_render_fps;
     nav.show_fps       = evo_fps_counter_enabled();
-    /* Read here rather than threaded through evo_sync_rmlui_nav's signature and
+    /* Read here rather than threaded through evo_sync_ui_nav's signature and
      * every caller: the banner is a property of the process, not of whichever
      * screen happens to be syncing the rail. Stubs to "open" off-device. */
     nav.storage_locked = evo_jailbreak_is_open() ? 0 : 1;
-    evo_rmlui_update_nav(&nav);
-}
-
-void draw_video_frame_to_fb(uint32_t *fb, int x, int y, int max_w, int max_h) {
-    (void)x; (void)y; (void)max_w; (void)max_h;
-    // When GL quad is active, drawing to fb is bypassed or handled via GL quad blit
-    if (!fb) return;
+    evo_ui_update_nav(&nav);
 }
 
 // C Screen router adapters

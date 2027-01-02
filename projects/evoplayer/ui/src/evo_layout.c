@@ -2,11 +2,11 @@
  * evo_layout — the geometry helpers that outlived the immediate-mode screen
  * renderer.
  *
- * When the RmlUi migration retired ui/src/evo_screens.c and ui/src/evo_chrome.c
- * (#44), a handful of pure layout functions still had callers on BOTH paths:
- * main.c fills the RmlUi params from `evo_*_model` structs and needs the same
- * capacity / wrap-width / grid-sync maths the SDF screens used, so the cursor
- * and the DOM stay in step. Those functions live here now; nothing in this
+ * When the move to retained UI screens retired ui/src/evo_screens.c and
+ * ui/src/evo_chrome.c (#44), a handful of pure layout functions still had
+ * callers: main.c fills the screen params from `evo_*_model` structs and needs
+ * the same capacity / wrap-width / grid-sync maths the SDF screens used, so the
+ * cursor and the screen stay in step. Those functions live here now; nothing in this
  * file draws.
  */
 #include "evo_chrome.h"

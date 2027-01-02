@@ -9,7 +9,7 @@
 #include "ui/glyphs.hpp"
 #include "ui/widgets.hpp"
 
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 
 #include <algorithm>
 #include <cmath>
@@ -994,13 +994,13 @@ void draw_sub_look(DrawList &list, const Context &ctx, const Rect &box, const Se
         ui::text(list, face, l, cx, y, sz, ink_color, Align::center);
     };
 
-    if (pv.kind == EVO_RMLUI_PREVIEW_SUB2_SIZE || pv.kind == EVO_RMLUI_PREVIEW_SUB2_BACKGROUND)
+    if (pv.kind == EVO_UI_PREVIEW_SUB2_SIZE || pv.kind == EVO_UI_PREVIEW_SUB2_BACKGROUND)
     {
         /* The second line in its default yellow, 0.85x like the OSD draws it. */
         const Color sec_ink = Color::rgb(0xffe14d);
-        const float sz2_base = (pv.kind == EVO_RMLUI_PREVIEW_SUB2_SIZE) ? kSize[std::min(i, 3)] : kSize[1];
+        const float sz2_base = (pv.kind == EVO_UI_PREVIEW_SUB2_SIZE) ? kSize[std::min(i, 3)] : kSize[1];
         const float sz2 = sz2_base * 0.85f;
-        const int bg2 = (pv.kind == EVO_RMLUI_PREVIEW_SUB2_BACKGROUND) ? std::min(i, 3) : 0;
+        const int bg2 = (pv.kind == EVO_UI_PREVIEW_SUB2_BACKGROUND) ? std::min(i, 3) : 0;
 
         const float l1_y = frame.y + frame.h - 20.0f;
         /* Clear of the main line's box whatever size the second line is. */
@@ -1015,9 +1015,9 @@ void draw_sub_look(DrawList &list, const Context &ctx, const Rect &box, const Se
         Color ink = kWhite;
         float lift = 0.0f;
         int bg = 0;
-        if (pv.kind == EVO_RMLUI_PREVIEW_SUB_SIZE) fsize = kSize[std::min(i, 3)];
-        else if (pv.kind == EVO_RMLUI_PREVIEW_SUB_TEXT_COLOUR) ink = Color::rgb(kInk[std::min(i, 3)]);
-        else if (pv.kind == EVO_RMLUI_PREVIEW_SUB_LIFT) lift = kLift[std::min(i, 2)];
+        if (pv.kind == EVO_UI_PREVIEW_SUB_SIZE) fsize = kSize[std::min(i, 3)];
+        else if (pv.kind == EVO_UI_PREVIEW_SUB_TEXT_COLOUR) ink = Color::rgb(kInk[std::min(i, 3)]);
+        else if (pv.kind == EVO_UI_PREVIEW_SUB_LIFT) lift = kLift[std::min(i, 2)];
         else bg = std::min(i, 3);
 
         const char *line = "You were right about the lighthouse.";
@@ -2899,144 +2899,144 @@ void draw_settings_preview(DrawList &list, const Context &ctx, const Rect &box, 
 {
     switch (pv.kind)
     {
-    case EVO_RMLUI_PREVIEW_DEEP_BLACKS:
+    case EVO_UI_PREVIEW_DEEP_BLACKS:
         draw_deep_blacks(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_UPSCALING:
+    case EVO_UI_PREVIEW_UPSCALING:
         draw_upscaling(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_AI_NETWORK:
+    case EVO_UI_PREVIEW_AI_NETWORK:
         draw_ai_network(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_HDR:
+    case EVO_UI_PREVIEW_HDR:
         draw_hdr(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_MOTION:
+    case EVO_UI_PREVIEW_MOTION:
         draw_motion(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_REFRESH:
+    case EVO_UI_PREVIEW_REFRESH:
         draw_refresh(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_MATCH_RATE:
+    case EVO_UI_PREVIEW_MATCH_RATE:
         draw_match_rate(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_ASPECT:
+    case EVO_UI_PREVIEW_ASPECT:
         draw_aspect(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_SUB_AUTO:
+    case EVO_UI_PREVIEW_SUB_AUTO:
         draw_sub_auto(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_SUB_FONT:
+    case EVO_UI_PREVIEW_SUB_FONT:
         draw_sub_font(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_SUB_POS:
+    case EVO_UI_PREVIEW_SUB_POS:
         draw_sub_pos(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_SUB_COLOUR:
+    case EVO_UI_PREVIEW_SUB_COLOUR:
         draw_sub_colour(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_SUB_SIZE:
-    case EVO_RMLUI_PREVIEW_SUB_TEXT_COLOUR:
-    case EVO_RMLUI_PREVIEW_SUB_LIFT:
-    case EVO_RMLUI_PREVIEW_SUB_BACKGROUND:
-    case EVO_RMLUI_PREVIEW_SUB2_SIZE:
-    case EVO_RMLUI_PREVIEW_SUB2_BACKGROUND:
+    case EVO_UI_PREVIEW_SUB_SIZE:
+    case EVO_UI_PREVIEW_SUB_TEXT_COLOUR:
+    case EVO_UI_PREVIEW_SUB_LIFT:
+    case EVO_UI_PREVIEW_SUB_BACKGROUND:
+    case EVO_UI_PREVIEW_SUB2_SIZE:
+    case EVO_UI_PREVIEW_SUB2_BACKGROUND:
         draw_sub_look(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_THEME:
+    case EVO_UI_PREVIEW_THEME:
         draw_theme(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_LIGHTBAR:
+    case EVO_UI_PREVIEW_LIGHTBAR:
         draw_lightbar(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_CHANNELS:
+    case EVO_UI_PREVIEW_CHANNELS:
         draw_channels(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_PASSTHROUGH:
+    case EVO_UI_PREVIEW_PASSTHROUGH:
         draw_passthrough(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_SURROUND:
+    case EVO_UI_PREVIEW_SURROUND:
         draw_surround(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_RESUME:
+    case EVO_UI_PREVIEW_RESUME:
         draw_resume(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_DECODER:
+    case EVO_UI_PREVIEW_DECODER:
         draw_decoder(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_NAV_SOUNDS:
+    case EVO_UI_PREVIEW_NAV_SOUNDS:
         draw_nav_sounds(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_FOLDERS_FIRST:
+    case EVO_UI_PREVIEW_FOLDERS_FIRST:
         draw_folders_first(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_KEYBOARD:
+    case EVO_UI_PREVIEW_KEYBOARD:
         draw_keyboard(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_ASK_STREAM:
+    case EVO_UI_PREVIEW_ASK_STREAM:
         draw_ask_stream(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_DEBUG_OVERLAY:
+    case EVO_UI_PREVIEW_DEBUG_OVERLAY:
         draw_debug_overlay(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_PORT:
+    case EVO_UI_PREVIEW_PORT:
         draw_port(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_REPORT:
+    case EVO_UI_PREVIEW_REPORT:
         draw_report(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_UPMIX:
+    case EVO_UI_PREVIEW_UPMIX:
         draw_upmix(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_PHONE_AUDIO:
+    case EVO_UI_PREVIEW_PHONE_AUDIO:
         draw_phone_audio(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_PHONE_CAST:
+    case EVO_UI_PREVIEW_PHONE_CAST:
         draw_phone_cast(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_CAST_PLAYER:
+    case EVO_UI_PREVIEW_CAST_PLAYER:
         draw_cast_player(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_YT_LINK:
+    case EVO_UI_PREVIEW_YT_LINK:
         draw_yt_link(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_SKIP_SEGMENTS:
+    case EVO_UI_PREVIEW_SKIP_SEGMENTS:
         draw_skip_segments(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_HDR_PEAK:
+    case EVO_UI_PREVIEW_HDR_PEAK:
         draw_hdr_peak(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_AUDIO_LANGUAGE:
+    case EVO_UI_PREVIEW_AUDIO_LANGUAGE:
         draw_audio_language(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_SUB_LANGUAGE:
+    case EVO_UI_PREVIEW_SUB_LANGUAGE:
         draw_sub_language(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_VOLUME_BOOST:
+    case EVO_UI_PREVIEW_VOLUME_BOOST:
         draw_volume_boost(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_AUDIO_DELAY:
+    case EVO_UI_PREVIEW_AUDIO_DELAY:
         draw_audio_delay(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_NETWORK_BUFFER:
+    case EVO_UI_PREVIEW_NETWORK_BUFFER:
         draw_network_buffer(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_DEV_TOOLS:
+    case EVO_UI_PREVIEW_DEV_TOOLS:
         draw_dev_tools(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_CONSOLE:
+    case EVO_UI_PREVIEW_CONSOLE:
         draw_console(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_MEMORY:
+    case EVO_UI_PREVIEW_MEMORY:
         draw_memory(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_UPDATE:
+    case EVO_UI_PREVIEW_UPDATE:
         draw_update(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_QUIT:
+    case EVO_UI_PREVIEW_QUIT:
         draw_quit(list, ctx, box, pv);
         break;
-    case EVO_RMLUI_PREVIEW_WEB:
+    case EVO_UI_PREVIEW_WEB:
         draw_web(list, ctx, box, pv);
         break;
     default: /* INFO and every kind that has no drawing yet */

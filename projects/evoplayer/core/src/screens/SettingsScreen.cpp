@@ -2,7 +2,7 @@
 #include "evo/HomePrefs.hpp"
 #include "evo/Application.hpp"
 #include "evo/services/CastService.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_toast.h"
 #include "evo_websub.h"
@@ -142,113 +142,113 @@ struct SettingDef {
     int         opt_current;
     const char* opt_label[kMaxOptions];
     bool        disabled;   /* depends on another setting: dimmed, Cross does nothing */
-    int         preview;    /* EVO_RMLUI_PREVIEW_* (#158) */
+    int         preview;    /* EVO_UI_PREVIEW_* (#158) */
     const char* benefit;    /* plain words, shown in the preview card */
 };
 
 struct PreviewSpec { SettingKey key; int kind; const char* benefit; };
 const PreviewSpec kPreviews[] = {
-    {SettingKey::StartScreen, EVO_RMLUI_PREVIEW_INFO, "Pick Home or a configured provider to open when EVO starts."},
-    {SettingKey::HomeHero, EVO_RMLUI_PREVIEW_INFO, "Show the most recent video at the top of Home."},
-    {SettingKey::HomeRecent, EVO_RMLUI_PREVIEW_INFO, "Show the Jump Back In row on Home."},
-    {SettingKey::HomeShortcut1, EVO_RMLUI_PREVIEW_INFO, "Choose the first optional tile in the Home library."},
-    {SettingKey::HomeShortcut2, EVO_RMLUI_PREVIEW_INFO, "Choose the second optional tile in the Home library."},
-    {SettingKey::DefaultAspect, EVO_RMLUI_PREVIEW_ASPECT,
+    {SettingKey::StartScreen, EVO_UI_PREVIEW_INFO, "Pick Home or a configured provider to open when EVO starts."},
+    {SettingKey::HomeHero, EVO_UI_PREVIEW_INFO, "Show the most recent video at the top of Home."},
+    {SettingKey::HomeRecent, EVO_UI_PREVIEW_INFO, "Show the Jump Back In row on Home."},
+    {SettingKey::HomeShortcut1, EVO_UI_PREVIEW_INFO, "Choose the first optional tile in the Home library."},
+    {SettingKey::HomeShortcut2, EVO_UI_PREVIEW_INFO, "Choose the second optional tile in the Home library."},
+    {SettingKey::DefaultAspect, EVO_UI_PREVIEW_ASPECT,
      "Sets how video fills the screen: fit keeps its shape, fill crops the edges, stretch fills the screen and distorts."},
-    {SettingKey::ResumePlayback, EVO_RMLUI_PREVIEW_RESUME, "Picks a film up where you stopped instead of from the start."},
-    {SettingKey::AutoPlayNext, EVO_RMLUI_PREVIEW_INFO,
+    {SettingKey::ResumePlayback, EVO_UI_PREVIEW_RESUME, "Picks a film up where you stopped instead of from the start."},
+    {SettingKey::AutoPlayNext, EVO_UI_PREVIEW_INFO,
      "When a file ends, the next one in its folder starts, so a series plays episode after episode. Media servers play their next episode."},
-    {SettingKey::SkipSegments, EVO_RMLUI_PREVIEW_SKIP_SEGMENTS,
+    {SettingKey::SkipSegments, EVO_UI_PREVIEW_SKIP_SEGMENTS,
      "Off never offers a skip. Ask shows a Skip button during an intro or credits and Triangle presses it. Auto skips by itself once and says so."},
-    {SettingKey::VideoDecoder, EVO_RMLUI_PREVIEW_DECODER,
+    {SettingKey::VideoDecoder, EVO_UI_PREVIEW_DECODER,
      "Hardware decoding is smoother and cooler. Software is for odd formats."},
-    {SettingKey::Upscaling, EVO_RMLUI_PREVIEW_UPSCALING,
+    {SettingKey::Upscaling, EVO_UI_PREVIEW_UPSCALING,
      "Auto picks AI for recognized anime and Sharp for other videos."},
-    {SettingKey::DeepBlacks, EVO_RMLUI_PREVIEW_DEEP_BLACKS,
+    {SettingKey::DeepBlacks, EVO_UI_PREVIEW_DEEP_BLACKS,
      "Dark scenes look deeper instead of washed out. Best on OLED and HDR screens."},
-    {SettingKey::AiNetwork, EVO_RMLUI_PREVIEW_AI_NETWORK,
+    {SettingKey::AiNetwork, EVO_UI_PREVIEW_AI_NETWORK,
      "A bigger network gives a sharper picture but is heavier. Maximum is for PS5 Pro. Live action is made for films and real footage."},
-    {SettingKey::AiRestore, EVO_RMLUI_PREVIEW_AI_NETWORK,
+    {SettingKey::AiRestore, EVO_UI_PREVIEW_AI_NETWORK,
      "Cleans blur, ringing and compression noise from anime before the AI upscale (Anime4K Restore, mpv's Mode A). Costs about as much GPU as the Large network."},
-    {SettingKey::MotionSmoothing, EVO_RMLUI_PREVIEW_MOTION,
+    {SettingKey::MotionSmoothing, EVO_UI_PREVIEW_MOTION,
      "Pans and sports look fluid. Films can look too smooth, and fast motion can show haloes."},
-    {SettingKey::RefreshRate, EVO_RMLUI_PREVIEW_REFRESH,
+    {SettingKey::RefreshRate, EVO_UI_PREVIEW_REFRESH,
      "24 fps film plays more evenly on a 120 Hz output. The TV goes black briefly on each switch."},
-    {SettingKey::MatchVideoRate, EVO_RMLUI_PREVIEW_MATCH_RATE,
+    {SettingKey::MatchVideoRate, EVO_UI_PREVIEW_MATCH_RATE,
      "Outputs the video's own rate (24p or 50 Hz) so motion has no judder."},
-    {SettingKey::HdrOutput, EVO_RMLUI_PREVIEW_HDR,
+    {SettingKey::HdrOutput, EVO_UI_PREVIEW_HDR,
      "Highlights like the sun and lamps get brighter without clipping. Needs an HDR10 TV."},
-    {SettingKey::HdrPeak, EVO_RMLUI_PREVIEW_HDR_PEAK,
+    {SettingKey::HdrPeak, EVO_UI_PREVIEW_HDR_PEAK,
      "Fits bright HDR films to your TV's real peak, shot by shot for Dolby Vision, instead of leaving it to the TV. Set your TV's peak (about 1500 nits for an LG G5) and turn its dynamic tone mapping off."},
-    {SettingKey::AudioLanguage, EVO_RMLUI_PREVIEW_AUDIO_LANGUAGE,
+    {SettingKey::AudioLanguage, EVO_UI_PREVIEW_AUDIO_LANGUAGE,
      "The audio track a film starts with when it has several languages. Auto takes the first one."},
-    {SettingKey::SubtitleLanguage, EVO_RMLUI_PREVIEW_SUB_LANGUAGE,
+    {SettingKey::SubtitleLanguage, EVO_UI_PREVIEW_SUB_LANGUAGE,
      "The subtitles chosen when a film opens: embedded tracks first, then online subtitles from your Stremio addons. Forced (signs only) tracks are only picked when the audio is already in your language."},
-    {SettingKey::VolumeBoost, EVO_RMLUI_PREVIEW_VOLUME_BOOST,
+    {SettingKey::VolumeBoost, EVO_UI_PREVIEW_VOLUME_BOOST,
      "Makes quiet files louder. Very loud passages are cut off cleanly instead of wrapping into noise. Has no effect on Dolby/DTS passthrough."},
-    {SettingKey::AudioDelay, EVO_RMLUI_PREVIEW_AUDIO_DELAY,
+    {SettingKey::AudioDelay, EVO_UI_PREVIEW_AUDIO_DELAY,
      "Shifts sound against picture to fix lip-sync on a TV, soundbar or Bluetooth speaker. Positive = sound later."},
-    {SettingKey::NetworkBuffer, EVO_RMLUI_PREVIEW_NETWORK_BUFFER,
+    {SettingKey::NetworkBuffer, EVO_UI_PREVIEW_NETWORK_BUFFER,
      "How far ahead network streams load. A bigger buffer rides out Wi-Fi drops but uses more memory, and very high bitrate files get less than you pick. Applies from the next file."},
-    {SettingKey::OutputChannels, EVO_RMLUI_PREVIEW_CHANNELS,
+    {SettingKey::OutputChannels, EVO_UI_PREVIEW_CHANNELS,
      "Stereo mixes 5.1 and 7.1 down to two speakers or headphones."},
-    {SettingKey::StereoUpmix, EVO_RMLUI_PREVIEW_UPMIX,
+    {SettingKey::StereoUpmix, EVO_UI_PREVIEW_UPMIX,
      "Extracts ambient sound and expands stereo tracks across your surround speakers (quadraphonic 4.0). Requires Output Channels set to Auto."},
-    {SettingKey::AudioPassthrough, EVO_RMLUI_PREVIEW_PASSTHROUGH,
+    {SettingKey::AudioPassthrough, EVO_UI_PREVIEW_PASSTHROUGH,
      "Sends Dolby and DTS untouched to your receiver over HDMI."},
-    {SettingKey::PhoneSpeaker, EVO_RMLUI_PREVIEW_PHONE_AUDIO,
+    {SettingKey::PhoneSpeaker, EVO_UI_PREVIEW_PHONE_AUDIO,
      "Plays in-movie phone conversations and telephone voices through your DualSense controller speaker, just like in games."},
-    {SettingKey::SurroundTest, EVO_RMLUI_PREVIEW_SURROUND,
+    {SettingKey::SurroundTest, EVO_UI_PREVIEW_SURROUND,
      "Plays a tone through each speaker so you can check your layout."},
-    {SettingKey::NavigationSounds, EVO_RMLUI_PREVIEW_NAV_SOUNDS, "A soft click when you move and press buttons."},
-    {SettingKey::AutoSubtitles, EVO_RMLUI_PREVIEW_SUB_AUTO, "Loads subtitles on its own when a file has them."},
-    {SettingKey::SubtitleFont, EVO_RMLUI_PREVIEW_SUB_FONT, "Picks the typeface for on-screen subtitles."},
-    {SettingKey::SubtitleSize, EVO_RMLUI_PREVIEW_SUB_SIZE,
+    {SettingKey::NavigationSounds, EVO_UI_PREVIEW_NAV_SOUNDS, "A soft click when you move and press buttons."},
+    {SettingKey::AutoSubtitles, EVO_UI_PREVIEW_SUB_AUTO, "Loads subtitles on its own when a file has them."},
+    {SettingKey::SubtitleFont, EVO_UI_PREVIEW_SUB_FONT, "Picks the typeface for on-screen subtitles."},
+    {SettingKey::SubtitleSize, EVO_UI_PREVIEW_SUB_SIZE,
      "How big the main subtitle line is. The size button in the player's subtitle menu changes it for one session."},
-    {SettingKey::SubtitleColour, EVO_RMLUI_PREVIEW_SUB_TEXT_COLOUR,
+    {SettingKey::SubtitleColour, EVO_UI_PREVIEW_SUB_TEXT_COLOUR,
      "The colour of the main subtitle line. Picture subtitles (Blu-ray, DVD) keep their own colours."},
-    {SettingKey::SubtitlePosition, EVO_RMLUI_PREVIEW_SUB_LIFT,
+    {SettingKey::SubtitlePosition, EVO_UI_PREVIEW_SUB_LIFT,
      "Raises subtitles from the bottom, for TVs that cut the edge or films with text low in the frame."},
-    {SettingKey::SubtitleBackground, EVO_RMLUI_PREVIEW_SUB_BACKGROUND,
+    {SettingKey::SubtitleBackground, EVO_UI_PREVIEW_SUB_BACKGROUND,
      "What sits behind the text so it stays readable on bright scenes. Subtitles burned into a server transcode are part of the picture and cannot change."},
-    {SettingKey::SecondarySize, EVO_RMLUI_PREVIEW_SUB2_SIZE,
+    {SettingKey::SecondarySize, EVO_UI_PREVIEW_SUB2_SIZE,
      "How big the second subtitle line is. Triangle on the second track in the player's subtitle menu changes it for one session."},
-    {SettingKey::SecondaryColour, EVO_RMLUI_PREVIEW_SUB_COLOUR, "A different colour keeps the two lines apart."},
-    {SettingKey::SecondaryPosition, EVO_RMLUI_PREVIEW_SUB_POS,
+    {SettingKey::SecondaryColour, EVO_UI_PREVIEW_SUB_COLOUR, "A different colour keeps the two lines apart."},
+    {SettingKey::SecondaryPosition, EVO_UI_PREVIEW_SUB_POS,
      "Where the second line of dialogue goes when two tracks are shown."},
-    {SettingKey::SecondaryBackground, EVO_RMLUI_PREVIEW_SUB2_BACKGROUND,
+    {SettingKey::SecondaryBackground, EVO_UI_PREVIEW_SUB2_BACKGROUND,
      "What sits behind the text so it stays readable on bright scenes. Subtitles burned into a server transcode are part of the picture and cannot change."},
-    {SettingKey::Theme, EVO_RMLUI_PREVIEW_THEME, "Changes the colours of the whole app."},
-    {SettingKey::Lightbar, EVO_RMLUI_PREVIEW_LIGHTBAR, "The DualSense light follows the theme accent."},
-    {SettingKey::FoldersFirst, EVO_RMLUI_PREVIEW_FOLDERS_FIRST, "Lists folders above files in the USB browser."},
-    {SettingKey::KeyboardInput, EVO_RMLUI_PREVIEW_KEYBOARD,
+    {SettingKey::Theme, EVO_UI_PREVIEW_THEME, "Changes the colours of the whole app."},
+    {SettingKey::Lightbar, EVO_UI_PREVIEW_LIGHTBAR, "The DualSense light follows the theme accent."},
+    {SettingKey::FoldersFirst, EVO_UI_PREVIEW_FOLDERS_FIRST, "Lists folders above files in the USB browser."},
+    {SettingKey::KeyboardInput, EVO_UI_PREVIEW_KEYBOARD,
      "The virtual keyboard is drawn by EVO. The native one is the PS5 system keyboard."},
-    {SettingKey::PhonePort, EVO_RMLUI_PREVIEW_PORT,
+    {SettingKey::PhonePort, EVO_UI_PREVIEW_PORT,
      "EVO checks the port is free before it saves it. If it is busy at start-up, EVO tries the next nine and shows the one it got."},
-    {SettingKey::PhoneCast, EVO_RMLUI_PREVIEW_PHONE_CAST,
+    {SettingKey::PhoneCast, EVO_UI_PREVIEW_PHONE_CAST,
      "Allows casting YouTube from your phone directly to EVO Player (DIAL receiver on port 8765)."},
-    {SettingKey::CastNativePlayer, EVO_RMLUI_PREVIEW_CAST_PLAYER,
+    {SettingKey::CastNativePlayer, EVO_UI_PREVIEW_CAST_PLAYER,
      "Plays YouTube casts in EVO Player, full length up to 1080p60, instead of the 720p WebKit browser."},
-    {SettingKey::YouTubeLink, EVO_RMLUI_PREVIEW_YT_LINK,
+    {SettingKey::YouTubeLink, EVO_UI_PREVIEW_YT_LINK,
      "Paste or type a YouTube link (or use the phone page) and EVO plays the whole video, up to 1080p60."},
-    {SettingKey::AskStream, EVO_RMLUI_PREVIEW_ASK_STREAM,
+    {SettingKey::AskStream, EVO_UI_PREVIEW_ASK_STREAM,
      "Lets you choose the format and quality each time you open a live channel."},
-    {SettingKey::ReportProblem, EVO_RMLUI_PREVIEW_REPORT,
+    {SettingKey::ReportProblem, EVO_UI_PREVIEW_REPORT,
      "The report has EVO's log, version and settings. Passwords and tokens are taken out."},
-    {SettingKey::ReportLastRun, EVO_RMLUI_PREVIEW_REPORT,
+    {SettingKey::ReportLastRun, EVO_UI_PREVIEW_REPORT,
      "The log of the run before this one. Use it when EVO crashed or froze and you reopened it."},
-    {SettingKey::AddonAutoPick, EVO_RMLUI_PREVIEW_ASK_STREAM,
+    {SettingKey::AddonAutoPick, EVO_UI_PREVIEW_ASK_STREAM,
      "Plays the best source at once: Remux and high bitrate, Dolby Vision or HDR, already cached on your debrid service. The full list is in OPTIONS on the title."},
-    {SettingKey::DebugOverlay, EVO_RMLUI_PREVIEW_DEBUG_OVERLAY, "Shows live performance numbers on screen."},
-    {SettingKey::DeveloperTools, EVO_RMLUI_PREVIEW_DEV_TOOLS, "System diagnostics and performance stats."},
-    {SettingKey::ConsoleModel, EVO_RMLUI_PREVIEW_CONSOLE,
+    {SettingKey::DebugOverlay, EVO_UI_PREVIEW_DEBUG_OVERLAY, "Shows live performance numbers on screen."},
+    {SettingKey::DeveloperTools, EVO_UI_PREVIEW_DEV_TOOLS, "System diagnostics and performance stats."},
+    {SettingKey::ConsoleModel, EVO_UI_PREVIEW_CONSOLE,
      "The console EVO detected. Some features, like Maximum AI upscaling, need a PS5 Pro."},
-    {SettingKey::MemoryMode, EVO_RMLUI_PREVIEW_MEMORY,
+    {SettingKey::MemoryMode, EVO_UI_PREVIEW_MEMORY,
      "How much GPU memory EVO was given. EVO asks for the Pro memory mode, so a PS5 Pro gives it about 1.2 GiB more. A base PS5 shows Standard, the normal amount."},
-    {SettingKey::SoftwareUpdate, EVO_RMLUI_PREVIEW_UPDATE,
+    {SettingKey::SoftwareUpdate, EVO_UI_PREVIEW_UPDATE,
      "Checks GitHub for a newer EVO. It downloads only after you say so, checks the file against GitHub's checksum, and replaces the installed image just once, when you confirm. EVO then closes; open it again from the Games row."},
-    {SettingKey::QuitEvo, EVO_RMLUI_PREVIEW_QUIT, "Releases everything, then close EVO from the switcher."},
-    {SettingKey::WebBrowser, EVO_RMLUI_PREVIEW_WEB,
+    {SettingKey::QuitEvo, EVO_UI_PREVIEW_QUIT, "Releases everything, then close EVO from the switcher."},
+    {SettingKey::WebBrowser, EVO_UI_PREVIEW_WEB,
      "Enables the built-in Prospero Web browser section on the navigation rail. Unfinished experimental feature."},
 };
 
@@ -307,7 +307,7 @@ constexpr SectionSpec makeSection(const char* title, const char* subtitle, const
     return {title, subtitle, name, screen, keys, static_cast<int>(N)};
 }
 
-/* Order here is the sidebar order in settings.rml (sb-0 .. sb-4). */
+/* Order here is the settings sidebar order (sb-0 .. sb-4). */
 const SectionSpec kSections[] = {
     makeSection("Video & Display", "DECODER, UPSCALING, 120 HZ & HDR",
                 "SettingsPlaybackScreen", ScreenId::SettingsPlayback, kVideoKeys),
@@ -338,7 +338,7 @@ SettingDef toggleDef(SettingKey key, const char* title, const char* detail,
                      const char* icon, bool on) {
     SettingDef d{};
     d.key = key; d.title = title; d.detail = detail; d.icon = icon;
-    d.kind = EVO_RMLUI_ROW_TOGGLE; d.toggle_on = on; d.badge = "";
+    d.kind = EVO_UI_ROW_TOGGLE; d.toggle_on = on; d.badge = "";
     return d;
 }
 
@@ -346,7 +346,7 @@ SettingDef actionDef(SettingKey key, const char* title, const char* detail,
                      const char* icon, const char* badge) {
     SettingDef d{};
     d.key = key; d.title = title; d.detail = detail; d.icon = icon;
-    d.kind = EVO_RMLUI_ROW_ACTION; d.badge = badge;
+    d.kind = EVO_UI_ROW_ACTION; d.badge = badge;
     return d;
 }
 
@@ -355,13 +355,13 @@ SettingDef valueDef(SettingKey key, const char* title, const char* detail,
                     const char* icon, int count, int current) {
     SettingDef d{};
     d.key = key; d.title = title; d.detail = detail; d.icon = icon;
-    d.kind = EVO_RMLUI_ROW_VALUE; d.badge = "";
+    d.kind = EVO_UI_ROW_VALUE; d.badge = "";
     d.opt_count = count; d.opt_current = current;
     return d;
 }
 
-void fillPortPreview(evo_rmlui_settings_row_t& row);
-void fillReportPreview(evo_rmlui_settings_row_t& row, bool lastRun);
+void fillPortPreview(evo_ui_settings_row_t& row);
+void fillReportPreview(evo_ui_settings_row_t& row, bool lastRun);
 
 SettingDef makeDef(SettingKey key, ISettingsService* settings) {
     SettingDef d{};
@@ -974,7 +974,7 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
     }
 
     /* A collapsed VALUE row shows its current choice as the badge. */
-    if (d.kind == EVO_RMLUI_ROW_VALUE) {
+    if (d.kind == EVO_UI_ROW_VALUE) {
         const int c = d.opt_current;
         d.badge = (c >= 0 && c < d.opt_count && d.opt_label[c]) ? d.opt_label[c] : "";
     }
@@ -996,7 +996,7 @@ int buildPluginDefs(SettingDef* d) {
         e.title = "MARKETPLACE";
         e.detail = "BROWSE, INSTALL, UPDATE AND REMOVE PLUGINS";
         e.icon = "../icons/icon_wand_sparkles.png";
-        e.kind = EVO_RMLUI_ROW_ACTION;
+        e.kind = EVO_UI_ROW_ACTION;
         /* an action row has no badge in the kit: the update count goes in its text */
         static char s_updDetail[96];
         const int upd = pluginMarketUpdateCount();
@@ -1004,7 +1004,7 @@ int buildPluginDefs(SettingDef* d) {
                       "%d UPDATES READY  -  PRESS X", upd);
         if (upd > 0) e.detail = s_updDetail;
         e.badge = "";
-        e.preview = EVO_RMLUI_PREVIEW_INFO;
+        e.preview = EVO_UI_PREVIEW_INFO;
         e.benefit = "Plugins from the EVO plugin catalog: subtitle sites, sources, a sleep timer and more.";
         d[0] = e;
     }
@@ -1015,7 +1015,7 @@ int buildPluginDefs(SettingDef* d) {
         e.title = "NO PLUGINS INSTALLED";
         e.detail = "GET ONE FROM THE MARKETPLACE ABOVE";
         e.icon = "../icons/icon_wand_sparkles.png";
-        e.kind = EVO_RMLUI_ROW_ACTION;
+        e.kind = EVO_UI_ROW_ACTION;
         e.badge = "";
         e.disabled = true;
         d[0] = e;
@@ -1041,13 +1041,13 @@ int buildPluginDefs(SettingDef* d) {
         e.icon = p.icon_path[0] ? p.icon_path : "../icons/icon_wand_sparkles.png";
         e.badge = "";
         if (p.state == EVO_PLUGIN_STATE_INVALID) {
-            e.kind = EVO_RMLUI_ROW_ACTION;
+            e.kind = EVO_UI_ROW_ACTION;
             e.disabled = true;
         } else {
-            e.kind = EVO_RMLUI_ROW_TOGGLE;
+            e.kind = EVO_UI_ROW_TOGGLE;
             e.toggle_on = p.enabled != 0;
         }
-        e.preview = EVO_RMLUI_PREVIEW_INFO;
+        e.preview = EVO_UI_PREVIEW_INFO;
         e.benefit = p.description[0] ? p.description : p.name;
         d[i] = e;
     }
@@ -1070,7 +1070,7 @@ int buildSlots(const SettingDef* d, int n, int expanded, DisplaySlot* out) {
     int m = 0;
     for (int i = 0; i < n && m < kMaxSlots; ++i) {
         out[m].def = i; out[m].opt = -1; ++m;
-        if (i == expanded && d[i].kind == EVO_RMLUI_ROW_VALUE && !d[i].disabled) {
+        if (i == expanded && d[i].kind == EVO_UI_ROW_VALUE && !d[i].disabled) {
             for (int o = 0; o < d[i].opt_count && m < kMaxSlots; ++o) {
                 out[m].def = i; out[m].opt = o; ++m;
             }
@@ -1081,7 +1081,7 @@ int buildSlots(const SettingDef* d, int n, int expanded, DisplaySlot* out) {
 
 /* Fills the params for one section. cursor < 0 = the sidebar owns the cursor,
  * so nothing in the detail pane is highlighted. */
-int fillSection(int section, int expanded, int cursor, evo_rmlui_settings_params_t& p) {
+int fillSection(int section, int expanded, int cursor, evo_ui_settings_params_t& p) {
     SettingDef d[kMaxDefs];
     DisplaySlot all_slots[kMaxSlots];
     const int n = buildSectionDefs(section, d);
@@ -1093,26 +1093,26 @@ int fillSection(int section, int expanded, int cursor, evo_rmlui_settings_params
     }
 
     int window_start = 0;
-    if (total > EVO_RMLUI_SETTINGS_ROWS) {
+    if (total > EVO_UI_SETTINGS_ROWS) {
         if (cursor >= 0) {
-            window_start = cursor - (EVO_RMLUI_SETTINGS_ROWS / 2);
-            if (window_start + EVO_RMLUI_SETTINGS_ROWS > total)
-                window_start = total - EVO_RMLUI_SETTINGS_ROWS;
+            window_start = cursor - (EVO_UI_SETTINGS_ROWS / 2);
+            if (window_start + EVO_UI_SETTINGS_ROWS > total)
+                window_start = total - EVO_UI_SETTINGS_ROWS;
             if (window_start < 0)
                 window_start = 0;
         }
     }
-    const int visible_count = (total < EVO_RMLUI_SETTINGS_ROWS) ? total : EVO_RMLUI_SETTINGS_ROWS;
+    const int visible_count = (total < EVO_UI_SETTINGS_ROWS) ? total : EVO_UI_SETTINGS_ROWS;
 
     for (int i = 0; i < visible_count; ++i) {
         const int slot_idx = window_start + i;
         const SettingDef& def = d[all_slots[slot_idx].def];
         const int opt = all_slots[slot_idx].opt;
-        evo_rmlui_settings_row_t& row = p.rows[i];
+        evo_ui_settings_row_t& row = p.rows[i];
         row.preview = def.preview;
         row.benefit = def.benefit ? def.benefit : "";
-        row.choice_count = (def.kind == EVO_RMLUI_ROW_VALUE) ? def.opt_count : 0;
-        if (row.choice_count > EVO_RMLUI_PREVIEW_CHOICES) row.choice_count = EVO_RMLUI_PREVIEW_CHOICES;
+        row.choice_count = (def.kind == EVO_UI_ROW_VALUE) ? def.opt_count : 0;
+        if (row.choice_count > EVO_UI_PREVIEW_CHOICES) row.choice_count = EVO_UI_PREVIEW_CHOICES;
         for (int c = 0; c < row.choice_count; ++c) row.choice[c] = def.opt_label[c];
         if (def.key == SettingKey::Theme) {
             for (int c = 0; c < row.choice_count; ++c) {
@@ -1123,7 +1123,7 @@ int fillSection(int section, int expanded, int cursor, evo_rmlui_settings_params
                 row.choice_accent[c] = rgb(t->accent);
             }
         }
-        row.preview_index = (def.kind == EVO_RMLUI_ROW_TOGGLE) ? (def.toggle_on ? 1 : 0)
+        row.preview_index = (def.kind == EVO_UI_ROW_TOGGLE) ? (def.toggle_on ? 1 : 0)
                           : (opt >= 0) ? opt : def.opt_current;
         if (def.key == SettingKey::PhonePort) fillPortPreview(row);
         if (def.key == SettingKey::ReportProblem) fillReportPreview(row, false);
@@ -1135,14 +1135,14 @@ int fillSection(int section, int expanded, int cursor, evo_rmlui_settings_params
             p.rows[i].badge = def.badge;
             p.rows[i].kind = def.kind;
             p.rows[i].toggle_on = def.toggle_on ? 1 : 0;
-            p.rows[i].has_chevron = (def.kind != EVO_RMLUI_ROW_TOGGLE) ? 1 : 0;
+            p.rows[i].has_chevron = (def.kind != EVO_UI_ROW_TOGGLE) ? 1 : 0;
             p.rows[i].is_disabled = def.disabled ? 1 : 0;
         } else {
             p.rows[i].title = def.opt_label[opt];
             p.rows[i].detail = "";
             p.rows[i].icon_path = "";
             p.rows[i].badge = "";
-            p.rows[i].kind = EVO_RMLUI_ROW_OPTION;
+            p.rows[i].kind = EVO_UI_ROW_OPTION;
             p.rows[i].toggle_on = (opt == def.opt_current) ? 1 : 0;
             p.rows[i].has_chevron = 0;
         }
@@ -1265,7 +1265,7 @@ void applyOption(SettingKey key, int opt) {
          * contract in evo_theme.h. Testing it for 0 meant the body only ran for
          * the first theme in the list, so every other one changed the C-side
          * active index and stopped there: setThemeName() never ran, so
-         * syncThemeToRmlUi() never pushed the colours into RmlUi and the choice
+         * syncThemeToUi() never pushed the colours to the UI and the choice
          * was never persisted. Picking any theme but the first one appeared to
          * do nothing at all.
          *
@@ -1286,7 +1286,7 @@ void saveSettings();
 int s_portRefused = 0;
 
 /* The preview card of PHONE & LOG PORT: the link, and one line on how the port went. */
-void fillPortPreview(evo_rmlui_settings_row_t& row) {
+void fillPortPreview(evo_ui_settings_row_t& row) {
     static char s_link[96], s_status[200];
     const int state = evo_log_server_state();
     const int actual = evo_log_server_port();
@@ -1341,7 +1341,7 @@ void fillPortPreview(evo_rmlui_settings_row_t& row) {
 
 /* The preview card of REPORT A PROBLEM (#229): the phone link to /report and
  * where Cross saves the file. */
-void fillReportPreview(evo_rmlui_settings_row_t& row, bool lastRun) {
+void fillReportPreview(evo_ui_settings_row_t& row, bool lastRun) {
     static char s_link[96], s_status[160];
     const int actual = evo_log_server_port();
     char ip[32];
@@ -1688,7 +1688,7 @@ void SettingsScreen::update(double deltaMs) {
 }
 
 void SettingsScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_settings_params_t params;
+    evo_ui_settings_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     bool railFocused = false;
@@ -1706,8 +1706,8 @@ void SettingsScreen::render(uint32_t* framebuffer, int width, int height) {
      * expanded and no row is focused - the cursor lives in the sidebar. */
     fillSection(m_selectedIndex, -1, -1, params);
 
-    evo_rmlui_update_settings(&params);
-    evo_rmlui_render_settings(framebuffer, width, height);
+    evo_ui_update_settings(&params);
+    evo_ui_render_settings(framebuffer, width, height);
 }
 
 // =============================================================================
@@ -1774,11 +1774,11 @@ void SettingsSectionScreen::activateSelection() {
     }
 
     /* A disabled row does nothing but the boundary buzz (runAction). */
-    switch (d[def].disabled ? EVO_RMLUI_ROW_ACTION : d[def].kind) {
-    case EVO_RMLUI_ROW_TOGGLE:
+    switch (d[def].disabled ? EVO_UI_ROW_ACTION : d[def].kind) {
+    case EVO_UI_ROW_TOGGLE:
         toggleSetting(d[def].key);
         break;
-    case EVO_RMLUI_ROW_VALUE:
+    case EVO_UI_ROW_VALUE:
         /* Expand in place so every choice is visible, collapse if already open. */
         m_expandedIndex = (m_expandedIndex == def) ? -1 : def;
         m_selectedIndex = def;
@@ -1827,7 +1827,7 @@ bool SettingsSectionScreen::handleInput(uint32_t pressed, uint32_t held, uint32_
         const int m = buildSlots(d, buildSectionDefs(m_section, d), m_expandedIndex, slots);
         if (m_selectedIndex >= 0 && m_selectedIndex < m && slots[m_selectedIndex].opt < 0) {
             const int def = slots[m_selectedIndex].def;
-            if (d[def].kind == EVO_RMLUI_ROW_VALUE && !d[def].disabled && m_expandedIndex != def) {
+            if (d[def].kind == EVO_UI_ROW_VALUE && !d[def].disabled && m_expandedIndex != def) {
                 m_expandedIndex = def;
                 evo_feedback(EVO_FB_CONFIRM);
             }
@@ -1889,7 +1889,7 @@ bool SettingsSectionScreen::handleInput(uint32_t pressed, uint32_t held, uint32_
 }
 
 void SettingsSectionScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_settings_params_t params;
+    evo_ui_settings_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     params.rail_active_idx = 5;
@@ -1899,8 +1899,8 @@ void SettingsSectionScreen::render(uint32_t* framebuffer, int width, int height)
 
     fillSection(m_section, m_expandedIndex, m_selectedIndex, params);
 
-    evo_rmlui_update_settings(&params);
-    evo_rmlui_render_settings(framebuffer, width, height);
+    evo_ui_update_settings(&params);
+    evo_ui_render_settings(framebuffer, width, height);
 }
 
 void SettingsSectionScreen::update(double deltaMs) {
@@ -1980,7 +1980,7 @@ bool findSetting(const char* name, ISettingsService* st, SettingDef& def) {
     for (int s = 0; s < kSectionCount; ++s) {
         for (int i = 0; i < kSections[s].count; ++i) {
             SettingDef d = makeDef(kSections[s].keys[i], st);
-            if (d.kind != EVO_RMLUI_ROW_TOGGLE && d.kind != EVO_RMLUI_ROW_VALUE) continue;
+            if (d.kind != EVO_UI_ROW_TOGGLE && d.kind != EVO_UI_ROW_VALUE) continue;
             char slug[64];
             slugOf(d.title, slug, sizeof slug);
             if (std::strcmp(slug, name) == 0 ||
@@ -1995,7 +1995,7 @@ bool findSetting(const char* name, ISettingsService* st, SettingDef& def) {
 
 /* The row's current value as the screen shows it. */
 const char* currentLabel(const SettingDef& d) {
-    if (d.kind == EVO_RMLUI_ROW_TOGGLE) return d.toggle_on ? "on" : "off";
+    if (d.kind == EVO_UI_ROW_TOGGLE) return d.toggle_on ? "on" : "off";
     return (d.opt_current >= 0 && d.opt_current < d.opt_count) ? d.opt_label[d.opt_current] : "?";
 }
 
@@ -2010,7 +2010,7 @@ void listSettings(ISettingsService* st) {
     for (int s = 0; s < kSectionCount; ++s) {
         for (int i = 0; i < kSections[s].count; ++i) {
             const SettingDef d = makeDef(kSections[s].keys[i], st);
-            if (d.kind != EVO_RMLUI_ROW_TOGGLE && d.kind != EVO_RMLUI_ROW_VALUE) continue;
+            if (d.kind != EVO_UI_ROW_TOGGLE && d.kind != EVO_UI_ROW_VALUE) continue;
             char slug[64];
             if (d.key == SettingKey::SkipSegments) {
                 std::snprintf(slug, sizeof slug, "skip-segments");
@@ -2018,7 +2018,7 @@ void listSettings(ISettingsService* st) {
                 slugOf(d.title, slug, sizeof slug);
             }
             put("%s: %s", slug, "");
-            if (d.kind == EVO_RMLUI_ROW_TOGGLE) {
+            if (d.kind == EVO_UI_ROW_TOGGLE) {
                 put("%s%s", "on|off", "");
             } else if (d.key == SettingKey::AudioDelay) {
                 put("%s%s", "-500..+500 (step 50)", "");
@@ -2061,7 +2061,7 @@ extern "C" void evo_remote_set(const char* args) {
     char want[64];
     normValue(value, want, sizeof want);
 
-    if (def.kind == EVO_RMLUI_ROW_TOGGLE) {
+    if (def.kind == EVO_UI_ROW_TOGGLE) {
         bool on;
         if (!std::strcmp(want, "on") || !std::strcmp(want, "1")) on = true;
         else if (!std::strcmp(want, "off") || !std::strcmp(want, "0")) on = false;

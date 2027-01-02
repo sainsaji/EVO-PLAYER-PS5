@@ -6,7 +6,7 @@
 
 #include "evo_boot_log.h"
 #include "evo_data_path.h"
-#include "evo_rmlui_bundle.h"
+#include "evo_assets.h"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -246,7 +246,7 @@ struct ComplexText::Impl
         std::size_t size = 0;
         if (kFaces[id].bundle)
         {
-            const EvoRmlBundleFile *b = evo_rmlui_bundle_find(kFaces[id].bundle);
+            const EvoAssetFile *b = evo_assets_find(kFaces[id].bundle);
             if (b)
             {
                 f.data = b->data;

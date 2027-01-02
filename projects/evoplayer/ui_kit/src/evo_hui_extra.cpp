@@ -45,7 +45,7 @@ void hint_plate(DrawList &list, const ui::Fonts &fonts, const ui::Hint *hints, i
 
 /* ----------------------------------------------------------- ReaderScreen */
 
-void ReaderScreen::set(const evo_rmlui_reader_params_t &p)
+void ReaderScreen::set(const evo_ui_reader_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     title_ = str(p.title);
@@ -123,7 +123,7 @@ bool ReaderScreen::focus(FocusInfo *out) const
 
 /* ------------------------------------------------------------ ImageViewer */
 
-void ImageViewer::set(const evo_rmlui_image_params_t &p)
+void ImageViewer::set(const evo_ui_image_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     std::string new_title = str(p.title);

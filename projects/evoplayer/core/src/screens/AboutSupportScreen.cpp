@@ -1,6 +1,6 @@
 #include "evo/screens/AboutSupportScreen.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 
 #include <cstdio>
@@ -63,7 +63,7 @@ void AboutSupportScreen::update(double deltaMs) {
 }
 
 void AboutSupportScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_about_params_t params;
+    evo_ui_about_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     bool railFocused = false;
@@ -80,8 +80,8 @@ void AboutSupportScreen::render(uint32_t* framebuffer, int width, int height) {
     params.themes_info = "PRESS CROSS FOR CHANGELOG, SQUARE FOR DEV TOOLS";
     params.action_focused = !railFocused;
 
-    evo_rmlui_update_about(&params);
-    evo_rmlui_render_about(framebuffer, width, height);
+    evo_ui_update_about(&params);
+    evo_ui_render_about(framebuffer, width, height);
 }
 
 } // namespace evo

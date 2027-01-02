@@ -1,6 +1,6 @@
 #include "evo/screens/PluginOptionsScreen.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_toast.h"
 #include "evo_keyboard.h"
@@ -156,8 +156,8 @@ void PluginOptionsScreen::navigate(int delta, int total) {
     if (next < 0)      { m_selectedIndex = 0;         evo_feedback(EVO_FB_BOUNDARY); return; }
     if (next >= total) { m_selectedIndex = total - 1; evo_feedback(EVO_FB_BOUNDARY); return; }
     m_selectedIndex = next;
-    if (m_selectedIndex >= m_scrollOffset + EVO_RMLUI_LIST_ROWS)
-        m_scrollOffset = m_selectedIndex - EVO_RMLUI_LIST_ROWS + 1;
+    if (m_selectedIndex >= m_scrollOffset + EVO_UI_LIST_ROWS)
+        m_scrollOffset = m_selectedIndex - EVO_UI_LIST_ROWS + 1;
     else if (m_selectedIndex < m_scrollOffset)
         m_scrollOffset = m_selectedIndex;
     evo_feedback(EVO_FB_MOVE);
@@ -195,7 +195,7 @@ bool PluginOptionsScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t 
 }
 
 void PluginOptionsScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_list_params_t params;
+    evo_ui_list_params_t params;
     std::memset(&params, 0, sizeof(params));
     static char title[96];
     std::snprintf(title, sizeof title, "%s", g_name.c_str());
@@ -215,7 +215,7 @@ void PluginOptionsScreen::render(uint32_t* framebuffer, int width, int height) {
         params.empty_hint = g_pending ? "" : "This plugin has nothing to set up.";
         params.empty_icon = "../icons/icon_wand_sparkles.png";
     } else {
-        const int rows = std::min(EVO_RMLUI_LIST_ROWS, std::max(0, total - m_scrollOffset));
+        const int rows = std::min(EVO_UI_LIST_ROWS, std::max(0, total - m_scrollOffset));
         g_rowText.assign(static_cast<size_t>(rows), RowText{});
         params.row_count = rows;
         for (int i = 0; i < rows; ++i) {
@@ -241,8 +241,8 @@ void PluginOptionsScreen::render(uint32_t* framebuffer, int width, int height) {
     params.hints[0].label = "CHANGE";
     params.hints[1].glyph_path = "../icons/btn_circle.png";
     params.hints[1].label = "BACK";
-    evo_rmlui_update_list(&params);
-    evo_rmlui_render_list(framebuffer, width, height);
+    evo_ui_update_list(&params);
+    evo_ui_render_list(framebuffer, width, height);
 }
 
 } // namespace evo

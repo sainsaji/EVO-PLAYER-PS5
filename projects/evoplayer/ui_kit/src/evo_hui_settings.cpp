@@ -70,7 +70,7 @@ const SectionDef kSections[7] = {
 
 namespace
 {
-float row_h(int kind) { return kind == EVO_RMLUI_ROW_OPTION ? 56.0f : 72.0f; }
+float row_h(int kind) { return kind == EVO_UI_ROW_OPTION ? 56.0f : 72.0f; }
 } // namespace
 
 /* While the rows have focus the section list shrinks to its icons (88 px) and
@@ -80,7 +80,7 @@ float row_h(int kind) { return kind == EVO_RMLUI_ROW_OPTION ? 56.0f : 72.0f; }
 float SettingsScreen::side_w() const { return 440.0f + (88.0f - 440.0f) * collapse_.value; }
 float SettingsScreen::pane_left() const { return kLeft + 480.0f + (112.0f - 480.0f) * collapse_.value; }
 
-void SettingsScreen::set(const evo_rmlui_settings_params_t &p)
+void SettingsScreen::set(const evo_ui_settings_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     std::string new_title = str(p.title);
@@ -96,7 +96,7 @@ void SettingsScreen::set(const evo_rmlui_settings_params_t &p)
     params_ = p;
 
     rows_.clear();
-    for (int i = 0; i < p.row_count && i < EVO_RMLUI_SETTINGS_ROWS; ++i)
+    for (int i = 0; i < p.row_count && i < EVO_UI_SETTINGS_ROWS; ++i)
     {
         RowData r;
         r.title = str(p.rows[i].title);
@@ -111,7 +111,7 @@ void SettingsScreen::set(const evo_rmlui_settings_params_t &p)
         r.preview = p.rows[i].preview;
         r.preview_index = p.rows[i].preview_index;
         r.benefit = str(p.rows[i].benefit);
-        for (int c = 0; c < p.rows[i].choice_count && c < EVO_RMLUI_PREVIEW_CHOICES; ++c)
+        for (int c = 0; c < p.rows[i].choice_count && c < EVO_UI_PREVIEW_CHOICES; ++c)
         {
             r.choices.push_back(str(p.rows[i].choice[c]));
             r.choice_bg.push_back(p.rows[i].choice_bg[c]);
@@ -138,12 +138,12 @@ void SettingsScreen::detect_preview()
         return;
     /* An OPTION belongs to the VALUE row above it: the card is titled after that setting. */
     int owner = focus;
-    while (owner > 0 && rows_[owner].kind == EVO_RMLUI_ROW_OPTION)
+    while (owner > 0 && rows_[owner].kind == EVO_UI_ROW_OPTION)
         --owner;
     const RowData &f = rows_[focus];
     preview_.kind = f.preview;
     preview_.index = f.preview_index;
-    preview_.toggle = rows_[owner].kind == EVO_RMLUI_ROW_TOGGLE;
+    preview_.toggle = rows_[owner].kind == EVO_UI_ROW_TOGGLE;
     preview_.title = rows_[owner].title;
     preview_.icon = rows_[owner].icon_path;
     preview_.benefit = f.benefit;
@@ -192,7 +192,7 @@ void SettingsScreen::update(float dt)
     age_ += dt;
     section_age_ += dt;
 
-    for (int i = 0; i < EVO_RMLUI_SETTINGS_ROWS; ++i)
+    for (int i = 0; i < EVO_UI_SETTINGS_ROWS; ++i)
     {
         if (i < static_cast<int>(rows_.size()))
             toggles_[i].target = rows_[i].toggle_on ? 1.0f : 0.0f;
@@ -249,7 +249,7 @@ void SettingsScreen::update(float dt)
          * of the top of the card. */
         float bottom = top + h;
         for (size_t j = static_cast<size_t>(focus_idx) + 1;
-             j < rows_.size() && rows_[j].kind == EVO_RMLUI_ROW_OPTION; ++j)
+             j < rows_.size() && rows_[j].kind == EVO_UI_ROW_OPTION; ++j)
             bottom = row_top(static_cast<int>(j)) + 56.0f;
         if (bottom - want > rows_bottom())
             want = std::min(bottom - rows_bottom(), top - kRowsTop);
@@ -281,7 +281,7 @@ void SettingsScreen::draw_row(DrawList &list, const Context &ctx, const RowData 
 
     float x = r.x + 24.0f; // pad inside focus rect
 
-    if (row.kind == EVO_RMLUI_ROW_OPTION)
+    if (row.kind == EVO_UI_ROW_OPTION)
     {
         x += 40.0f; // indented
         list.circle(x + 10, r.cy(), 10, kWhite.with_alpha(0.16f));
@@ -308,9 +308,9 @@ void SettingsScreen::draw_row(DrawList &list, const Context &ctx, const RowData 
     float text_y = row.detail.empty() ? r.cy() + 8 : r.cy() - 2;
     /* Text stops short of the badge / switch on the right, whatever the row width. */
     float reserve = 24.0f + (row.has_chevron ? 36.0f : 0.0f) + 16.0f;
-    if (row.kind == EVO_RMLUI_ROW_TOGGLE)
+    if (row.kind == EVO_UI_ROW_TOGGLE)
         reserve += 64.0f;
-    else if (row.kind == EVO_RMLUI_ROW_VALUE && !row.badge.empty())
+    else if (row.kind == EVO_UI_ROW_VALUE && !row.badge.empty())
         reserve += fonts.semibold.measure(fit(fonts.semibold, short_badge(row.badge), 20, kBadgeMax), 20) + 24.0f;
     const float text_w = std::max(0.0f, r.x + r.w - reserve - x);
     /* A line a little too long gets a little smaller, not an ellipsis. */
@@ -335,7 +335,7 @@ void SettingsScreen::draw_row(DrawList &list, const Context &ctx, const RowData 
         right -= 36.0f;
     }
 
-    if (row.kind == EVO_RMLUI_ROW_TOGGLE)
+    if (row.kind == EVO_UI_ROW_TOGGLE)
     {
         float on = toggles_[index].value;
         Rect pill{right - 64, r.cy() - 17, 64, 34};
@@ -343,7 +343,7 @@ void SettingsScreen::draw_row(DrawList &list, const Context &ctx, const RowData 
         ui::Painter paint(list, fonts, theme);
         paint.toggle(pill, on, {});
     }
-    else if (row.kind == EVO_RMLUI_ROW_VALUE && !row.badge.empty())
+    else if (row.kind == EVO_UI_ROW_VALUE && !row.badge.empty())
     {
         const std::string badge = fit(fonts.semibold, short_badge(row.badge), 20, kBadgeMax);
         float bw = fonts.semibold.measure(badge, 20) + 24.0f;
@@ -571,11 +571,11 @@ bool SettingsScreen::focus(FocusInfo *out) const
             {
                 out->id = "row-" + std::to_string(focus_idx);
                 std::string t = rows_[focus_idx].title;
-                if (rows_[focus_idx].kind == EVO_RMLUI_ROW_VALUE)
+                if (rows_[focus_idx].kind == EVO_UI_ROW_VALUE)
                 {
                     t += " = " + rows_[focus_idx].badge;
                 }
-                else if (rows_[focus_idx].kind == EVO_RMLUI_ROW_TOGGLE)
+                else if (rows_[focus_idx].kind == EVO_UI_ROW_TOGGLE)
                 {
                     t += rows_[focus_idx].toggle_on ? " = ON" : " = OFF";
                 }

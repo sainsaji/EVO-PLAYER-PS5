@@ -7,7 +7,7 @@ int sceAudioOutClose(int handle);
 int sceAudioOutOutput(int handle, const void *ptr);
 }
 
-#include "evo_rmlui_bundle.h"
+#include "evo_assets.h"
 
 #include <cmath>
 #include <cstring>
@@ -129,7 +129,7 @@ void SoundEffectEngine::WorkerLoop() {
  * is refused and that effect keeps its synthesised tone. */
 bool SoundEffectEngine::loadSample(const char* key, std::vector<int16_t>* out) {
     out->clear();
-    const EvoRmlBundleFile* f = evo_rmlui_bundle_find(key);
+    const EvoAssetFile* f = evo_assets_find(key);
     if (!f || f->size < 12 || std::memcmp(f->data, "RIFF", 4) != 0 ||
         std::memcmp(f->data + 8, "WAVE", 4) != 0)
         return false;

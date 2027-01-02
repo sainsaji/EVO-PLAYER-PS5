@@ -15,7 +15,6 @@
 #include "evo_error.h"
 
 /* Shared player globals this module needs read access to. */
-extern int show_debug_overlay;
 
 /* PlaybackProfile — mirrored here to avoid a circular include with main.c.
  * Only PROFILE_DEBUG is tested; the numeric value must match the enum. */
@@ -25,8 +24,8 @@ extern int current_profile;
 /* now_ms() — declared in main.c, linked into the same binary. */
 extern long long now_ms(void);
 
-/* #75: RmlUi bridge — replaces the CPU-rasterised evo_widget_toast(). */
-#include "evo_rmlui_bridge.h"
+/* #75: drawn by the kit through the UI bridge — replaces the CPU-rasterised evo_widget_toast(). */
+#include "evo_ui_bridge.h"
 #include "evo_metrics.h"   /* EVO_SCREEN_W/H — the toast document's fixed canvas */
 
 /* --------------------------------------------------------------------------
@@ -117,7 +116,7 @@ void toast(const char *title, const char *msg)
 
     int technical   = prospero_toast_is_technical(title, msg);
     int error       = prospero_toast_is_error(title, msg);
-    int debug_enabled = show_debug_overlay || (current_profile == _PROFILE_DEBUG);
+    int debug_enabled = (current_profile == _PROFILE_DEBUG);
 
     /*
      * Normal users do not need decoder initialisation,
@@ -188,14 +187,13 @@ void draw_prospero_toast(uint32_t *fb)
 {
     /*
      * #75: timing and state still live here; every pixel is now
-     * evo_rmlui_render_toast()'s (its own RmlUi context — see the comment on
-     * EvoToastState in evo_rmlui_app.h). The RmlUi document IS the theme —
-     * SetTheme-driven colours instead of the CPU renderer's baked literals,
-     * which used to stay cyan under CARBON, EMBER and AURORA.
+     * evo_ui_render_toast()'s (the kit's toast card). It takes the theme's
+     * colours instead of the CPU renderer's baked literals, which used to
+     * stay cyan under CARBON, EMBER and AURORA.
      *
-     * evo_rmlui_update_toast() is called even while inactive, with
-     * visible=0, so a toast that just expired hides its RmlUi document
-     * immediately rather than leaving the last frame's card on screen.
+     * evo_ui_update_toast() is called even while inactive, with
+     * visible=0, so a toast that just expired is hidden immediately rather
+     * than leaving the last frame's card on screen.
      */
     const int hold_ms  = 2200;
     const int fade_ms  = 360;
@@ -203,12 +201,12 @@ void draw_prospero_toast(uint32_t *fb)
     const int slide_px = 90;
 
     long long elapsed;
-    evo_rmlui_toast_params_t p;
+    evo_ui_toast_params_t p;
 
     memset(&p, 0, sizeof p);
 
     if (!prospero_toast_active) {
-        evo_rmlui_update_toast(&p);
+        evo_ui_update_toast(&p);
         return;
     }
 
@@ -216,13 +214,13 @@ void draw_prospero_toast(uint32_t *fb)
 
     if (!prospero_toast_sticky && elapsed >= hold_ms + fade_ms) {
         prospero_toast_active = 0;
-        evo_rmlui_update_toast(&p);
+        evo_ui_update_toast(&p);
         return;
     }
 
     p.title   = prospero_toast_title;
     p.message = prospero_toast_message;
-    p.kind    = prospero_toast_kind;   /* 0=info 1=tech 2=error - evo_rmlui_toast_params_t matches */
+    p.kind    = prospero_toast_kind;   /* 0=info 1=tech 2=error - evo_ui_toast_params_t matches */
     p.visible = 1;
     p.busy    = prospero_toast_busy;
 
@@ -235,8 +233,8 @@ void draw_prospero_toast(uint32_t *fb)
         ? slide_px - (int)(elapsed * slide_px / slide_ms)
         : 0;
 
-    evo_rmlui_update_toast(&p);
-    evo_rmlui_render_toast(fb, EVO_SCREEN_W, EVO_SCREEN_H);
+    evo_ui_update_toast(&p);
+    evo_ui_render_toast(fb, EVO_SCREEN_W, EVO_SCREEN_H);
 }
 
 int evo_toast_visible(void)

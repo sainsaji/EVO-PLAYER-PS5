@@ -19,9 +19,9 @@
 #define EVO_SCREEN_H        1080
 
 /*
- * The canvas the stylesheets are authored against. Every length in
- * assets/rml .rcss files are expressed in dp, and the RmlUi contexts are given a
- * density-independent pixel ratio of (panel width / EVO_UI_DESIGN_W), so the
+ * The canvas the screens are laid out against. Every length in the kit
+ * screens is expressed in dp, and the kit scales by (panel width /
+ * EVO_UI_DESIGN_W), so the
  * same source lays out natively at 1080p, 1440p or anything else 16:9 - text
  * and vector edges are rasterised at the panel's own pixel size rather than
  * upscaled. These stay 1920x1080: they are a unit system, not a resolution.

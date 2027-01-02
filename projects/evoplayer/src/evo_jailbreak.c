@@ -269,7 +269,7 @@ int evo_jailbreak_ensure(void)
  * Losing that race used to be terminal, not cosmetic. The only other attempt
  * lives in load_usb_files() - i.e. behind the media browser - and a closed
  * sandbox is precisely what makes the browser unreachable: settings never load,
- * so the debug overlay's 2 Hz tick is off, so RmlUi is never dirty again, so
+ * so the debug overlay's 2 Hz tick is off, so the UI is never dirty again, so
  * nothing ever swaps and the screen stays black. The app looks dead while the
  * daemon on the other side is alive and willing.
  *

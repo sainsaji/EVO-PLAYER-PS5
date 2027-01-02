@@ -4,7 +4,7 @@
 #ifndef EVO_HUI_MISC_HPP
 #define EVO_HUI_MISC_HPP
 
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_hui_screens.hpp"
 
 #include "core/tween.hpp"
@@ -22,7 +22,7 @@ namespace evo::kit
 class DialogOverlay
 {
   public:
-    void set(const evo_rmlui_dialog_params_t &params);
+    void set(const evo_ui_dialog_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;
@@ -50,7 +50,7 @@ class DialogOverlay
 class ToastOverlay
 {
   public:
-    void set(const evo_rmlui_toast_params_t &params);
+    void set(const evo_ui_toast_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;
@@ -70,7 +70,7 @@ class ToastOverlay
 class AboutScreen
 {
   public:
-    void set(const evo_rmlui_about_params_t &params);
+    void set(const evo_ui_about_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;
@@ -88,7 +88,7 @@ class AboutScreen
 class ChangelogScreen
 {
   public:
-    void set(const evo_rmlui_changelog_params_t &params);
+    void set(const evo_ui_changelog_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;

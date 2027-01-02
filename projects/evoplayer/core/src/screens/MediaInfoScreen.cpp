@@ -1,7 +1,7 @@
 #include "evo/screens/MediaInfoScreen.hpp"
 #include "evo/Application.hpp"
 #include "evo/PlayFmtLock.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_recent.h"
 #include "evo_favorites.h"
@@ -71,7 +71,7 @@ void MediaInfoScreen::render(uint32_t* framebuffer, int width, int height) {
     auto meta = metaService->extractMetadataFromFormat(metaRead.get(), playback->getCurrentFilePath());
     metaRead.release();
 
-    evo_rmlui_mediainfo_params_t params;
+    evo_ui_mediainfo_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     char cleanPath[512];
@@ -256,8 +256,8 @@ void MediaInfoScreen::render(uint32_t* framebuffer, int width, int height) {
     params.motion_smoothing = evo_agc_motion_smoothing_label();
     params.decoder = decoderBadge;
 
-    evo_rmlui_update_mediainfo(&params);
-    evo_rmlui_render_mediainfo(framebuffer, width, height);
+    evo_ui_update_mediainfo(&params);
+    evo_ui_render_mediainfo(framebuffer, width, height);
 }
 
 } // namespace evo

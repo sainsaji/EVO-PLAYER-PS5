@@ -10,7 +10,7 @@
  *   <base>/stream/<type>/<id>.json       playable links for one title/episode
  *
  * Nuvio is a web front end over exactly this; here EVO is the client, so the
- * screens are EVO's own (rml/mediaserver.rml, the same poster grid as Emby and
+ * screens are EVO's own (the media-server look, the same poster grid as Emby and
  * Jellyfin) and nothing runs in the PS5 browser.
  *
  * The user's addons are a list of manifest URLs in /data/evoplayer/addons.json.

@@ -2,8 +2,8 @@
  * provider_emby.c — Emby behind the evo_provider_t vtable.
  *
  * A thin vtable over the shared media-server client (addon_emby.c), which
- * provider_jellyfin.c uses too. Browsing is EVO's own screen
- * (rml/mediaserver.rml, bound to the host's data model); Emby's web client in
+ * provider_jellyfin.c uses too. Browsing is EVO's own screen (the
+ * media-server look of the provider screen); Emby's web client in
  * the system browser (#101) stays reachable as the "web version" from the
  * provider chooser.
  */

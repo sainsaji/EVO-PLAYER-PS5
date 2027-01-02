@@ -1,6 +1,6 @@
 #include "evo/screens/PluginMarketScreen.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_toast.h"
 #include "evo_plugin.h"
@@ -401,8 +401,8 @@ void PluginMarketScreen::navigate(int delta, int total) {
     if (next >= total) { m_selectedIndex = total - 1; evo_feedback(EVO_FB_BOUNDARY); return; }
     m_selectedIndex = next;
     m_removeArmedIndex = -1;
-    if (m_selectedIndex >= m_scrollOffset + EVO_RMLUI_LIST_ROWS)
-        m_scrollOffset = m_selectedIndex - EVO_RMLUI_LIST_ROWS + 1;
+    if (m_selectedIndex >= m_scrollOffset + EVO_UI_LIST_ROWS)
+        m_scrollOffset = m_selectedIndex - EVO_UI_LIST_ROWS + 1;
     else if (m_selectedIndex < m_scrollOffset)
         m_scrollOffset = m_selectedIndex;
     evo_feedback(EVO_FB_MOVE);
@@ -514,7 +514,7 @@ void PluginMarketScreen::render(uint32_t* framebuffer, int width, int height) {
     else if (state == CatOffline) std::snprintf(subtitle, sizeof subtitle, "OFFLINE - THE SAVED CATALOG");
     else std::snprintf(subtitle, sizeof subtitle, "CATALOG: %s", host.c_str());
 
-    evo_rmlui_list_params_t params;
+    evo_ui_list_params_t params;
     std::memset(&params, 0, sizeof(params));
     params.title = "MARKETPLACE";
     params.subtitle = subtitle;
@@ -531,7 +531,7 @@ void PluginMarketScreen::render(uint32_t* framebuffer, int width, int height) {
         params.empty_hint = state == CatFailed ? "Check the internet connection, then open the Marketplace again." : "";
         params.empty_icon = "../icons/icon_wand_sparkles.png";
     } else {
-        const int rows = std::min(EVO_RMLUI_LIST_ROWS, std::max(0, total - m_scrollOffset));
+        const int rows = std::min(EVO_UI_LIST_ROWS, std::max(0, total - m_scrollOffset));
         g_rowText.assign(static_cast<size_t>(rows), RowText{});
         params.row_count = rows;
         for (int i = 0; i < rows; ++i) {
@@ -573,8 +573,8 @@ void PluginMarketScreen::render(uint32_t* framebuffer, int width, int height) {
     params.hints[h++].label = "BACK";
     params.hint_count = h;
 
-    evo_rmlui_update_list(&params);
-    evo_rmlui_render_list(framebuffer, width, height);
+    evo_ui_update_list(&params);
+    evo_ui_render_list(framebuffer, width, height);
 }
 
 } // namespace evo

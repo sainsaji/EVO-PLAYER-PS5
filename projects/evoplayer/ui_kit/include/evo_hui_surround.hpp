@@ -4,7 +4,7 @@
 #ifndef EVO_HUI_SURROUND_HPP
 #define EVO_HUI_SURROUND_HPP
 
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_hui_screens.hpp"
 
 #include "gfx/draw_list.hpp"
@@ -18,7 +18,7 @@ namespace evo::kit
 class SurroundScreen
 {
   public:
-    void set(const evo_rmlui_surround_params_t &params);
+    void set(const evo_ui_surround_params_t &params);
     void set_display_120(bool on) { is_120hz_ = on; }
     void enter() {}
     void update(float) {}
@@ -35,9 +35,9 @@ class SurroundScreen
     std::string label_of(int ch) const;
     std::string name_of(int ch) const;
 
-    evo_rmlui_surround_params_t p_{};
-    std::string names_[EVO_RMLUI_SURROUND_SPEAKERS];
-    std::string labels_[EVO_RMLUI_SURROUND_SPEAKERS];
+    evo_ui_surround_params_t p_{};
+    std::string names_[EVO_UI_SURROUND_SPEAKERS];
+    std::string labels_[EVO_UI_SURROUND_SPEAKERS];
     std::string cal_message_;
     bool is_120hz_ = false;
 };

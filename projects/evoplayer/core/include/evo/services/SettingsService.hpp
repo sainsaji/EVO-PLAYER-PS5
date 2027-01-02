@@ -157,7 +157,7 @@ public:
     void setSubtitleLanguage(PreferredLanguage lang) override;
     const char* getPreferredLanguageName(PreferredLanguage lang) const override;
 
-    void syncThemeToRmlUi() override;
+    void syncThemeToUi() override;
 
 private:
     bool m_resumePlaybackEnabled = true;

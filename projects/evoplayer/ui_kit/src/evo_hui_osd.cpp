@@ -77,51 +77,6 @@ std::vector<std::string> split_lines(const char *text)
     return out;
 }
 
-/* Every code point of `s` in `font`? Bad UTF-8 counts as missing. */
-bool font_covers(const ::hui::gfx::Font &font, const std::string &s)
-{
-    for (std::size_t i = 0; i < s.size();)
-    {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        std::uint32_t cp;
-        int n;
-        if (c < 0x80)
-        {
-            cp = c;
-            n = 1;
-        }
-        else if ((c & 0xe0) == 0xc0)
-        {
-            cp = c & 0x1f;
-            n = 2;
-        }
-        else if ((c & 0xf0) == 0xe0)
-        {
-            cp = c & 0x0f;
-            n = 3;
-        }
-        else if ((c & 0xf8) == 0xf0)
-        {
-            cp = c & 0x07;
-            n = 4;
-        }
-        else
-        {
-            return false;
-        }
-        if (i + static_cast<std::size_t>(n) > s.size())
-            return false;
-        for (int k = 1; k < n; ++k)
-            cp = (cp << 6) | (static_cast<unsigned char>(s[i + static_cast<std::size_t>(k)]) & 0x3f);
-        i += static_cast<std::size_t>(n);
-        if (cp == ' ')
-            continue;
-        if (!font.has_glyph(cp))
-            return false;
-    }
-    return true;
-}
-
 float caption_size(int face)
 {
     switch (face)
@@ -342,20 +297,6 @@ void OsdScreen::update(float dt)
     bar_.set_bounds({kMargin, 920, 1920 - 2 * kMargin, 8});
     bar_.set_value(std::max(progress_.value, 8.0f / (1920 - 2 * kMargin)), true);
     bar_.update(dt);
-}
-
-bool OsdScreen::can_draw(const ui::Fonts &fonts) const
-{
-    const ui::FontRef &font = caption_font(fonts, raw_.subtitle_style);
-    for (const std::string &l : sub_lines_)
-        if (!font_covers(*font.font, l))
-            return false;
-    for (const std::string &l : sub2_lines_)
-        if (!font_covers(*font.font, l))
-            return false;
-    /* The title is not checked: a missing glyph there costs one blank, and
-     * dropping the whole kit OSD for it would cost far more. */
-    return true;
 }
 
 void OsdScreen::draw_top(DrawList &list, const Context &ctx) const

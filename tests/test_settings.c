@@ -71,7 +71,7 @@ extern "C" {
     void evo_feedback_set_lightbar(int enabled) { (void)enabled; }
     void evo_feedback_refresh_lightbar(void) {}
     void evo_keyboard_set_type(int type) { (void)type; }
-    void evo_rmlui_set_theme(const void *theme) { (void)theme; }
+    void evo_ui_set_theme(const void *theme) { (void)theme; }
     void evo_browser_engine_boot(void) {}
     void evo_browser_engine_stop(void) {}
 

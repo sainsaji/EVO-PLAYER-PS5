@@ -6,7 +6,7 @@
 #ifndef EVO_HUI_PROVIDER_HPP
 #define EVO_HUI_PROVIDER_HPP
 
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_hui_screens.hpp"
 
 #include "core/tween.hpp"

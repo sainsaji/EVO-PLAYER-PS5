@@ -30,7 +30,7 @@ private:
         bool isSecondary = false; // #110: this track is the second line of dialogue
     };
 
-    /* subtitles.rml has six rows; scrolling by any other count lets the focus
+    /* The picker shows six rows; scrolling by any other count lets the focus
      * walk onto rows that are never drawn. */
     static constexpr int kVisibleRows = 6;
     static constexpr int kAutoSyncTrack = -3;

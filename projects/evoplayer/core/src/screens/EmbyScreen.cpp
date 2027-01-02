@@ -1,6 +1,6 @@
 #include "evo/screens/EmbyScreen.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_toast.h"
 #include "addon_emby.h"
@@ -49,7 +49,7 @@ void EmbyScreen::update(double deltaMs) {
 }
 
 void EmbyScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_list_params_t params;
+    evo_ui_list_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     bool railFocused = false;
@@ -71,8 +71,8 @@ void EmbyScreen::render(uint32_t* framebuffer, int width, int height) {
     params.rows[0].is_focused = !railFocused;
     params.rows[0].progress = -1;
 
-    evo_rmlui_update_list(&params);
-    evo_rmlui_render_list(framebuffer, width, height);
+    evo_ui_update_list(&params);
+    evo_ui_render_list(framebuffer, width, height);
 }
 
 } // namespace evo

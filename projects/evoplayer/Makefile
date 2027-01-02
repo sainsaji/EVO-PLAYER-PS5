@@ -24,7 +24,6 @@ CXXFLAGS := -Wall -g -O2 -std=c++17 $(EXTRA_CFLAGS) \
     -Iinclude \
     -Ipp/include \
     -Iui/include \
-    -Iui_rml/include \
     -Iui_kit/include \
     -Imedia/include \
     -Iaddons/include \
@@ -40,7 +39,6 @@ CFLAGS := -Wall -g -O2 $(EXTRA_CFLAGS) \
     -Iinclude \
     -Ipp/include \
     -Iui/include \
-    -Iui_rml/include \
     -Imedia/include \
     -Iaddons/include \
     -I$(PS5_PAYLOAD_SDK)/target/user/homebrew/include/SDL2 \
@@ -48,7 +46,6 @@ CFLAGS := -Wall -g -O2 $(EXTRA_CFLAGS) \
     -DPP_4K_PRODUCT_STAGE=$(STAGE)
 
 LIBS := \
-    $(PS5_PAYLOAD_SDK)/target/user/homebrew/lib/librmlui.a \
     $(PS5_PAYLOAD_SDK)/target/user/homebrew/lib/libfreetype.a \
     $(PS5_PAYLOAD_SDK)/target/user/homebrew/lib/libharfbuzz.a \
     $(PS5_PAYLOAD_SDK)/target/user/homebrew/lib/libpng16.a \
@@ -100,7 +97,8 @@ UI_SRCS := \
     ui/src/evo_feedback.c \
     ui/src/evo_layout.c \
     ui/src/evo_keyboard.c \
-    ui/src/qrcodegen.c
+    ui/src/qrcodegen.c \
+    ui/src/evo_fail_screen.c
 
 MEDIA_SRCS := \
     media/src/evo_audio_dsp.c \
@@ -216,7 +214,7 @@ ADDON_SRCS := \
 # -Wall noise. Runs yt-dlp's YouTube challenge solver (evo_yt_link.c).
 addons/src/quickjs-amalgam.o: CFLAGS += -w
 
-# The bare-metal AGC device context and its 100% GPU RmlUi render interface
+# The bare-metal AGC device context and the UI kit's sceAgc batch renderer
 # are the only device render path - the AGC runtime owns sceAgc and
 # sceVideoOut outright. The OpenGL path, the ps5-opengl submodule and the
 # --gl / --gl-smoke / --gl-hdr-probe build modes were removed. This is off
@@ -259,6 +257,8 @@ gpu_broker/%.o: gpu_broker/%.cpp
 
 CORE_SRCS := \
     main.cpp \
+    core/src/evo_assets.cpp \
+    core/gen/evo_assets_index.cpp \
     core/src/Application.cpp \
     core/src/Bridge.cpp \
     core/src/services/SettingsService.cpp \
@@ -312,24 +312,6 @@ CORE_SRCS := \
 
 CORE_OBJS := $(CORE_SRCS:.cpp=.o)
 
-RMLUI_SRCS := \
-    ui_rml/src/evo_rmlui_render.cpp \
-    ui_rml/src/evo_rmlui_system.cpp \
-    ui_rml/src/evo_rmlui_app.cpp \
-    ui_rml/src/evo_rmlui_bridge.cpp \
-    ui_rml/src/evo_rmlui_fileinterface.cpp \
-    ui_rml/src/evo_rmlui_bundle.cpp \
-    ui_rml/src/evo_rmlui_bundle_data.cpp \
-    ui_rml/src/evo_rmlui_provider.cpp \
-    ui_rml/src/evo_rmlui_provider_art.cpp \
-    ui_rml/src/evo_rmlui_devstate.cpp
-
-ifeq ($(AGC_DEVICE),1)
-    RMLUI_SRCS += ui_rml/src/evo_rmlui_render_agc.cpp
-endif
-
-RMLUI_OBJS := $(RMLUI_SRCS:.cpp=.o)
-
 # ps5-homebrew-ui (third_party/ps5-homebrew-ui): the UI kit EVO's own screens
 # are moving to. Only the parts that build a DrawList are compiled - the kit's
 # OpenGL backend (gfx/gl_*, renderer, canvas, backdrop), its platform layer and
@@ -368,6 +350,10 @@ ifeq ($(AGC_DEVICE),1)
                    browser/ui/browser_ui.cpp \
                    browser/evo_page_engine.cpp browser/evo_shims.cpp
 endif
+# The provider screen's host (data, cursor, input, artwork): core/ calls it on
+# every build, so it is not inside the device-only list above.
+UI_KIT_SRCS += ui_kit/src/evo_provider_host.cpp ui_kit/src/evo_provider_art.cpp \
+               ui_kit/src/evo_ui_textures.cpp ui_kit/src/evo_ui_bridge.cpp
 UI_KIT_OBJS := $(UI_KIT_SRCS:.cpp=.o)
 
 HUI_CXXFLAGS := $(filter-out -std=c++17,$(CXXFLAGS)) -std=c++20 \
@@ -391,7 +377,7 @@ browser/%.o: browser/%.cpp
 # real hardware cycles). package-app.sh's app-cflags.stamp only force-cleans on
 # a *flag* change, not a header edit.
 DEPFLAGS := -MMD -MP
-ALL_DEPS := $(GPUB_OBJS:.o=.d) $(C_OBJS:.o=.d) $(RMLUI_OBJS:.o=.d) $(CORE_OBJS:.o=.d) $(HUI_OBJS:.o=.d) $(UI_KIT_OBJS:.o=.d)
+ALL_DEPS := $(GPUB_OBJS:.o=.d) $(C_OBJS:.o=.d) $(CORE_OBJS:.o=.d) $(HUI_OBJS:.o=.d) $(UI_KIT_OBJS:.o=.d)
 
 # CCACHE=ccache (set by scripts/package-app.sh and build-evoplayer.sh) caches each
 # object by its preprocessed source + flags, so switching between the payload
@@ -418,17 +404,17 @@ all: $(ELF)
 #   print-objects  emit the object paths (relative to this dir), space-separated
 # -----------------------------------------------------------------------------
 .PHONY: objects print-objects
-objects: $(GPUB_OBJS) $(C_OBJS) $(RMLUI_OBJS) $(CORE_OBJS) $(HUI_OBJS) $(UI_KIT_OBJS)
+objects: $(GPUB_OBJS) $(C_OBJS) $(CORE_OBJS) $(HUI_OBJS) $(UI_KIT_OBJS)
 
 print-objects:
-	@echo $(GPUB_OBJS) $(C_OBJS) $(RMLUI_OBJS) $(CORE_OBJS) $(HUI_OBJS) $(UI_KIT_OBJS)
+	@echo $(GPUB_OBJS) $(C_OBJS) $(CORE_OBJS) $(HUI_OBJS) $(UI_KIT_OBJS)
 
-$(ELF): $(GPUB_OBJS) $(C_OBJS) $(RMLUI_OBJS) $(CORE_OBJS) $(HUI_OBJS) $(UI_KIT_OBJS)
+$(ELF): $(GPUB_OBJS) $(C_OBJS) $(CORE_OBJS) $(HUI_OBJS) $(UI_KIT_OBJS)
 	$(CXX) $(CFLAGS) -o $@ $^ $(LIBS)
 	@echo "STAGE=$(STAGE)"
 	@sha256sum $@
 	@ls -la $@
 
 clean:
-	rm -f $(ELF) $(GPUB_OBJS) $(C_OBJS) $(RMLUI_OBJS) $(CORE_OBJS) $(HUI_OBJS) $(UI_KIT_OBJS) $(ALL_DEPS)
+	rm -f $(ELF) $(GPUB_OBJS) $(C_OBJS) $(CORE_OBJS) $(HUI_OBJS) $(UI_KIT_OBJS) $(ALL_DEPS)
 	rm -rf artifacts/4k_stages ui_kit/obj

@@ -2,7 +2,7 @@
 #include "evo/Application.hpp"
 #include "evo_textreader.h"
 #include "evo_screens.h"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_toast.h"
 
@@ -128,15 +128,15 @@ void TextReaderScreen::update(double deltaMs) {
 }
 
 void TextReaderScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_reader_params_t params;
+    evo_ui_reader_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     if (!s_docLoaded) {
         params.title = "Document Viewer";
         params.subtitle = m_filePath.c_str();
         params.notice = "NO DOCUMENT LOADED";
-        evo_rmlui_update_reader(&params);
-        evo_rmlui_render_reader(framebuffer, width, height);
+        evo_ui_update_reader(&params);
+        evo_ui_render_reader(framebuffer, width, height);
         return;
     }
 
@@ -169,7 +169,7 @@ void TextReaderScreen::render(uint32_t* framebuffer, int width, int height) {
     int shown = s_doc.line_count - s_doc.top;
     if (shown > cap) shown = cap;
     if (shown < 0) shown = 0;
-    if (shown > EVO_RMLUI_READER_LINES) shown = EVO_RMLUI_READER_LINES;
+    if (shown > EVO_UI_READER_LINES) shown = EVO_UI_READER_LINES;
     params.line_count = shown;
 
     if (s_doc.line_count > 0) {
@@ -186,7 +186,7 @@ void TextReaderScreen::render(uint32_t* framebuffer, int width, int height) {
         params.footnote = footBuf;
     }
 
-    static char lineBuffers[EVO_RMLUI_READER_LINES][512];
+    static char lineBuffers[EVO_UI_READER_LINES][512];
     for (int i = 0; i < shown; ++i) {
         int idx = s_doc.top + i;
         if (idx < s_doc.line_count && s_doc.lines && s_doc.lines[idx].begin) {
@@ -201,8 +201,8 @@ void TextReaderScreen::render(uint32_t* framebuffer, int width, int height) {
         }
     }
 
-    evo_rmlui_update_reader(&params);
-    evo_rmlui_render_reader(framebuffer, width, height);
+    evo_ui_update_reader(&params);
+    evo_ui_render_reader(framebuffer, width, height);
 }
 
 } // namespace evo

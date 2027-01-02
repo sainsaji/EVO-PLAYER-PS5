@@ -1,7 +1,7 @@
 /*
  * evo_hui_surround.cpp - Surround Sound Studio (#106) on ps5-homebrew-ui.
  *
- * Same state and same layout as assets/rml/surround.rml, drawn as shapes:
+ * The surround test screen, drawn as shapes:
  * actions + monitor on the left, the 2.5D room stage in the middle, levels /
  * modes / output (or the calibration report) on the right.
  */
@@ -37,10 +37,10 @@ constexpr Rect kStage{kOx + 440.0f, kTop, 836.0f, 694.0f};
 constexpr float kCx = kStage.x + 418.0f;      /* the sweet spot */
 constexpr float kCy = kStage.y + 360.0f;
 
-const char *kActionLabel[EVO_RMLUI_SURROUND_ACTIONS] = {
+const char *kActionLabel[EVO_UI_SURROUND_ACTIONS] = {
     "3D SOUND FIELD", "AUTO CALIBRATION (MIC)", "SPATIAL ORB - FREE ROAM", "360 ROTATION SWEEP",
     "AUTO TEST 5.1",  "AUTO TEST 7.1",          "SPEAKER LAYOUT",          "SILENCE / STOP"};
-const char *kActionSub[EVO_RMLUI_SURROUND_ACTIONS] = {
+const char *kActionSub[EVO_UI_SURROUND_ACTIONS] = {
     "INTERACTIVE SPATIAL AUDIO TEST", "DUALSENSE MICROPHONE CALIBRATION", "POSITIONING TEST",
     "CIRCULAR SURROUND TEST",         "6-CHANNEL SEQUENCE",               "8-CHANNEL SEQUENCE",
     "",                               "STOP ALL AUDIO OUTPUT"};
@@ -65,10 +65,10 @@ void label(DrawList &list, const ui::FontRef &font, const std::string &s, float 
 }
 } // namespace
 
-void SurroundScreen::set(const evo_rmlui_surround_params_t &p)
+void SurroundScreen::set(const evo_ui_surround_params_t &p)
 {
     p_ = p;
-    for (int i = 0; i < EVO_RMLUI_SURROUND_SPEAKERS; ++i)
+    for (int i = 0; i < EVO_UI_SURROUND_SPEAKERS; ++i)
     {
         names_[i] = (i < p.speaker_count && p.speakers[i].name) ? p.speakers[i].name : "";
         labels_[i] = (i < p.speaker_count && p.speakers[i].label) ? p.speakers[i].label : "";
@@ -81,12 +81,12 @@ void SurroundScreen::set(const evo_rmlui_surround_params_t &p)
 
 std::string SurroundScreen::label_of(int ch) const
 {
-    return (ch >= 0 && ch < p_.speaker_count && ch < EVO_RMLUI_SURROUND_SPEAKERS) ? labels_[ch] : "-";
+    return (ch >= 0 && ch < p_.speaker_count && ch < EVO_UI_SURROUND_SPEAKERS) ? labels_[ch] : "-";
 }
 
 std::string SurroundScreen::name_of(int ch) const
 {
-    return (ch >= 0 && ch < p_.speaker_count && ch < EVO_RMLUI_SURROUND_SPEAKERS) ? names_[ch] : "-";
+    return (ch >= 0 && ch < p_.speaker_count && ch < EVO_UI_SURROUND_SPEAKERS) ? names_[ch] : "-";
 }
 
 bool SurroundScreen::focus(FocusInfo *out) const
@@ -94,18 +94,18 @@ bool SurroundScreen::focus(FocusInfo *out) const
     if (p_.rail_focused || p_.view_mode != EVO_SURROUND_VIEW_STAGE)
         return false;
     const int s = p_.selected_item;
-    if (s >= 0 && s < EVO_RMLUI_SURROUND_ACTIONS)
+    if (s >= 0 && s < EVO_UI_SURROUND_ACTIONS)
     {
         out->id = fmt("srd-action-%d", s);
         out->text = kActionLabel[s];
         out->index = s + 1;
-        out->total = EVO_RMLUI_SURROUND_ACTIONS;
+        out->total = EVO_UI_SURROUND_ACTIONS;
         out->rect = {kOx, kTop + s * 70.0f, 420.0f, 62.0f};
-        for (int i = 0; i < EVO_RMLUI_SURROUND_ACTIONS; ++i)
+        for (int i = 0; i < EVO_UI_SURROUND_ACTIONS; ++i)
             out->focusable.push_back({fmt("srd-action-%d", i), kActionLabel[i]});
         return true;
     }
-    const int ch = s - EVO_RMLUI_SURROUND_ACTIONS;
+    const int ch = s - EVO_UI_SURROUND_ACTIONS;
     if (ch >= 0 && ch < p_.speaker_count)
     {
         out->id = fmt("srd-spk-%d", ch);
@@ -162,7 +162,7 @@ void SurroundScreen::draw(DrawList &list, const Context &ctx) const
     }
     else
     {
-        add(ui::Button::cross, p_.selected_item >= EVO_RMLUI_SURROUND_ACTIONS ? "Test tone" : "Select");
+        add(ui::Button::cross, p_.selected_item >= EVO_UI_SURROUND_ACTIONS ? "Test tone" : "Select");
         add(ui::Button::dpad, "2D navigate");
         add(ui::Button::square, "5.1 / 7.1");
         add(ui::Button::triangle, "Silence");
@@ -181,11 +181,11 @@ void SurroundScreen::draw_left(DrawList &list, const Context &ctx) const
     const bool v_orb = p_.view_mode == EVO_SURROUND_VIEW_ORB;
     const bool v_stage = !v_orb && !v_cal;
     const bool is51 = p_.is_51_layout != 0;
-    const int n_spk = std::min(p_.speaker_count, (int)EVO_RMLUI_SURROUND_SPEAKERS);
+    const int n_spk = std::min(p_.speaker_count, (int)EVO_UI_SURROUND_SPEAKERS);
     const int running = v_cal ? 1 : (v_orb ? (p_.tone_follow ? 0 : 2) : -1);
 
     label(list, fonts.semibold, "TESTS", kOx, kTop - 8, 16, pal.text_muted, Align::left, 1.6f);
-    for (int i = 0; i < EVO_RMLUI_SURROUND_ACTIONS; ++i)
+    for (int i = 0; i < EVO_UI_SURROUND_ACTIONS; ++i)
     {
         Rect r{kOx, kTop + i * 58.0f, 420, 52};
         const bool focused = v_stage && !p_.rail_focused && p_.selected_item == i;
@@ -234,9 +234,9 @@ void SurroundScreen::draw_left(DrawList &list, const Context &ctx) const
                           : "STATUS: [ CROSS PLAYS THE LOUDEST SPEAKER ]";
         }
     }
-    else if (p_.selected_item >= EVO_RMLUI_SURROUND_ACTIONS)
+    else if (p_.selected_item >= EVO_UI_SURROUND_ACTIONS)
     {
-        const int ch = p_.selected_item - EVO_RMLUI_SURROUND_ACTIONS;
+        const int ch = p_.selected_item - EVO_UI_SURROUND_ACTIONS;
         title = fmt("%s (%s)", name_of(ch).c_str(), lab(ch).c_str());
         l1 = fmt("TEST TONE: %.0f HZ \xC2\xB7 CHANNEL %d", ch < n_spk ? p_.speakers[ch].hz : 0.0, ch);
         l2 = "D-PAD MOVES BETWEEN SPEAKERS BY ROOM POSITION";
@@ -245,7 +245,7 @@ void SurroundScreen::draw_left(DrawList &list, const Context &ctx) const
     }
     else
     {
-        const int a = std::max(0, std::min(EVO_RMLUI_SURROUND_ACTIONS - 1, p_.selected_item));
+        const int a = std::max(0, std::min(EVO_UI_SURROUND_ACTIONS - 1, p_.selected_item));
         title = kActionLabel[a];
         l1 = (a == 6) ? std::string(is51 ? "LAYOUT: 5.1 (6 CHANNELS)" : "LAYOUT: 7.1 (8 CHANNELS)")
                       : std::string(kActionSub[a]);
@@ -275,7 +275,7 @@ void SurroundScreen::draw_stage(DrawList &list, const Context &ctx) const
     const bool v_orb = p_.view_mode == EVO_SURROUND_VIEW_ORB;
     const bool v_stage = !v_orb && !v_cal;
     const bool measuring = v_cal && p_.cal_phase == EVO_SURROUND_CAL_MEASURING;
-    const int n_spk = std::min(p_.speaker_count, (int)EVO_RMLUI_SURROUND_SPEAKERS);
+    const int n_spk = std::min(p_.speaker_count, (int)EVO_UI_SURROUND_SPEAKERS);
     const int emitting = v_cal ? (measuring ? p_.cal_channel : -1) : p_.active_channel;
     const double ppm = p_.px_per_m > 1.0f ? p_.px_per_m : 100.0f;
 
@@ -317,7 +317,7 @@ void SurroundScreen::draw_stage(DrawList &list, const Context &ctx) const
     /* speakers */
     for (int i = 0; i < n_spk; ++i)
     {
-        const evo_rmlui_surround_speaker_t &spk = p_.speakers[i];
+        const evo_ui_surround_speaker_t &spk = p_.speakers[i];
         if (spk.hidden)
             continue;
         const bool tone = emitting == spk.ch;
@@ -374,7 +374,7 @@ void SurroundScreen::draw_stage(DrawList &list, const Context &ctx) const
     const float od = 26.0f * scale;
     const bool bright = v_orb || v_cal || p_.active_channel >= 0 || p_.field_playing;
 
-    for (int i = 0; i < p_.trail_count && i < EVO_RMLUI_SURROUND_TRAIL && (v_orb || p_.sweep_rotation); ++i)
+    for (int i = 0; i < p_.trail_count && i < EVO_UI_SURROUND_TRAIL && (v_orb || p_.sweep_rotation); ++i)
         list.circle(kCx + p_.trail_x[i], kCy + p_.trail_y[i] - lift, od * (0.62f - 0.09f * i) * 0.5f,
                     kCyan.with_alpha(0.34f * (1.0f - i / 5.0f)));
 
@@ -442,11 +442,11 @@ void SurroundScreen::draw_right(DrawList &list, const Context &ctx) const
     };
 
     panel(0, 392, "CHANNEL LEVELS");
-    for (int i = 0; i < p_.order_count && i < EVO_RMLUI_SURROUND_SPEAKERS; ++i)
+    for (int i = 0; i < p_.order_count && i < EVO_UI_SURROUND_SPEAKERS; ++i)
     {
         const int ch = p_.order[i];
         const bool tone = emitting == ch;
-        const float level = tone ? 1.0f : ((ch >= 0 && ch < EVO_RMLUI_SURROUND_SPEAKERS) ? p_.proximity[ch] : 0.0f);
+        const float level = tone ? 1.0f : ((ch >= 0 && ch < EVO_UI_SURROUND_SPEAKERS) ? p_.proximity[ch] : 0.0f);
         const float y = kTop + 52.0f + i * 40.0f;
         label(list, fonts.semibold, label_of(ch), x + 20, y + 22, 18, tone ? kCyan : kWhite);
         list.rounded_rect({x + 80, y + 10, 220, 12}, 6, Color::rgb(0x18263a));
@@ -535,13 +535,13 @@ void SurroundScreen::draw_calibration(DrawList &list, const Context &ctx) const
     static const char *kHead[4] = {"CH", "LEVEL", "PATH", "DELAY"};
     for (int c = 0; c < 4; ++c)
         label(list, fonts.semibold, kHead[c], x + cols[c], kTop + 332, 13, pal.text_muted, Align::left, 1.2f);
-    for (int i = 0; i < p_.order_count && i < EVO_RMLUI_SURROUND_SPEAKERS; ++i)
+    for (int i = 0; i < p_.order_count && i < EVO_UI_SURROUND_SPEAKERS; ++i)
     {
         const int ch = p_.order[i];
         const bool now = p_.cal_phase == EVO_SURROUND_CAL_MEASURING && ch == p_.cal_channel;
         std::string c1 = "-", c2 = "-", c3 = "-";
         bool missed = false;
-        if (results && ch >= 0 && ch < EVO_RMLUI_SURROUND_SPEAKERS)
+        if (results && ch >= 0 && ch < EVO_UI_SURROUND_SPEAKERS)
         {
             if (p_.cal_detected[ch])
             {

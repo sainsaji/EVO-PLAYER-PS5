@@ -2,7 +2,7 @@
  * evo_perf_monitor — rolling telemetry for the playback diagnostic HUD (#63).
  *
  * GL-5 (#81) first pass: GPU frame-budget and direct-memory pool usage, each a
- * short rolling history the RmlUi #stats-hud draws as a sparkline. CPU% is
+ * short rolling history the OSD's stats HUD draws as a sparkline. CPU% is
  * best-effort (CLOCK_PROCESS_CPUTIME_ID; 0 when the platform has no such clock).
  *
  * Sampled from the render loop via evo_perf_monitor_tick() every frame; the

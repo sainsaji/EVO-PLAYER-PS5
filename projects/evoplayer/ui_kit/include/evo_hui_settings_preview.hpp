@@ -1,6 +1,6 @@
 /*
  * evo_hui_settings_preview.hpp - the preview card beside the Settings rows (#158).
- * One drawing function per EVO_RMLUI_PREVIEW_* kind; every setting gets at least
+ * One drawing function per EVO_UI_PREVIEW_* kind; every setting gets at least
  * the INFO card (icon + plain-words benefit).
  */
 #ifndef EVO_HUI_SETTINGS_PREVIEW_HPP
@@ -16,7 +16,7 @@ namespace evo::kit
 
 struct SettingsPreview
 {
-    int kind = 0;   /* EVO_RMLUI_PREVIEW_*; 0 = no card */
+    int kind = 0;   /* EVO_UI_PREVIEW_*; 0 = no card */
     int index = 0;  /* the highlighted choice (toggle: 0 = off, 1 = on) */
     bool toggle = false;
     std::string title;

@@ -6,7 +6,7 @@
 #include "evo/screens/PlayerMenuScreen.hpp"
 #include "evo_provider.h"
 #include "evo_plugin.h"   /* #398 skip marks */
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_playback.h"
 #include "evo_demux.h"
 #include "evo_audio_out.h"
@@ -57,7 +57,6 @@ extern int detected_audio_rate;
 extern int evo_audio_channels;
 extern char current_media_path[768];
 extern double resume_base_offset_seconds;
-void draw_video_frame_to_fb(uint32_t *fb, int x, int y, int max_w, int max_h);
 extern pp_playback g_pp_pb;
 /* Bridge.cpp - raised at open and again whenever the demux queue runs dry on a
  * network source. Both decode threads are parked for as long as it is set. */
@@ -1802,7 +1801,7 @@ void PlayerScreen::feedPerformanceHud() {
     hud.cpu_pct = s.cpu_pct;
     hud.cpu_peak_pct = s.cpu_peak_pct;
 
-    evo_rmlui_update_perf_hud(&hud);
+    evo_ui_update_perf_hud(&hud);
 }
 
 void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
@@ -1813,25 +1812,10 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
     static int s_player_screen_log = 5;
     if (s_player_screen_log > 0) {
         s_player_screen_log--;
-        evo_boot_log("PlayerScreen::render fb=%p %dx%d alpha=%d rml_init=%d",
+        evo_boot_log("PlayerScreen::render fb=%p %dx%d alpha=%d ui_init=%d",
                      (void*)framebuffer, width, height, m_osdVisibilityAlpha,
-                     evo_rmlui_is_initialized());
+                     evo_ui_is_initialized());
         evo_boot_log_flush();
-    }
-
-    /*
-     * Both branches only matter to the CPU rasteriser. In AGC mode RmlUi draws
-     * through the GPU and never reads this buffer back, so the music-mode fill
-     * was 8.3 MB of stores a frame that nothing looked at -
-     * draw_video_frame_to_fb has already been an empty function since the GL
-     * quad took over.
-     */
-    if (evo_rmlui_blit_mode()) {
-        if (!playback->isMusicMode()) {
-            draw_video_frame_to_fb(framebuffer, 0, 0, width, height);
-        } else {
-            std::fill_n(framebuffer, width * height, 0xFF000000);
-        }
     }
 
     char activeSubText[PROSPERO_EMBEDDED_SUBTITLE_TEXT_SIZE] = {0};
@@ -1861,7 +1845,7 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
                                             sizeof(secondarySubText));
     }
 
-    if (m_osdVisibilityAlpha > 0 && evo_rmlui_is_initialized()) {
+    if (m_osdVisibilityAlpha > 0 && evo_ui_is_initialized()) {
         std::string titleStr, metaStr;
         /*
          * #90 / #9: a provider supplies its own title, and deriving one from
@@ -2207,13 +2191,13 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
             p.ends_at = endsAtBuf;
         }
 
-        evo_rmlui_update_playback_params(&p);
+        evo_ui_update_playback_params(&p);
         if (m_showStatsForNerds) {
             feedPerformanceHud();
         }
-        evo_rmlui_render_playback_osd(framebuffer, width, height);
+        evo_ui_render_playback_osd(framebuffer, width, height);
     } else if ((activeSubText[0] || secondarySubText[0] || hasSubImage || g_skip.shown >= 0) && !playback->isMusicMode() &&
-               evo_rmlui_is_initialized()) {
+               evo_ui_is_initialized()) {
         evo_playback_osd_params_t p;
         std::memset(&p, 0, sizeof(p));
         p.title = "Video Playback";
@@ -2244,8 +2228,8 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
         p.fps = perf_render_fps;
         p.debug_overlay = evo_fps_counter_enabled();
 
-        evo_rmlui_update_playback_params(&p);
-        evo_rmlui_render_playback_osd(framebuffer, width, height);
+        evo_ui_update_playback_params(&p);
+        evo_ui_render_playback_osd(framebuffer, width, height);
     }
 }
 

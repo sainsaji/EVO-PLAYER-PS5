@@ -52,11 +52,11 @@ void hint_row(DrawList &list, const ui::Fonts &fonts, const ui::Hint *hints, int
 
 /* ------------------------------------------------------- subtitle picker */
 
-void SubtitlePicker::set(const evo_rmlui_subtitles_params_t &p)
+void SubtitlePicker::set(const evo_ui_subtitles_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
-    /* The values carry their own "SYNC: " / "2ND: " prefix for the RmlUi
-     * screen; the pills here already print a label, so drop it. */
+    /* The values carry their own "SYNC: " / "2ND: " prefix (the core/ screen
+     * builds them that way); the pills here already print a label, so drop it. */
     auto unprefix = [](std::string s, const char *prefix) {
         const std::size_t n = std::char_traits<char>::length(prefix);
         return s.compare(0, n, prefix) == 0 ? s.substr(n) : s;
@@ -337,7 +337,7 @@ bool SubtitlePicker::focus(FocusInfo *out) const
 
 /* ------------------------------------------------------------ media info */
 
-void MediaInfoCard::set(const evo_rmlui_mediainfo_params_t &p)
+void MediaInfoCard::set(const evo_ui_mediainfo_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     title_ = str(p.title);

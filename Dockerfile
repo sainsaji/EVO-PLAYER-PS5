@@ -170,9 +170,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ccache \
     \
     # -- host OpenGL for the UI preview harness (render-overhaul GL-2, #78).
-    #    tools/uiview_playback_rml renders the RmlUi screens through RmlUi's
-    #    RenderInterface_GL3 to prove the GL port against the CPU rasteriser,
-    #    with NO console. The container has no display, so it uses an EGL
+    #    tools/hui_preview.sh renders the kit screens through the kit's own
+    #    OpenGL backend, with NO console. The container has no display, so it uses an EGL
     #    surfaceless context backed by Mesa's llvmpipe software renderer:
     #      libegl-dev / libgl-dev / libgles-dev / mesa-common-dev -> EGL + GL
     #        3.3 core headers and the libglvnd dispatch libs (-lEGL -lGL).

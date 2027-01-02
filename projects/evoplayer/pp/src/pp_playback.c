@@ -4,7 +4,7 @@
  * GL-4 (#80) Stage 3 removed everything else: the CPU YUV->BGRA converters, the
  * tiled VideoOut present, the sceAgc GPU present, the V8/V3/1080 backend enum
  * and the `display` double buffer. push_frame now paces the decoded frame on
- * the presentation clock and publishes its planes; ui_rml/evo_gl_context_device
+ * the presentation clock and publishes its planes; the old evo_gl_context_device
  * uploads them as R8/RG8 textures and converts on the quad.
  */
 #include "pp_p95.h"

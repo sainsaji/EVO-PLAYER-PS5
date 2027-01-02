@@ -1,6 +1,6 @@
 #include "evo/screens/SubtitleFileScreen.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_toast.h"
 #include "evo_readdir.h"
@@ -182,7 +182,7 @@ void SubtitleFileScreen::navigate(int delta) {
         }
     }
     m_selectedIndex = next;
-    if (m_selectedIndex >= m_scrollOffset + EVO_RMLUI_LIST_ROWS) m_scrollOffset = m_selectedIndex - EVO_RMLUI_LIST_ROWS + 1;
+    if (m_selectedIndex >= m_scrollOffset + EVO_UI_LIST_ROWS) m_scrollOffset = m_selectedIndex - EVO_UI_LIST_ROWS + 1;
     if (m_selectedIndex < m_scrollOffset) m_scrollOffset = m_selectedIndex;
     evo_feedback(EVO_FB_MOVE);
 }
@@ -192,8 +192,8 @@ bool SubtitleFileScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t r
     (void)released;
     if (pressed & PadButtons::Up) { navigate(-1); return true; }
     if (pressed & PadButtons::Down) { navigate(1); return true; }
-    if (pressed & PadButtons::L1) { navigate(-EVO_RMLUI_LIST_ROWS); return true; }
-    if (pressed & PadButtons::R1) { navigate(EVO_RMLUI_LIST_ROWS); return true; }
+    if (pressed & PadButtons::L1) { navigate(-EVO_UI_LIST_ROWS); return true; }
+    if (pressed & PadButtons::R1) { navigate(EVO_UI_LIST_ROWS); return true; }
     if (pressed & PadButtons::Cross) { activate(); return true; }
     if (pressed & PadButtons::Triangle) {   /* straight back to the places */
         evo_feedback(EVO_FB_CANCEL);
@@ -209,7 +209,7 @@ bool SubtitleFileScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t r
 }
 
 void SubtitleFileScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_list_params_t params;
+    evo_ui_list_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     static std::string s_where;
@@ -236,7 +236,7 @@ void SubtitleFileScreen::render(uint32_t* framebuffer, int width, int height) {
         params.empty_hint = "Only .srt files and folders are listed. Circle goes up a folder.";
         params.empty_icon = "../icons/icon_subtitles.png";
     } else {
-        const int rows = std::min(EVO_RMLUI_LIST_ROWS, std::max(0, total - m_scrollOffset));
+        const int rows = std::min(EVO_UI_LIST_ROWS, std::max(0, total - m_scrollOffset));
         params.row_count = rows;
         for (int i = 0; i < rows; ++i) {
             const Row& r = m_rows[m_scrollOffset + i];
@@ -258,8 +258,8 @@ void SubtitleFileScreen::render(uint32_t* framebuffer, int width, int height) {
     params.hints[2].glyph_path = "../icons/btn_circle.png";
     params.hints[2].label = m_stack.empty() ? "BACK" : "UP";
 
-    evo_rmlui_update_list(&params);
-    evo_rmlui_render_list(framebuffer, width, height);
+    evo_ui_update_list(&params);
+    evo_ui_render_list(framebuffer, width, height);
 }
 
 } // namespace evo

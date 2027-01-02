@@ -73,6 +73,7 @@ extern "C" int perf_render_fps;
 #include "evo_favorites.h"
 #include "evo_theme.h"
 #include "evo_hui.h"   /* #399 evo_hui_theme_assets_changed */
+#include "evo_fail_screen.h"   /* #403: shown when the kit cannot start */
 #include "evo_keyboard.h"
 #include "evo_feedback.h"
 #include "evo_input.h"
@@ -90,12 +91,12 @@ extern "C" int perf_render_fps;
 #include "evo_provider_bundle.h"
 /* For the provider host's teardown ordering in shutdown(); the C entry points
  * live beside the class that implements them. */
-#include "evo_rmlui_provider.h"
+#include "evo_provider_host.h"
 #include "pp_playback.h"
 #include "evo_playback.h"
 #include "evo_adec.h"
 #include "evo_hw.h"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_perf_monitor.h"
 #include "evo_vdec.h"
 
@@ -173,6 +174,16 @@ extern "C" int sceSystemServiceKillApp(int app_id, int a, int b, int c);
 
 /* #120: a newer release was found and the user has not answered the card yet. */
 static bool g_upd_card_wanted = false;
+
+/*
+ * #403: the interface could not start. Every screen is drawn by the kit; when it
+ * does not start (fonts, its GPU pipeline, or /mnt/usb0/evo_no_hui on purpose)
+ * the frame loop draws the kit-free error screen instead of any screen. Decided
+ * once, at the first UI frame, which is where the kit used to start itself.
+ */
+static bool g_ui_checked = false;
+static bool g_ui_failed = false;
+static bool g_ui_fail_uploaded = false;
 #endif
 
 /* #238: sceSystemServiceGetStatus's answer, the PS4 layout with room to
@@ -410,7 +421,7 @@ bool Application::initHardware() {
         /*
          * The runtime resolves what the panel is actually running at while it
          * brings VideoOut up, and may have settled on something other than the
-         * 1080p default. Everything built below - the RmlUi contexts, the
+         * 1080p default. Everything built below - the UI, the
          * video output rect, the UI scratch surface - has to use that size.
          */
         evo_agc_runtime_get_size(&DisplayWidth, &DisplayHeight);
@@ -471,19 +482,7 @@ bool Application::initHardware() {
         toast("PAD OPEN OK", "Controller connected");
     }
 
-    evo_rmlui_init(DisplayWidth, DisplayHeight);
-    /*
-     * The three screen footers (list, browser, changelog) render m_version,
-     * but only behind `if (!m_version.empty())` - and nothing in the app ever
-     * called this, so m_version was always empty and all three fell through to
-     * the literal baked into the .rml. They had been showing v0.7.1 ever since
-     * that string was last hand-edited. Only the host tools set it, which is
-     * why uiview looked right while the console did not.
-     */
-    const char* app_ver = (EVO_PLAYER_VERSION[0] == 'v' || EVO_PLAYER_VERSION[0] == 'V')
-                          ? EVO_PLAYER_VERSION
-                          : ("v" EVO_PLAYER_VERSION);
-    evo_rmlui_set_version(app_ver);
+    evo_ui_init(DisplayWidth, DisplayHeight);
 
     evo_input_reset(&evo_pad_state);
     evo_feedback_init(m_padHandle, SoundEffectCallback);
@@ -612,9 +611,9 @@ bool Application::initScreens() {
  *    written to be re-entrant, so it is now guarded rather than every step
  *    being made individually idempotent.
  *
- * 2. It released the GPU before the UI that was using it. evo_rmlui_shutdown()
- *    existed but had no caller anywhere in the tree, so RmlUi kept its render
- *    interface, its compiled geometry and its textures while
+ * 2. It released the GPU before the UI that was using it. evo_ui_shutdown()
+ *    existed but had no caller anywhere in the tree, so the UI kept its GPU
+ *    buffers and its textures while
  *    evo_agc_runtime_shutdown() closed VideoOut and unmapped the pool - and
  *    then unwound at static-destruction time against a runtime that was gone.
  *    The UI now goes first, while the runtime that owns its allocator is still
@@ -767,16 +766,15 @@ void Application::shutdown() {
     evo_webui_shutdown();
 
     /*
-     * #90: providers down before RmlUi.
+     * #90: providers down before the UI.
      *
-     * The provider host holds an Rml context and textures in the render
-     * interface's registry, so it has to let go of them while Rml is still
-     * alive - evo_rmlui_shutdown() below runs Rml::Shutdown(), after which
-     * closing a context is a use-after-free. Same ordering constraint the
-     * comment above evo_rmlui_shutdown() describes for the AGC runtime.
+     * The provider host holds artwork textures in the kit's texture store, so
+     * it has to let go of them while the kit is still up - evo_ui_shutdown()
+     * below shuts the kit down. Same ordering constraint the comment above
+     * evo_ui_shutdown() describes for the AGC runtime.
      */
-    if (evo_rmlui_provider_is_open())
-        evo_rmlui_provider_close();
+    if (evo_ui_provider_is_open())
+        evo_ui_provider_close();
     evo_provider_art_clear();
     evo_provider_mgr_shutdown();
     evo_plugins_shutdown();
@@ -788,8 +786,8 @@ void Application::shutdown() {
     evo_boot_log_flush();
 
     /* Before the AGC runtime - see (2) above. */
-    evo_rmlui_shutdown();
-    evo_boot_log("shutdown: rmlui down");
+    evo_ui_shutdown();
+    evo_boot_log("shutdown: ui down");
     evo_boot_log_flush();
 
     evo_agc_runtime_shutdown();
@@ -1000,11 +998,10 @@ void webui_playback_pump() {}
 /*
  * A system notification, which is the only on-screen feedback available here.
  *
- * The app's own toast goes through a second Rml::Context and is disabled
- * (#75: it SIGSEGVs the plain .ffpfsc build on frame 1), so toast() draws
- * nothing and a screenshot gave no sign it had worked. This is the same
- * notification path --breadcrumbs uses for the boot trace; it is the
- * platform's, not RmlUi's, so it is unaffected.
+ * The app's own toast was once disabled (#75: it SIGSEGVed the plain .ffpfsc
+ * build on frame 1), so toast() drew nothing and a screenshot gave no sign it
+ * had worked. This is the same notification path --breadcrumbs uses for the
+ * boot trace; it is the platform's, not EVO's UI, so it does not depend on it.
  */
 struct evo_sys_note { char pad[45]; char msg[3075]; };
 extern "C" int sceKernelSendNotificationRequest(int, void *, unsigned long, int);
@@ -1517,7 +1514,7 @@ int Application::run() {
             const unsigned rev = evo_theme_revision();
             if (rev != s_themeRev) {
                 s_themeRev = rev;
-                if (m_settingsService) m_settingsService->syncThemeToRmlUi();
+                if (m_settingsService) m_settingsService->syncThemeToUi();
                 evo_hui_theme_assets_changed();
             }
         }
@@ -1597,11 +1594,7 @@ int Application::run() {
                     std::chrono::steady_clock::now().time_since_epoch()).count()));
         }
         g_pace.sub(0);    /* #344 pumps: net */
-        /* #90: completed provider UI bundle refreshes. Next to evo_net_poll
-         * because a refresh finishes inside one of its callbacks and this is
-         * what turns that into a main-thread callback for the screen. */
-        evo_bundle_poll();
-        g_pace.sub(1);    /* #344 pumps: bundles */
+        g_pace.sub(1);    /* #344 pumps: empty slot (was provider UI bundles) */
         /* #120: one background release check ~8 s after start-up, a toast if
          * there is a newer one. Never downloads without the user (Settings). */
         {
@@ -2024,7 +2017,8 @@ int Application::run() {
                     if (g_astart.spinner && toast_is_sticky()) toast_dismiss();
                 }
             } else {
-                if (hasInput) {
+                /* Behind the error screen nothing is visible, so nothing may act on a press. */
+                if (hasInput && !g_ui_failed) {
                     m_screenManager->handleInput(pressed, held, released);
                 }
             }
@@ -2078,12 +2072,12 @@ int Application::run() {
             s_last_pts = -1;
             g_pace.stop();
             if (evo_toast_visible()) {
-                evo_rmlui_set_active(1);
+                evo_ui_set_active(1);
                 evo_agc_runtime_frame_begin();
                 draw_prospero_toast(m_uiScratch);
                 evo_agc_runtime_note_ui_drawn();
                 evo_agc_runtime_present();
-                evo_rmlui_end_frame();
+                evo_ui_end_frame();
             } else {
                 usleep(8000);
             }
@@ -2232,15 +2226,15 @@ int Application::run() {
         bool hasAnim = evo::animation::AnimationManager::getInstance().hasActiveAnimations();
         /*
          * #90: a provider screen lives in its own Rml context, so its changes
-         * are invisible to evo_rmlui_needs_frame(). Without this a catalog
+         * are invisible to evo_ui_needs_frame(). Without this a catalog
          * page or a bundle refresh landing between two button presses would
          * not be drawn until the next press.
          */
         int uiActive = (frame < 10) || isPlayer || isSurround || hasInput || hasAnim ||
-                       evo_rmlui_needs_frame() ||
-                       evo_rmlui_provider_needs_frame() || (jb_repaint > 0);
+                       evo_ui_needs_frame() ||
+                       evo_ui_provider_needs_frame() || (jb_repaint > 0);
         if (jb_repaint > 0) jb_repaint--;
-        evo_rmlui_set_active(uiActive);
+        evo_ui_set_active(uiActive);
 
         if (frame < 5) {
             evo_bt("frame %d: uiActive=%d isPlayer=%d hasInput=%d", frame, uiActive, isPlayer ? 1 : 0, hasInput ? 1 : 0);
@@ -2256,16 +2250,6 @@ int Application::run() {
             if (frame < 5) {
                 evo_bt("frame %d: frame_begin done", frame);
                 evo_boot_log_flush();
-            }
-            /*
-             * Only the CPU rasteriser reads this buffer back. On the console
-             * RmlUi renders through the AGC interface and RenderCachedScreen
-             * does `(void)framebuffer`, so the 8.3 MB clear was pure cost on
-             * every menu frame. The allocation stays - the render entry points
-             * still reject a null pointer.
-             */
-            if (m_uiScratch && evo_rmlui_blit_mode()) {
-                std::memset(m_uiScratch, 0, static_cast<size_t>(DisplayWidth) * DisplayHeight * 4u);
             }
         }
 
@@ -2502,7 +2486,19 @@ int Application::run() {
                 swap = true;
             }
         } else {
-            if (m_uiScratch) {
+            if (m_uiScratch && !g_ui_checked && evo_agc_runtime_is_active()) {
+                g_ui_checked = true;
+                if (!evo_hui_start()) {
+                    g_ui_failed = true;
+                    evo_bt("FATAL ui: the interface did not start: %s - showing the error screen",
+                           evo_hui_fail_reason());
+                    evo_boot_log_flush();
+                }
+            }
+            if (m_uiScratch && g_ui_failed) {
+                if (!g_ui_fail_uploaded)
+                    evo_fail_screen_draw(m_uiScratch, DisplayWidth, DisplayHeight, evo_hui_fail_reason());
+            } else if (m_uiScratch) {
                 if (frame < 5) {
                     evo_bt("frame %d: screenManager render begin", frame);
                     evo_boot_log_flush();
@@ -2515,22 +2511,15 @@ int Application::run() {
             }
 
             // 5. Present if uiActive
-            if (uiActive && m_uiScratch) {
+            if (m_uiScratch && g_ui_failed) {
+                /* The error screen: one upload, then the same picture each frame. */
                 g_ps5_video_out_hdr = 0;
-                if (evo_rmlui_blit_mode()) {
-                    if (frame < 5) {
-                        evo_bt("frame %d: agc_composite_bgra begin", frame);
-                        evo_boot_log_flush();
-                    }
-                    evo_agc_composite_bgra(m_uiScratch, DisplayWidth, DisplayHeight, 1);
-                    if (frame < 5) {
-                        evo_bt("frame %d: agc_composite_bgra done", frame);
-                        evo_boot_log_flush();
-                    }
-                    swap = true;
-                } else {
-                    swap = evo_rmlui_consume_drew();
-                }
+                evo_agc_composite_bgra(m_uiScratch, DisplayWidth, DisplayHeight, g_ui_fail_uploaded ? 0 : 1);
+                g_ui_fail_uploaded = true;
+                swap = true;
+            } else if (uiActive && m_uiScratch) {
+                g_ps5_video_out_hdr = 0;
+                swap = evo_ui_consume_drew();
             }
         }
 
@@ -2550,7 +2539,7 @@ int Application::run() {
          */
         /* #237 spike S2b: a browser engine host's frame, over the screen and
          * under the toast. Only while a host sends frames. */
-        if (uiActive && evo_rmlui_render_webframe(1920, 1080))
+        if (uiActive && evo_ui_render_webframe(1920, 1080))
             swap = true;
         if (uiActive && evo_toast_visible()) {
             draw_prospero_toast(m_uiScratch);
@@ -2560,7 +2549,7 @@ int Application::run() {
         /*
          * The virtual keyboard, for the same reason and in the same place.
          *
-         * evo_rmlui_render_keyboard() had exactly one caller -
+         * evo_ui_render_keyboard() had exactly one caller -
          * evo_screen_keyboard() - and nothing called that, so the virtual
          * keyboard could not draw on ANY screen. It still opened and still
          * swallowed every button (the input dispatch routes everything to it
@@ -2579,8 +2568,8 @@ int Application::run() {
         } else if (uiActive && m_keyboardDrawn) {
             /*
              * One last call on the frame after it closes. evo_screen_keyboard()
-             * hides its RmlUi document when the keyboard is shut, but this gate
-             * meant that branch could never run: the document stayed visible,
+             * tells the UI the keyboard is shut, but this gate meant that
+             * branch could never run: the keyboard stayed "visible",
              * so #115's `ui` readback went on reporting a keyboard modal over
              * every screen that followed - the dev remote's view of the UI was
              * wrong from the first text entry onwards.
@@ -2616,7 +2605,7 @@ int Application::run() {
                 s_sw_p0 = s_sw_p1 = 0;
                 evo_sweep_probe_colour();
             }
-            evo_rmlui_end_frame();
+            evo_ui_end_frame();
 
 #if defined(EVO_APP_MODULE) || defined(EVO_TARGET_PS5)
             /*
@@ -2669,8 +2658,8 @@ int Application::run() {
             /*
              * Nothing was presented. A 1 ms spin here meant an idle menu ran
              * this loop ~1000 times a second, and every pass rebuilt each
-             * screen's RmlUi parameter block - strings and all - for a frame
-             * RenderCachedScreen then discarded because the UI was inactive.
+             * screen's UI parameter block - strings and all - for a frame the
+             * UI then discarded because it was inactive.
              * Idle backs off to display cadence; an active frame that simply
              * had nothing to draw still retries promptly.
              */

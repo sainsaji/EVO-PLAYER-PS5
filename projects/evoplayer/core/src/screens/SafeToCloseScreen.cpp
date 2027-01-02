@@ -1,5 +1,5 @@
 #include "evo/screens/SafeToCloseScreen.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 
 namespace evo {
 
@@ -15,7 +15,7 @@ bool SafeToCloseScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t re
 }
 
 void SafeToCloseScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_render_closed(framebuffer, width, height);
+    evo_ui_render_closed(framebuffer, width, height);
 }
 
 } // namespace evo

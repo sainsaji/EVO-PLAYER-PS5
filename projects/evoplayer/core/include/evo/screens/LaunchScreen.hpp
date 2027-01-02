@@ -3,7 +3,7 @@
 
 #include "evo/screens/StatefulScreen.hpp"
 #include "evo/fsm/StateMachine.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include <string>
 
 namespace evo {
@@ -45,7 +45,7 @@ public:
     bool handleInput(uint32_t pressed, uint32_t held, uint32_t released) override;
     void update(double deltaMs) override;
     void render(uint32_t* framebuffer, int width, int height) override;
-    static void fillHomeTips(evo_rmlui_launch_params_t& params);
+    static void fillHomeTips(evo_ui_launch_params_t& params);
 
 private:
     void initLaunchStateMachine();

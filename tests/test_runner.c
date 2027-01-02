@@ -410,27 +410,22 @@ static void test_emby_media_sources(void)
  * ========================================================================== */
 
 /*
- * #90: the provider bundle path check.
+ * #90: the provider cache path check.
  *
- * This is a trust boundary, not a tidiness check. A bundle's manifest names
- * where each of its files is written and, later, what LoadDocument opens, and
- * RmlUi's file interface reaches disk with a plain fopen() that validates
- * nothing. An entry of "../../../data/evoplayer/emby.conf" getting past
- * evo_bundle_path_safe() means a downloaded file written over stored
- * credentials.
- *
- * The docs claim every one of these is "enforced, not assumed". This is what
- * makes that sentence checkable.
+ * This is a trust boundary, not a tidiness check. Downloaded artwork is
+ * written under a provider's directory by name, with a plain fopen(). A name
+ * of "../../../data/evoplayer/emby.conf" getting past evo_bundle_path_safe()
+ * means a downloaded file written over stored credentials.
  */
 static void test_provider_bundle_path_safety(void)
 {
     TEST_START("Providers: bundle path escape rejection");
 
-    /* Legitimate shapes a real bundle uses. */
+    /* Legitimate shapes a cache file uses. */
     static const char *ok[] = {
-        "main.rml", "main.rcss", "fonts/Inter.ttf", "img/logo.png",
-        "a/b/c/deep.rcss", "with-dash_and_underscore.rml",
-        "dotted.name.rcss",            /* dots are fine inside a component */
+        "art/0123abcd.img", "main.json", "fonts/Inter.ttf", "img/logo.png",
+        "a/b/c/deep.png", "with-dash_and_underscore.img",
+        "dotted.name.png",             /* dots are fine inside a component */
         NULL
     };
     for (int i = 0; ok[i]; ++i)
@@ -481,7 +476,7 @@ static void test_provider_bundle_path_safety(void)
     /* evo_bundle_path() must refuse what path_safe refuses, and must not
      * produce a path outside the provider's own directory. */
     char out[512];
-    TEST_ASSERT(evo_bundle_path("iptv", "../escape.rml", out, sizeof out) != 0,
+    TEST_ASSERT(evo_bundle_path("iptv", "../escape.png", out, sizeof out) != 0,
                 "evo_bundle_path allowed an escape");
     TEST_ASSERT(evo_bundle_path("iptv", "main.rml", out, sizeof out) == 0,
                 "evo_bundle_path rejected a legitimate name");
@@ -1611,7 +1606,7 @@ extern void test_cov_cast(void);        /* tests/test_cov_cast.c: DIAL routes, L
 extern void test_cov_emby(void);        /* tests/test_cov_emby.c: Emby and Jellyfin against a stub server */
 extern void test_cov_stremio_account(void); /* tests/test_cov_stremio_account.c: link code, pulls, progress */
 extern void test_cov_iptv(void);        /* tests/test_cov_iptv.c: playlist fetch, guides, cache, pins */
-extern void test_cov_bundle(void);      /* tests/test_cov_bundle.c: SHA-256, manifest rules, bundle fetch */
+extern void test_cov_bundle(void);      /* tests/test_cov_bundle.c: SHA-256, provider cache dirs */
 extern void test_cov_plugin(void);      /* tests/test_cov_plugin.c: Lua plugins (#397) */
 extern void test_cov_mgr(void);       /* tests/test_cov_mgr.c: provider registry, resolver chain, Nuvio */
 extern void test_cov_osubs(void);       /* tests/test_cov_osubs.c: online subtitles list and downloads */

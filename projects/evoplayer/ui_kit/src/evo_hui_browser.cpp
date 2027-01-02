@@ -91,7 +91,7 @@ std::uint64_t hash_of(const std::string &s)
 
 } // namespace
 
-void BrowserScreen::set(const evo_rmlui_browser_params_t &p)
+void BrowserScreen::set(const evo_ui_browser_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     raw_ = p;
@@ -101,9 +101,9 @@ void BrowserScreen::set(const evo_rmlui_browser_params_t &p)
     for (int i = 0; i < p.filter_count && i < 4; ++i)
         chips_.push_back(str(p.filter_labels[i]));
     cards_.clear();
-    for (int i = 0; i < p.row_count && i < EVO_RMLUI_BROWSER_ROWS; ++i)
+    for (int i = 0; i < p.row_count && i < EVO_UI_BROWSER_ROWS; ++i)
     {
-        const evo_rmlui_browser_row_t &r = p.rows[i];
+        const evo_ui_browser_row_t &r = p.rows[i];
         Card c;
         c.name = str(r.name);
         c.detail = str(r.detail);
@@ -126,7 +126,7 @@ void BrowserScreen::set(const evo_rmlui_browser_params_t &p)
     ins_name_ = str(p.ins_name);
     ins_kind_ = str(p.ins_kind);
     props_.clear();
-    for (int i = 0; i < p.ins_prop_count && i < EVO_RMLUI_BROWSER_PROPS; ++i)
+    for (int i = 0; i < p.ins_prop_count && i < EVO_UI_BROWSER_PROPS; ++i)
         props_.emplace_back(str(p.ins_props[i].key), str(p.ins_props[i].value));
     status_[0] = str(p.status_res);
     status_[1] = str(p.status_vcodec);

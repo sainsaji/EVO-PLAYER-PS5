@@ -35,7 +35,7 @@ std::string fit(const ui::FontRef &font, const std::string &text, float size, fl
 
 /* ----------------------------------------------------------- DialogOverlay */
 
-void DialogOverlay::set(const evo_rmlui_dialog_params_t &p)
+void DialogOverlay::set(const evo_ui_dialog_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     eyebrow_ = str(p.eyebrow);
@@ -171,7 +171,7 @@ bool DialogOverlay::focus(FocusInfo *out) const
 
 /* ------------------------------------------------------------ ToastOverlay */
 
-void ToastOverlay::set(const evo_rmlui_toast_params_t &p)
+void ToastOverlay::set(const evo_ui_toast_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     title_ = str(p.title);
@@ -302,7 +302,7 @@ bool ToastOverlay::focus(FocusInfo *out) const
 
 /* ------------------------------------------------------------- AboutScreen */
 
-void AboutScreen::set(const evo_rmlui_about_params_t &p)
+void AboutScreen::set(const evo_ui_about_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     app_name_ = str(p.app_name);
@@ -419,7 +419,7 @@ bool AboutScreen::focus(FocusInfo *out) const
 
 /* --------------------------------------------------------- ChangelogScreen */
 
-void ChangelogScreen::set(const evo_rmlui_changelog_params_t &p)
+void ChangelogScreen::set(const evo_ui_changelog_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     title_ = str(p.title);
@@ -439,7 +439,7 @@ void ChangelogScreen::set(const evo_rmlui_changelog_params_t &p)
     detail_version_ = str(p.detail_version);
     detail_tagline_ = str(p.detail_tagline);
     items_.clear();
-    for (int i = 0; i < p.item_count && i < EVO_RMLUI_CL_ITEMS_MAX; ++i)
+    for (int i = 0; i < p.item_count && i < EVO_UI_CL_ITEMS_MAX; ++i)
     {
         Item item;
         item.kind = str(p.items[i].kind);

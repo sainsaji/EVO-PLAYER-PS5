@@ -1,6 +1,6 @@
 #include "evo/screens/SurroundTestScreen.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_speaker_cal.h"
 #include "evo_toast.h"
@@ -637,12 +637,12 @@ void SurroundTestScreen::render(uint32_t* framebuffer, int width, int height) {
     const bool l51 = is51();
     const float ppm = spatial::kDpPerMeter;
 
-    evo_rmlui_surround_params_t params;
+    evo_ui_surround_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     params.rail_focused = 0;
     params.is_51_layout = l51 ? 1 : 0;
-    params.selected_item = (m_focusPane == PaneSpeakers) ? EVO_RMLUI_SURROUND_ACTIONS + m_selectedSpeaker
+    params.selected_item = (m_focusPane == PaneSpeakers) ? EVO_UI_SURROUND_ACTIONS + m_selectedSpeaker
                                                          : m_selectedAction;
     params.active_channel = (surround && surround->isActive()) ? surround->getCurrentChannel() : -1;
     params.surround_mode = (m_focusPane == PaneOrb) ? 2 : ((m_sweepMode >= 0) ? 1 : 0);
@@ -669,7 +669,7 @@ void SurroundTestScreen::render(uint32_t* framebuffer, int width, int height) {
     params.source_dbfs = spatial::kToneDbfs;
 
     params.trail_count = m_trailCount;
-    for (int i = 0; i < m_trailCount && i < EVO_RMLUI_SURROUND_TRAIL; ++i) {
+    for (int i = 0; i < m_trailCount && i < EVO_UI_SURROUND_TRAIL; ++i) {
         params.trail_x[i] = m_trailX[i];
         params.trail_y[i] = m_trailY[i];
     }
@@ -681,7 +681,7 @@ void SurroundTestScreen::render(uint32_t* framebuffer, int width, int height) {
         params.speakers[ch].name = spatial::speakerName(l51, ch);
         params.speakers[ch].label = spatial::speakerLabel(l51, ch);
         params.speakers[ch].ch = ch;
-        params.speakers[ch].item_idx = EVO_RMLUI_SURROUND_ACTIONS + ch;
+        params.speakers[ch].item_idx = EVO_UI_SURROUND_ACTIONS + ch;
         params.speakers[ch].dx = static_cast<int>(std::lround(p.x * ppm));
         params.speakers[ch].dy = static_cast<int>(std::lround(p.y * ppm));
         params.speakers[ch].hidden = spatial::present(l51, ch) ? 0 : 1;
@@ -720,8 +720,8 @@ void SurroundTestScreen::render(uint32_t* framebuffer, int width, int height) {
     evo_speaker_cal_get(&active);
     params.cal_profile_active = active.enabled;
 
-    evo_rmlui_update_surround(&params);
-    evo_rmlui_render_surround(framebuffer, width, height);
+    evo_ui_update_surround(&params);
+    evo_ui_render_surround(framebuffer, width, height);
 }
 
 } // namespace evo

@@ -31,8 +31,8 @@
 #   ./scripts/package-app.sh --agc            Accepted and redundant: the
 #                                             bare-metal sceAgc GPU render
 #                                             interface is the only render path
-#                                             a player build has. RmlUi renders
-#                                             through hardware command buffers
+#                                             a player build has. The UI kit
+#                                             draws through hardware command buffers
 #                                             with vsync pacing. See
 #                                             docs/hardware/agc-runtime.md.
 #
@@ -314,8 +314,8 @@ else
     # Version, from projects/evoplayer/VERSION - the file release.yml checks
     # the tag against. Nothing defined this before, so the three duplicated
     # #ifndef fallbacks in the C++ were what actually shipped, and they had
-    # already drifted apart from the file and from launch.rml (0.7.6 in code,
-    # 0.7.0 on the launch screen). Define it here and the fallbacks stay
+    # already drifted apart from the file and from the launch screen (0.7.6 in
+    # code, 0.7.0 on screen). Define it here and the fallbacks stay
     # fallbacks.
     EVO_VER="$(tr -d '[:space:]' < "${EVO}/VERSION")"
     [[ -n "${EVO_VER}" ]] || die "projects/evoplayer/VERSION is empty"
@@ -363,7 +363,7 @@ else
     # to the FFmpeg CPU path and gives its flex memory back.
     (( NATIVE_10BIT ))        && APP_DEFS+=" -DEVO_VDEC_NATIVE_10BIT=1"
     (( NO_NATIVE_10BIT ))     && APP_DEFS+=" -DEVO_VDEC_NATIVE_10BIT=0"
-    # EVO_AGC_DEVICE gates evo_agc_* + evo_rmlui_render_agc.cpp
+    # EVO_AGC_DEVICE gates evo_agc_* and the UI kit
     (( AGC_DEVICE )) && APP_DEFS+=" -DEVO_AGC_DEVICE=1"
     rm -f "${EVO}/include/evo_autoplay.h"
 
@@ -380,12 +380,11 @@ else
         printf '%s' "${WANT}" > "${STAMP}"
     fi
 
-    # #60: regenerate the embedded RmlUi asset bundle (rml/rcss/fonts/icons)
-    # so the .ffpfsc is always built from whatever assets/ currently holds -
-    # never from a stale evo_rmlui_bundle_data.cpp left over from a previous
-    # commit. See tools/bundle_rml_assets.py and evo_rmlui_fileinterface.cpp.
-    begin "bundling RmlUi assets into evo_rmlui_bundle_data.cpp"
-    python3 "${REPO_ROOT}/tools/bundle_rml_assets.py"
+    # #60: regenerate the embedded assets (core/gen/evo_assets.bin + index) so
+    # the .ffpfsc is always built from whatever assets/ currently holds. See
+    # tools/gen_assets.py.
+    begin "embedding assets (core/gen/evo_assets.bin)"
+    python3 "${REPO_ROOT}/tools/gen_assets.py"
 
     # ccache (volume /ccache): a flag change or a payload compile check no longer
     # means recompiling every unchanged file. EVO_NO_CCACHE=1 turns it off.
@@ -407,31 +406,6 @@ else
         OBJS+=("${EVO}/${rel}")
     done < <(make -C "${EVO}" -s AGC_DEVICE="${AGC_DEVICE}" print-objects | tr ' ' '\n' | grep -E '\.o$')
     ok "compiled ${#OBJS[@]} objects"
-
-    # #68: RmlUi puts only `3 + R/6` points on a corner arc, so a 20 px radius is
-    # a 5-segment polygon that sags a quarter-pixel inside the true circle -
-    # visible faceting on every rounded card, and a geometry error no rasteriser
-    # or MSAA can undo. ui_rml/src/rmlui_patch/ carries that one RmlUi TU with a
-    # finer GetNumPoints(); compile it here and swap it over the matching member
-    # of a build-local COPY of the pacbrew archive (same RmlUi 6.2 release - the
-    # public headers are byte-identical - so this is a like-for-like member
-    # replacement, and the sysroot archive is never touched).
-    # See ui_rml/src/rmlui_patch/VENDORED.md.
-    begin "patching librmlui.a corner tessellation (#68)"
-    RML_PATCH_O="${BUILD}/obj/GeometryBackgroundBorder.cpp.o"
-    "${TCXX}" -std=c++17 -O2 "${TFLAGS[@]}" \
-        -I"${HB}/include" \
-        -c "${EVO}/ui_rml/src/rmlui_patch/GeometryBackgroundBorder.cpp" \
-        -o "${RML_PATCH_O}"
-    RML_A="${BUILD}/librmlui.a"
-    cp -f "${HB}/lib/librmlui.a" "${RML_A}"
-    llvm-ar r "${RML_A}" "${RML_PATCH_O}"
-    # The swap is only a swap if the member name matched - a typo would silently
-    # ADD a member and leave upstream's tessellation linked ahead of it.
-    [[ "$(llvm-ar t "${RML_A}" | grep -c '^GeometryBackgroundBorder\.cpp\.o$')" == "1" ]] \
-        || die "librmlui.a member swap failed - GeometryBackgroundBorder.cpp.o not unique"
-    ok "librmlui.a patched"
-    ARCHIVE_GROUP+=("${RML_A}")
 
     # Auto-install libdav1d into sysroot if missing
     if [[ ! -f "${HB}/lib/libdav1d.a" && -x "${REPO_ROOT}/scripts/build-dav1d.sh" ]]; then

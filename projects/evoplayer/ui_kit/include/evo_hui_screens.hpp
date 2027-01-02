@@ -1,8 +1,8 @@
 /*
  * evo_hui_screens.hpp - EVO's screens built on ps5-homebrew-ui.
  *
- * Each screen turns the params struct its core/ screen already fills for the
- * RmlUi bridge (evo_rmlui_bridge.h) into a hui::gfx::DrawList. Nothing here
+ * Each screen turns the params struct its core/ screen fills for the UI
+ * bridge (include/evo_ui_bridge.h) into a hui::gfx::DrawList. Nothing here
  * touches the GPU: the console draws the lists through sceAgc
  * (hui_agc_batch.cpp, evo_hui_app.cpp), the host preview through the kit's
  * own OpenGL backend (tools/hui_preview). Navigation and focus stay where they
@@ -13,7 +13,7 @@
 #ifndef EVO_HUI_SCREENS_HPP
 #define EVO_HUI_SCREENS_HPP
 
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_hui.h"
 
 #include "core/tween.hpp"
@@ -77,7 +77,7 @@ class TextureCache
     std::map<std::string, Entry> entries_;
 };
 
-/* EVO's theme (evo_rmlui_theme_t) as kit colours. */
+/* EVO's theme (evo_ui_theme_t) as kit colours. */
 struct Palette
 {
     hui::gfx::Color bg_top = hui::gfx::Color::rgb(0x0a0d1c);
@@ -92,7 +92,7 @@ struct Palette
     hui::gfx::Color text_muted = hui::gfx::Color::rgb(0xffffff, 0.66f);
     hui::gfx::Color text_faint = hui::gfx::Color::rgb(0xffffff, 0.58f);
 
-    static Palette from(const evo_rmlui_theme_t &theme);
+    static Palette from(const evo_ui_theme_t &theme);
 
     /* The kit components' theme in EVO's colours (#157). */
     hui::ui::Theme kit_theme() const;
@@ -106,8 +106,8 @@ struct Context
     float time = 0.0f; /* free-running seconds, for idle motion */
 };
 
-/* What has the cursor, for the dev remote's `ui` report (#115): the same
- * fields evo_rmlui_devstate.cpp reports for an RmlUi element. */
+/* What has the cursor, for the dev remote's `ui` report (#115,
+ * evo_ui_dev_ui_json in ui_kit/src/evo_ui_bridge.cpp). */
 struct FocusInfo
 {
     std::string id;   /* stable, e.g. "recent-2" */
@@ -122,8 +122,8 @@ struct FocusInfo
 class NavRail
 {
   public:
-    void set(const evo_rmlui_nav_params_t &params) { params_ = params; }
-    const evo_rmlui_nav_params_t &params() const { return params_; }
+    void set(const evo_ui_nav_params_t &params) { params_ = params; }
+    const evo_ui_nav_params_t &params() const { return params_; }
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;
     /* False unless the rail has the cursor. */
@@ -132,7 +132,7 @@ class NavRail
     static constexpr float kWidth = 128.0f;
 
   private:
-    evo_rmlui_nav_params_t params_{0, 0, 0, 1, 0, 0, 0};
+    evo_ui_nav_params_t params_{0, 0, 0, 1, 0, 0, 0};
     hui::tween::Spring expand_;
     hui::ui::SpringRect cursor_;
     bool cursor_snapped_ = false;
@@ -172,11 +172,11 @@ void draw_page_counter(hui::gfx::DrawList &list, const Context &ctx, const std::
 void draw_page_hints(hui::gfx::DrawList &list, const hui::ui::Fonts &fonts, const hui::ui::Hint *hints, int n,
                      float right = page::kRight);
 
-/* Home (launch.rml). */
+/* Home. */
 class HomeScreen
 {
   public:
-    void set(const evo_rmlui_launch_params_t &params);
+    void set(const evo_ui_launch_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;
@@ -238,11 +238,11 @@ class HomeScreen
     hui::ui::Scroller recent_scroll_;
 };
 
-/* Recent, Favorites and the provider lists (list.rml): one scrolling list. */
+/* Recent, Favorites and the provider lists: one scrolling list. */
 class ListScreen
 {
   public:
-    void set(const evo_rmlui_list_params_t &params);
+    void set(const evo_ui_list_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;

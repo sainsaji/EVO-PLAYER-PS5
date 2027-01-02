@@ -1,4 +1,4 @@
-; ui_backdrop_blur - Separable Gaussian blur for RmlUi backdrop-filter.
+; ui_backdrop_blur - Separable Gaussian blur for backdrop-filter (no caller since #403).
 ;
 ; Fullscreen quad from gl_VertexIndex (no vertex buffer, no [VertexInputState]).
 ; Used twice per backdrop composite: horizontal pass (source -> scratch) then

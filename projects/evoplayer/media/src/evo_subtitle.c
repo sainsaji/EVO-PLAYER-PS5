@@ -39,7 +39,7 @@
 /* ---------------------------------------------------------------------------
  * TRANSITIONAL: playback-core / resume state still owned by main.c.
  * Replaced by the evo_pb_*() façade at A8. The on-video caption is now drawn by
- * the RmlUi playback OSD (#81); main.c only resolves the active cue text here.
+ * the kit's playback OSD (#81); main.c only resolves the active cue text here.
  * ------------------------------------------------------------------------ */
 extern int              screen;
 extern int              player_paused;
@@ -2167,8 +2167,8 @@ static void prospero_subtitle_clean_line(
         /*
          * #81: pass UTF-8 through untouched. The old code folded every byte
          * >= 128 to '?' because the bitmap caption font was ASCII-only; the
-         * RmlUi caption overlay renders real Unicode (Noto / DejaVu fallback
-         * faces). Copy a whole sequence at a time, and stop when it does not
+         * kit's caption overlay renders real Unicode (the Noto fallback and
+         * complex-script faces). Copy a whole sequence at a time, and stop when it does not
          * fit so a later ASCII byte cannot be spliced after the dropped
          * character. The curly-quote / dash / ellipsis normalisation above
          * still runs (harmless, and keeps lines compact).

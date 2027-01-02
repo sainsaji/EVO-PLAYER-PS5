@@ -6,7 +6,7 @@
  */
 #include "evo/screens/WebScreens.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_hui.h"
 #include "evo_boot_log.h"
 #include "evo_keyboard.h"
@@ -128,10 +128,10 @@ bool WebScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t released)
 void WebScreen::render(uint32_t* framebuffer, int width, int height)
 {
     /* BrowserPS5's picture goes over this, full screen, from Application's
-     * overlay pass (evo_rmlui_render_webframe) once frames come; the page
+     * overlay pass (evo_ui_render_webframe) once frames come; the page
      * view must not take frames then too. */
     if (evo_browser_frame_shown()) return;
-    evo_rmlui_render_webpage(framebuffer, width, height);
+    evo_ui_render_webpage(framebuffer, width, height);
 }
 
 } // namespace evo

@@ -1,5 +1,5 @@
 /*
- * evo_hui_browser.hpp - the storage browser (browser.rml) on ps5-homebrew-ui.
+ * evo_hui_browser.hpp - the storage browser on ps5-homebrew-ui.
  *
  * Sources down the left, a 4 x 2 grid of 16:9 cards (BrowserScreen pages it:
  * 8 visible, 4 columns), the focused file's details in a strip underneath,
@@ -16,7 +16,7 @@ namespace evo::kit
 class BrowserScreen
 {
   public:
-    void set(const evo_rmlui_browser_params_t &params);
+    void set(const evo_ui_browser_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;
@@ -40,7 +40,7 @@ class BrowserScreen
     hui::gfx::Rect action_rect(int index) const;
     float chips_x(int index) const;
 
-    evo_rmlui_browser_params_t raw_{}; /* ints only; strings live below */
+    evo_ui_browser_params_t raw_{}; /* ints only; strings live below */
     std::string path_, title_;
     std::vector<std::string> chips_;
     std::vector<Card> cards_;

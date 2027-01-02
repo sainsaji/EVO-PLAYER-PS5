@@ -179,7 +179,7 @@ public:
     virtual void setSubtitleLanguage(PreferredLanguage lang) = 0;
     virtual const char* getPreferredLanguageName(PreferredLanguage lang) const = 0;
 
-    virtual void syncThemeToRmlUi() = 0;
+    virtual void syncThemeToUi() = 0;
 
 };
 

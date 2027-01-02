@@ -1789,11 +1789,6 @@ static int xtream_provider_set_source(const char *value)
     return xtream_save_config();
 }
 
-static const char *xtream_provider_ui_bundle_url(void)
-{
-    return NULL;
-}
-
 /* ------------------------------------------------------------------------- */
 /* Details and cast (the Triangle panel)                                     */
 /* ------------------------------------------------------------------------- */
@@ -1982,7 +1977,7 @@ const evo_provider_t evo_provider_xtream = {
     .icon            = "icon_tv.png",
     .caps            = EVO_PROVIDER_CAP_CATALOG | EVO_PROVIDER_CAP_SEARCH |
                        EVO_PROVIDER_CAP_RESOLVE |
-                       EVO_PROVIDER_CAP_AUTH    | EVO_PROVIDER_CAP_UI |
+                       EVO_PROVIDER_CAP_AUTH    |
                        EVO_PROVIDER_CAP_CONFIG  | EVO_PROVIDER_CAP_LIVE,
     .api_version     = EVO_PROVIDER_API_VERSION,
     .init            = xtream_provider_init,
@@ -1993,7 +1988,6 @@ const evo_provider_t evo_provider_xtream = {
     .search          = xtream_search,
     .resolve         = xtream_resolve,
     .report_progress = NULL,
-    .ui_bundle_url   = xtream_provider_ui_bundle_url,
     .get_source      = xtream_provider_get_source,
     .set_source      = xtream_provider_set_source,
     .web_ui_url      = NULL,

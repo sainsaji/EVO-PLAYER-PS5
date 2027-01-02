@@ -466,7 +466,7 @@ static void xn_signin(void)
     TEST_ASSERT(!strcmp(g_cfg.host, host) && g_cfg.port == xn_port && !strcmp(g_cfg.username, "me") &&
                 !strcmp(g_cfg.password, "pw") && !strcmp(g_cfg.exp_date, "1700000000") &&
                 !strcmp(g_cfg.status, "Active") && !strcmp(g_cfg.stream_format, "m3u8"), "config round trip");
-    TEST_ASSERT(xtream_get_config() == &g_cfg && xtream_provider_ui_bundle_url() == NULL, "accessors");
+    TEST_ASSERT(xtream_get_config() == &g_cfg, "accessors");
 
     /* An own guide address replaces the panel's, and is saved. */
     char guide[96];

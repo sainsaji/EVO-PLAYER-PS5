@@ -91,8 +91,8 @@ typedef char evo_tile_dims_must_be_pow2[
  * evo_gl_composite_bgra(); in --agc builds that used to be a no-op stub, so the
  * OSD simply never reached the panel during playback. */
 #define EVO_AGC_COMPOSITE_SIZE      UINT64_C(0x02800000) /* 40 MB */
-/* Stencil buffer for RmlUi clip masks (border-radius clipping and masked
- * overlays). S8 at 1920x1080 is ~2 MB raw; 8 MB covers the 64KB_Z_X tiled
+/* Stencil buffer for clip masks (border-radius clipping and masked
+ * overlays; used by the old UI renderer (removed in #403; nothing calls this now)). S8 at 1920x1080 is ~2 MB raw; 8 MB covers the 64KB_Z_X tiled
  * padding with room to spare. Depth is left disabled - nothing here needs a
  * Z test, only stencil. */
 #define EVO_AGC_STENCIL_SIZE        UINT64_C(0x01000000) /* 16 MB */
@@ -305,10 +305,10 @@ typedef struct evo_agc_device {
     uint16_t               *quad_indices;
     uint8_t                *composite_pixels;   /* 256-aligned, pitched */
     uint32_t                composite_pitch;
-    void                   *composite_quad;     /* 4 verts, Rml::Vertex layout */
+    void                   *composite_quad;     /* 4 verts, ui_screen_2d vertex layout */
     uint8_t                *stencil_base;
     uint8_t                *depth_base;
-    /* RmlUi layer surfaces (backdrop-filter / filter composition). Each is an
+    /* Layer surfaces (backdrop-filter / filter composition, for the old UI renderer (removed in #403; nothing calls this now)). Each is an
      * independent full-canvas RGBA8 target; `current_target` records which one
      * the DCB's MRT0 currently points at (NULL = scanout backbuffer), so
      * switching can skip redundant *RegistersIndirect packets. */
@@ -318,7 +318,7 @@ typedef struct evo_agc_device {
      * layer is only required to be transparent-black inside it, so the
      * acquire clear uses this instead of wiping the whole canvas. */
     int scissor_x, scissor_y, scissor_w, scissor_h;
-    /* RmlUi clip-mask state. Rather than clearing the stencil buffer before
+    /* Clip-mask state (the old UI renderer (removed in #403; nothing calls this now)). Rather than clearing the stencil buffer before
      * every Set (a multi-MB fill per mask), each Set claims the next unused
      * value and the test compares against it. The buffer is zeroed once per
      * frame, so an unwritten texel can never collide with a live mask. */
@@ -888,8 +888,9 @@ static int setup_color_target(SceAgcRegister out[16], void *defaults, void *targ
 /* -------------------------------------------------------------------------
  * Stencil / clip mask
  *
- * RmlUi clips to non-rectangular shapes - rounded-corner containers and masked
- * overlays - through EnableClipMask()/RenderToClipMask(). The AGC interface
+ * The old UI renderer (removed in #403) clipped to non-rectangular shapes -
+ * rounded-corner containers and masked overlays - through
+ * EnableClipMask()/RenderToClipMask(). The AGC interface
  * implemented neither, so those calls hit base-class no-ops: rounded containers
  * drew rounded but their children were never clipped to them (square thumbnail
  * corners), and gradient masks covered the wrong region. Anything rectangular
@@ -990,8 +991,8 @@ static void emit_stencil_state(int stencil_enable, uint32_t func, uint32_t ref,
  * "do the mask writes land at all?" without shipping a broken screen.
  *
  * Build with -DEVO_AGC_CLIP_MASK=1 to turn it fully on for debugging. The
- * counters below are logged either way; they show RmlUi issuing ~13 masks per
- * frame, so this is worth finishing.
+ * counters below are logged either way; they showed the old UI renderer issuing ~13
+ * masks per frame. Nothing calls this since #403.
  *
  * Ruled out by hardware, do not retry:
  *   1. DB_Z_INFO FORMAT=0 with no depth surface  - allocate D32F, use
@@ -1248,7 +1249,7 @@ int evo_agc_runtime_init(int width, int height, int hdr)
         cur_offset += EVO_AGC_DEPTH_SIZE;
     }
 
-    /* Layer surfaces for RmlUi backdrop-filter: full-canvas RGBA8 targets,
+    /* Layer surfaces for backdrop-filter (the old UI renderer (removed in #403; nothing calls this now)): full-canvas RGBA8 targets,
      * COMP_SWAP=STD so the rgba8 T# can sample them back. 256-byte aligned for
      * the image descriptors (base stored as >>8), and each is 32 MB - 4K RGBA8
      * needs 31.64 MB, so 4K straddles a 32 MB slot exactly. */
@@ -1437,7 +1438,7 @@ int evo_agc_runtime_init(int width, int height, int hdr)
     evo_boot_log("agc video pipelines not built yet (.pipe conversion pending)");
 #endif
 
-    /* The backdrop-blur pipe (backdrop-filter for RmlUi): the fragment shader
+    /* The backdrop-blur pipe (backdrop-filter, for the old UI renderer (removed in #403; nothing calls this now)): the fragment shader
      * owns both its BlurConstants buffer AND its source texture, so its user
      * data has a PS const table in addition to the PS texture table. Optional
      * like the video pipes - a failure just disables backdrop blur. */
@@ -1450,8 +1451,8 @@ int evo_agc_runtime_init(int width, int height, int hdr)
                          "backdrop-filter is off", brc);
     }
 
-    /* The ps5-homebrew-ui draw-list pipe. Optional too: without it the kit
-     * screens report themselves unavailable and the RmlUi screens stay. */
+    /* The ps5-homebrew-ui draw-list pipe. Without it the kit cannot start and
+     * Application shows the kit-free error screen. */
     {
         int src = compile_agc_pipeline(&g_agc_dev.pipelines[EVO_AGC_PIPE_UI_SDF],
                                        shader_storage, &shader_storage_used,
@@ -1537,7 +1538,7 @@ int evo_agc_runtime_init(int width, int height, int hdr)
     /*
      * What the panel is actually running at. The render size below is still
      * whatever evo_agc_runtime_init() was handed - the UI is authored at a
-     * fixed 1920x1080 canvas (ui/include/evo_metrics.h, every .rcss) - so this
+     * fixed 1920x1080 canvas (ui/include/evo_metrics.h) - so this
      * is a readback, not a mode request. It is the input to deciding whether
      * rendering at the panel's own resolution is worth doing.
      */
@@ -1926,7 +1927,7 @@ void evo_agc_runtime_frame_begin(void)
     g_agc_dev.current_layer_target = NULL;
 
     /* Bind the stencil target, then zero the stencil planes for this frame.
-     * Clearing once here is what lets each RmlUi clip mask claim its own value
+     * Clearing once here is what lets each clip mask claim its own value
      * instead of clearing a multi-MB surface per mask. The DMA fill is CP-synced
      * so it completes before any draw in this DCB reads the buffer. */
     evo_agc_writer_set_cx_indirect(&g_agc_dev.current_cb,
@@ -1965,7 +1966,7 @@ void evo_agc_runtime_frame_begin(void)
 }
 
 /* HDR10 output: drawing to the scanout swaps the SDR pipelines for their PQ
- * twins. Offscreen targets (RmlUi layers, upscaler scratch) stay SDR - a
+ * twins. Offscreen targets (layer surfaces, upscaler scratch) stay SDR - a
  * layer composited onto the scanout goes through EVO_AGC_PIPE_UI, which is
  * swapped then. */
 static int agc_hdr_remap(int pipeline_id)
@@ -2023,8 +2024,8 @@ void evo_agc_runtime_bind_pipeline(int pipeline_id)
      * nothing.
      *
      *   0x205 PA_SU_SC_MODE_CNTL - 0: cull nothing, solid fill, CCW front.
-     *         RmlUi emits both windings, so any culling silently drops half or
-     *         all of the UI.
+     *         UI geometry comes in both windings, so any culling silently
+     *         drops half or all of the UI.
      *   0x206 PA_CL_VTE_CNTL - 0x43f: enable the viewport X/Y/Z scale+offset
      *         transform and VTX_W0_FMT. Without it clip space is never mapped
      *         through the viewport we set, so the geometry lands nowhere.
@@ -2083,13 +2084,13 @@ int evo_agc_has_layers(void)
     return g_agc_dev.initialized;
 }
 
-/* Clear a freshly-acquired layer surface. RmlUi only requires a pushed layer to
+/* Clear a freshly-acquired layer surface. A pushed layer only has to
  * be transparent black within the ACTIVE SCISSOR REGION - which is what
  * evo_agc_runtime.h has always documented ("memset the scissor region + clflush,
  * not the full surface"). Wiping the whole canvas instead cost ~33 MB of stores
  * plus a 33 MB cache flush per acquire, and a blurred element takes three
  * acquires per frame; for a card-sized region this is roughly 70x less work.
- * RmlUi sets the backdrop scissor before PushLayer, so the rect is current. */
+ * The caller sets the backdrop scissor before acquiring, so the rect is current. */
 static void layer_surface_clear(evo_agc_layer_surface_t *layer)
 {
     if (!layer || !layer->cpu_base || !layer->pitch_bytes)
@@ -2209,12 +2210,12 @@ void evo_agc_runtime_frame_end(void)
      * A frame with no draws must not be presented.
      *
      * frame_begin() runs whenever the render loop wants a frame (gl_active),
-     * but RmlUi only actually redraws a couple of times a second - the loop
+     * but the UI only actually redraws a couple of times a second - the loop
      * itself runs at ~370/s. Presenting the frames in between flips a buffer
      * carrying nothing but the backdrop clear, so the panel alternates between
      * the UI and a blank screen: on hardware that reads as the UI flashing once
      * and then going black. The per-frame DCB sizes show it exactly - 2830
-     * dwords when RmlUi drew, 68 when it did not.
+     * dwords when the UI drew, 68 when it did not.
      *
      * So close the frame and leave the displayed buffer alone: no submit, no
      * flip, and no back-buffer toggle. The scanout keeps showing the last frame
@@ -2442,7 +2443,7 @@ void evo_agc_runtime_frame_end(void)
                 agc_mode_switch_presented();
             }
 
-            /* Frame 40: late enough that RmlUi has drawn a real screen, and the
+            /* Frame 40: late enough that the UI has drawn a real screen, and the
              * fence above guarantees the GPU is done with this buffer. */
             static int s_dumped = 0;
             if (!s_dumped && g_agc_dev.frame_counter >= 40) {
@@ -3324,7 +3325,7 @@ static int stage_planar_uv(evo_agc_transient_ring_t *ring, uint32_t slot, int te
  *
  * `fb` is 0xAABBGGRR, which little-endian is the byte order R,G,B,A - exactly
  * what the texture descriptor's XYZW selects expect, so no swizzle is needed.
- * Alpha is premultiplied (see evo_rmlui_render.cpp), hence BLEND_PREMULTIPLIED.
+ * Alpha is premultiplied, hence BLEND_PREMULTIPLIED.
  *
  * `upload` is main.c's "the OSD actually changed" hint: the 8 MB copy is skipped
  * when it has not, and the previous contents are drawn again.
@@ -3433,8 +3434,8 @@ void evo_agc_composite_bgra(const uint32_t *fb, int w, int h, int upload)
  * Off quad covers - with the Fit/Fill/Stretch scale folded into that rect and
  * the source UV sub-rect it shows, so letterbox bars behave exactly as before.
  *
- * Scratch surfaces are a dedicated lazily-allocated block, not the RmlUi layer
- * pool: RmlUi CPU-clears a layer on acquire, and doing that to a surface the
+ * Scratch surfaces are a dedicated lazily-allocated block, not the layer
+ * pool: a layer is CPU-cleared on acquire, and doing that to a surface the
  * GPU is still upscaling the previous frame from would corrupt one or the
  * other. Like every colour target setup_color_target() builds, they are
  * rendered 64KB_R_X TILED, so they are sampled back with a tiled T#
@@ -3442,8 +3443,8 @@ void evo_agc_composite_bgra(const uint32_t *fb, int w, int h, int upload)
  * T# reads them as scrambled blocks, which was the first hardware run.
  *
  * Passes are separated by evo_agc_flush_color_target(): RELEASE_MEM event 45
- * with GCR 0xC = CB flush + GLV/GL1 invalidate, the same barrier the RmlUi
- * blur relies on between its H and V passes.
+ * with GCR 0xC = CB flush + GLV/GL1 invalidate, the same barrier the backdrop
+ * blur used between its H and V passes.
  * ========================================================================= */
 
 #define EVO_AGC_UP_SURFACES   7

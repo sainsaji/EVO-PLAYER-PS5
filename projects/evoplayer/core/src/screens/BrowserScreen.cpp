@@ -7,7 +7,7 @@
 #include "evo/screens/ModalDialogScreen.hpp"
 #include "evo/animation/AnimationManager.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_keyboard.h"
 #include "evo_favorites.h"
 #include "evo_recent.h"
@@ -2743,7 +2743,7 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
     auto browser = Application::getInstance().getFileSystemBrowser();
     auto coverService = Application::getInstance().getCoverArtService();
 
-    evo_rmlui_browser_params_t params;
+    evo_ui_browser_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     params.title = "Storage";
@@ -3407,12 +3407,12 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         params.transfer_modal_open = 0;
     }
 
-    evo_rmlui_update_browser(&params);
-    evo_rmlui_render_browser(framebuffer, width, height);
+    evo_ui_update_browser(&params);
+    evo_ui_render_browser(framebuffer, width, height);
 
     // Render Delete Confirmation Dialog if open
     if (m_showDeleteConfirm) {
-        evo_rmlui_dialog_params_t dlg;
+        evo_ui_dialog_params_t dlg;
         std::memset(&dlg, 0, sizeof(dlg));
         dlg.eyebrow = "DELETE PERMANENTLY";
         dlg.title = m_actionTargetName.c_str();
@@ -3432,13 +3432,13 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         dlg.actions[1].icon_path = "../icons/btn_cross.png";
         dlg.actions[1].is_primary = (m_deleteConfirmButton == 1) ? 1 : 0;
 
-        evo_rmlui_update_dialog(&dlg);
-        evo_rmlui_render_dialog(framebuffer, width, height);
+        evo_ui_update_dialog(&dlg);
+        evo_ui_render_dialog(framebuffer, width, height);
     }
 
     // Render Remove Server Confirmation Dialog if open
     if (m_removeShareConfirmOpen) {
-        evo_rmlui_dialog_params_t dlg;
+        evo_ui_dialog_params_t dlg;
         std::memset(&dlg, 0, sizeof(dlg));
         dlg.eyebrow = "REMOVE SERVER";
         dlg.title = m_removeShareName.c_str();
@@ -3455,8 +3455,8 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         dlg.actions[1].icon_path = "../icons/btn_cross.png";
         dlg.actions[1].is_primary = (m_removeShareConfirmButton == 1) ? 1 : 0;
 
-        evo_rmlui_update_dialog(&dlg);
-        evo_rmlui_render_dialog(framebuffer, width, height);
+        evo_ui_update_dialog(&dlg);
+        evo_ui_render_dialog(framebuffer, width, height);
     }
 }
 

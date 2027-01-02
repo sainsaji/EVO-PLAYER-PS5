@@ -14,7 +14,7 @@
  * This is the generalisation of what EVO_ENABLE_EMBY used to be. That flag was
  * named for one service but had always been about ONE rail slot and ONE screen,
  * which is what the whole seam now shares - the slot, the icon and the
- * navbar.rml elements all already exist, so nothing else has to change when it
+ * rail entry all already exist, so nothing else has to change when it
  * flips.
  *
  * What the flag does NOT gate is the provider logic. evo_provider_mgr, the
@@ -24,7 +24,7 @@
  * it is also the correct behaviour for a shipped build.
  *
  * Three places read it: the launch screen's library tiles, ScreenManager's
- * rail section table, and the RmlUi nav rail, which hides the icon so the
+ * rail section table, and the kit's nav rail, which hides the icon so the
  * remaining sections do not sit next to a gap.
  */
 /*

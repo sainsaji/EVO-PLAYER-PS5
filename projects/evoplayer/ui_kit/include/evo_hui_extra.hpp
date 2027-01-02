@@ -4,7 +4,7 @@
 #ifndef EVO_HUI_EXTRA_HPP
 #define EVO_HUI_EXTRA_HPP
 
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_hui_screens.hpp"
 
 #include "core/tween.hpp"
@@ -22,7 +22,7 @@ namespace evo::kit
 class ReaderScreen
 {
   public:
-    void set(const evo_rmlui_reader_params_t &params);
+    void set(const evo_ui_reader_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;
@@ -43,7 +43,7 @@ class ReaderScreen
 class ImageViewer
 {
   public:
-    void set(const evo_rmlui_image_params_t &params);
+    void set(const evo_ui_image_params_t &params);
     void enter();
     void update(float dt);
     void draw(hui::gfx::DrawList &list, const Context &ctx) const;

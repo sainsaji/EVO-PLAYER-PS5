@@ -1,6 +1,6 @@
 #include "evo/screens/ImageViewerScreen.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_toast.h"
 #include "evo_boot_log.h"
@@ -155,7 +155,7 @@ void ImageViewerScreen::update(double deltaMs) {
 }
 
 void ImageViewerScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_image_params_t ip;
+    evo_ui_image_params_t ip;
     std::memset(&ip, 0, sizeof(ip));
 
     ip.title = m_imageTitle.c_str();
@@ -164,8 +164,8 @@ void ImageViewerScreen::render(uint32_t* framebuffer, int width, int height) {
     ip.h = m_height;
     ip.loaded = m_loaded ? 1 : 0;
 
-    evo_rmlui_update_image(&ip);
-    evo_rmlui_render_image(framebuffer, width, height);
+    evo_ui_update_image(&ip);
+    evo_ui_render_image(framebuffer, width, height);
 }
 
 } // namespace evo

@@ -48,7 +48,6 @@ mkdirs
 HB="${PS5_SYSROOT}/user/homebrew"
 
 UPSTREAM_LIBS=(
-    "${HB}/lib/librmlui.a"
     "${HB}/lib/libSDL2.a"
     "${HB}/lib/libavformat.a"
     "${HB}/lib/libavcodec.a"
@@ -104,6 +103,8 @@ bash "${REPO_ROOT}/tools/gen_ntfs_helper.sh" || die "NTFS helper payload did not
 # The self-elevation helper (helpers/evo_elevate.c), embedded in EVO.
 bash "${REPO_ROOT}/tools/gen_elevate_helper.sh" || die "elevate helper payload did not build"
 bash "${REPO_ROOT}/tools/gen_pkg_install_helper.sh" || die "package-install helper payload did not build"
+# #60/#403: the embedded assets (core/gen/, generated, not in git).
+python3 "${REPO_ROOT}/tools/gen_assets.py" || die "embedding the assets failed"
 
 begin "building EVO Player${STAGE:+ (stage ${STAGE})}"
 BUILD_LOG="${LOG_OUT}/evoplayer-$(date -u +%Y%m%dT%H%M%SZ).log"

@@ -12,7 +12,7 @@
 #include "evo_feedback.h"
 #include "evo_boot_log.h"       /* #34: every native-IME step lands in evo.log */
 #include "evo_boot_trace.h"     /* evo_bt: the pre-unjail probe also goes to klog */
-#include "evo_rmlui_bridge.h"   /* #81: the modal is an RmlUi document now */
+#include "evo_ui_bridge.h"   /* #81: the kit draws the modal */
 #include "qrcodegen.h"          /* the phone-link QR code */
 #if defined(EVO_APP_MODULE) && (defined(EVO_TARGET_PS5) || defined(__FreeBSD__))
 #include <unistd.h>             /* the phone link: this console's own address */
@@ -1037,9 +1037,9 @@ int evo_keyboard_handle_input(uint32_t pressed)
 }
 
 /*
- * #81: the keyboard modal is an RmlUi document (assets/rml/keyboard.rml) in its
- * own Rml::Context now — this pushes g_kb's state (buffer / layer / D-pad focus)
- * to the bridge and composites it over the framebuffer, exactly where the old
+ * #81: the keyboard modal is a kit overlay now — this pushes g_kb's state
+ * (buffer / layer / D-pad focus) to the bridge, which draws it over the
+ * screen, exactly where the old
  * immediate-mode renderer used to draw. All the state + input handling above is
  * unchanged. Closes #34 (the native IME path stays only as an opt-in for
  * non-app builds; the app module defaults to virtual).
@@ -1092,7 +1092,7 @@ void evo_screen_keyboard(uint32_t *fb)
     memset(&p, 0, sizeof(p));
 
     if (!g_kb.is_open) {
-        evo_rmlui_update_keyboard(&p);   /* visible = 0 -> hide the doc */
+        evo_ui_update_keyboard(&p);   /* visible = 0 -> hide the doc */
         return;
     }
 
@@ -1146,8 +1146,8 @@ void evo_screen_keyboard(uint32_t *fb)
     g_kb.blink_timer = (g_kb.blink_timer + 1) % 60;
     p.show_caret = (g_kb.blink_timer < 36);
 
-    evo_rmlui_update_keyboard(&p);
-    evo_rmlui_render_keyboard(fb, 1920, 1080);
+    evo_ui_update_keyboard(&p);
+    evo_ui_render_keyboard(fb, 1920, 1080);
     if (g_kb.phone && g_qr_ok) draw_phone_qr(fb);
 }
 

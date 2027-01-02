@@ -332,8 +332,8 @@ with FTP() as ftp:
     print(f"done: ftp://{host}:{port}{remote}")
 PY
 
-    # #60: the .ffpfsc is self-contained now - RmlUi's .rml/.rcss/.ttf/.png
-    # assets are embedded in the binary (evo_rmlui_bundle_data.cpp) instead of
+    # #60: the .ffpfsc is self-contained now - the UI's fonts/icons/.png
+    # assets are embedded in the binary (core/gen/evo_assets.bin) instead of
     # being read from disk at runtime, so the #44 out-of-band FTP push to
     # /data/evoplayer/app/assets/ is no longer needed. This block used to wipe
     # and re-upload that loose tree on every deploy; deleting

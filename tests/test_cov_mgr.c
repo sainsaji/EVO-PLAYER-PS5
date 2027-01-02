@@ -68,7 +68,6 @@ static void mg_vtables(void)
         { EVO_PROVIDER_CAP_SEARCH, "CAP_SEARCH no search" },
         { EVO_PROVIDER_CAP_RESOLVE, "CAP_RESOLVE no resolve" },
         { EVO_PROVIDER_CAP_PROGRESS, "CAP_PROGRESS no report_progress" },
-        { EVO_PROVIDER_CAP_UI, "CAP_UI no ui_bundle_url" },
         { EVO_PROVIDER_CAP_WEBUI, "CAP_WEBUI no web_ui_url" },
         { EVO_PROVIDER_CAP_CONFIG, "CAP_CONFIG no get/set_source" },
     };
@@ -81,10 +80,10 @@ static void mg_vtables(void)
     }
     /* Every slot filled for every bit passes. */
     q.caps = EVO_PROVIDER_CAP_AUTH | EVO_PROVIDER_CAP_CATALOG | EVO_PROVIDER_CAP_SEARCH |
-             EVO_PROVIDER_CAP_RESOLVE | EVO_PROVIDER_CAP_PROGRESS | EVO_PROVIDER_CAP_UI |
+             EVO_PROVIDER_CAP_RESOLVE | EVO_PROVIDER_CAP_PROGRESS |
              EVO_PROVIDER_CAP_WEBUI | EVO_PROVIDER_CAP_CONFIG;
     q.auth = mg_auth; q.list_catalog = mg_list; q.search = mg_list; q.resolve = mg_resolve;
-    q.report_progress = mg_progress; q.ui_bundle_url = mg_str; q.web_ui_url = mg_str;
+    q.report_progress = mg_progress; q.web_ui_url = mg_str;
     q.get_source = mg_str; q.set_source = mg_set;
     TEST_ASSERT(!strcmp(mg_why(&q), "ok"), "all caps");
     q.caps = 0;

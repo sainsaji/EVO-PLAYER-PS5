@@ -11,7 +11,6 @@ MEDIA="${REPO_ROOT}/projects/evoplayer/media"
 ADDONS="${REPO_ROOT}/projects/evoplayer/addons"
 EVO="${REPO_ROOT}/projects/evoplayer"
 CORE="${REPO_ROOT}/projects/evoplayer/core"
-UI_RML="${REPO_ROOT}/projects/evoplayer/ui_rml"
 OUT="${REPO_ROOT}/output/tests"
 COV_OUT="${REPO_ROOT}/output/coverage"
 
@@ -211,7 +210,6 @@ for src in "${SRCS[@]}"; do
             -DEVO_THEME_DIR='"/tmp/evo_themes"' \
             -I"${PP}/include" \
             -I"${UI}/include" \
-            -I"${UI_RML}/include" \
             -I"${MEDIA}/include" \
             -I"${ADDONS}/include" \
             -I"${EVO}/include" \

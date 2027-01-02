@@ -375,7 +375,7 @@ int  evo_plugins_native_on(const char *provider_id);
 
 /* #399: a plugin's own files (theme.json, icons/..., fonts/...): from its
  * folder, or for a built-in from the embedded copy through the reader EVO
- * sets (evo_rmlui_bundle.cpp). name is relative, no "..". 0 with a malloc'd
+ * sets (evo_assets.cpp). name is relative, no "..". 0 with a malloc'd
  * *out (NUL-terminated), or -1. Main thread. */
 typedef int (*evo_plugin_builtin_reader)(const char *id, const char *name, char **out, size_t *len);
 void evo_plugins_set_builtin_reader(evo_plugin_builtin_reader fn);
@@ -413,7 +413,7 @@ int  evo_plugin_audio_current(char *plugin, size_t pcap, char *preset, size_t sc
 void evo_plugin_audio_tick(void);
 void evo_plugin_audio_reset_for_test(void);
 
-/* EVO only (evo_rmlui_bundle.cpp, #401): registers every embedded
+/* EVO only (evo_assets.cpp, #401): registers every embedded
  * assets/plugins/<id>/ as a built-in. Returns how many. */
 int  evo_plugins_register_bundled(void);
 

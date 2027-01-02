@@ -3,8 +3,8 @@
 #include "evo/screens/ScreenManager.hpp"
 #include "evo/services/PlaybackController.hpp"
 
-#include "evo_rmlui_provider.h"
-#include "evo_rmlui_bridge.h"   /* evo_rmlui_render_nav_overlay */
+#include "evo_provider_host.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_keyboard.h"
 #include "evo_toast.h"
@@ -95,7 +95,7 @@ int pickable_count(std::string* only)
  */
 /* The stream picker shows its rows in the generic list document, which holds
  * nine. */
-constexpr int kMaxChoices = EVO_RMLUI_LIST_ROWS;
+constexpr int kMaxChoices = EVO_UI_LIST_ROWS;
 
 /* Where a row of the picker came from. */
 enum ChoiceKind {
@@ -229,9 +229,9 @@ int launch_choice(int idx)
         g_start_running = false;
         g_resolve_finished = true;
         EVO_LOGE("provider", "pthread_create failed for playback worker rc=%d", rc);
-        evo_rmlui_provider_set_tuning(0);
-        evo_rmlui_provider_set_loading(0, "");
-        evo_rmlui_provider_set_status("Failed to start playback worker thread", 1);
+        evo_ui_provider_set_tuning(0);
+        evo_ui_provider_set_loading(0, "");
+        evo_ui_provider_set_status("Failed to start playback worker thread", 1);
     }
     return rc;
 }
@@ -342,9 +342,9 @@ void on_resolved(int ok, const evo_stream_choice_t* choices, int count, void* ud
         char why[256];
         const bool have = evo_failure_reason(why, sizeof why) != 0;
         toast("STREAM", have ? why : "Failed to resolve channel stream");
-        evo_rmlui_provider_set_tuning(0);
-        evo_rmlui_provider_set_loading(0, "");
-        evo_rmlui_provider_set_status(have ? why : "Failed to resolve stream for channel", 1);
+        evo_ui_provider_set_tuning(0);
+        evo_ui_provider_set_loading(0, "");
+        evo_ui_provider_set_status(have ? why : "Failed to resolve stream for channel", 1);
         return;
     }
 
@@ -482,11 +482,11 @@ void ProviderHostScreen::onEnter()
     m_tuneFrames = 0;
     m_showResumePrompt = false;
     m_resumePromptButton = 0;
-    evo_rmlui_provider_set_tuning(0);
-    evo_rmlui_provider_set_loading(0, "");
+    evo_ui_provider_set_tuning(0);
+    evo_ui_provider_set_loading(0, "");
     {
         auto st = Application::getInstance().getSettingsService();
-        evo_rmlui_provider_set_resume_enabled(st ? st->isResumePlaybackEnabled() : true);
+        evo_ui_provider_set_resume_enabled(st ? st->isResumePlaybackEnabled() : true);
     }
 
     /* #101: back from a stream a web page handed over. The page reopens by
@@ -509,7 +509,7 @@ void ProviderHostScreen::onEnter()
              * stopped: re-read the level so the card shows it (same cursor). */
             const evo_provider_t* rp = evo_provider_find(m_providerId.c_str());
             if (rp && (rp->caps & EVO_PROVIDER_CAP_PROGRESS) && !(rp->caps & EVO_PROVIDER_CAP_LIVE))
-                evo_rmlui_provider_reload();
+                evo_ui_provider_reload();
             return;
         }
         /* One provider to offer: the rail slot means that provider, as it
@@ -558,7 +558,7 @@ void ProviderHostScreen::openProvider(const std::string& want)
     const evo_provider_t* wp = evo_provider_find(want.c_str());
     if (wp && (wp->caps & EVO_PROVIDER_CAP_WEBUI) && !isNativeWeb(wp)) {
         if (m_opened) {
-            evo_rmlui_provider_close();
+            evo_ui_provider_close();
             m_opened = false;
         }
         m_providerId = want;
@@ -570,7 +570,7 @@ void ProviderHostScreen::openProvider(const std::string& want)
     /* A media server with no session yet: sign in first, then come back. */
     if (wp && wp->needs_sign_in && wp->needs_sign_in()) {
         if (m_opened) {
-            evo_rmlui_provider_close();
+            evo_ui_provider_close();
             m_opened = false;
         }
         m_providerId = want;
@@ -587,7 +587,7 @@ void ProviderHostScreen::openProvider(const std::string& want)
 
     /* If switching to a different provider, close previous host */
     if (m_opened) {
-        evo_rmlui_provider_close();
+        evo_ui_provider_close();
         m_opened = false;
     }
 
@@ -602,16 +602,16 @@ void ProviderHostScreen::openProvider(const std::string& want)
             }
         }
     }
-    EVO_LOGI("provider", "onEnter calling evo_rmlui_provider_open('%s')", m_providerId.c_str());
-    m_opened = evo_rmlui_provider_open(m_providerId.c_str(),
+    EVO_LOGI("provider", "onEnter calling evo_ui_provider_open('%s')", m_providerId.c_str());
+    m_opened = evo_ui_provider_open(m_providerId.c_str(),
                                         DisplayWidth, DisplayHeight) != 0;
-    EVO_LOGI("provider", "onEnter evo_rmlui_provider_open returned opened=%d", m_opened ? 1 : 0);
+    EVO_LOGI("provider", "onEnter evo_ui_provider_open returned opened=%d", m_opened ? 1 : 0);
     if (m_opened) {
         /* First run: nothing to browse yet, so land on the provider's setup
          * page (IPTV: type an M3U URL or pick one from USB). */
         const evo_provider_t* p = evo_provider_find(m_providerId.c_str());
         if (p && p->is_configured && !p->is_configured() && (p->caps & EVO_PROVIDER_CAP_CONFIG))
-            evo_rmlui_provider_show_setup();
+            evo_ui_provider_show_setup();
     }
     if (!m_opened) {
         EVO_LOGE("provider", "could not open host for '%s'", m_providerId.c_str());
@@ -672,7 +672,7 @@ void ProviderHostScreen::openWebProvider()
 void ProviderHostScreen::enterPicker()
 {
     if (m_opened) {
-        evo_rmlui_provider_close();
+        evo_ui_provider_close();
         m_opened = false;
     }
     m_web = false;
@@ -759,7 +759,7 @@ void ProviderHostScreen::choosePicked(bool editSource)
          * than to a bare keyboard. */
         openProvider(id);
         if (m_opened)
-            evo_rmlui_provider_show_setup();
+            evo_ui_provider_show_setup();
         return;
     }
     /* Configured but switched off (a flag saved before it had a source):
@@ -772,7 +772,7 @@ void ProviderHostScreen::choosePicked(bool editSource)
 
 void ProviderHostScreen::renderPicker(uint32_t* framebuffer, int width, int height)
 {
-    evo_rmlui_list_params_t params;
+    evo_ui_list_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     bool railFocused = false;
@@ -797,8 +797,8 @@ void ProviderHostScreen::renderPicker(uint32_t* framebuffer, int width, int heig
         params.empty_title = "Opening...";
         params.empty_hint = "The page opens beside the menu. Close it to come back here.";
         params.empty_icon = provider_icon(p);
-        evo_rmlui_update_list(&params);
-        evo_rmlui_render_list(framebuffer, width, height);
+        evo_ui_update_list(&params);
+        evo_ui_render_list(framebuffer, width, height);
         return;
     }
 
@@ -807,7 +807,7 @@ void ProviderHostScreen::renderPicker(uint32_t* framebuffer, int width, int heig
     int total = (int)m_pickIds.size();
     params.total_count = total;
     params.cursor_index = total ? m_pickIndex : -1;
-    int rows = std::min(EVO_RMLUI_LIST_ROWS, total);
+    int rows = std::min(EVO_UI_LIST_ROWS, total);
     params.row_count = rows;
     /* Keep the cursor on screen: more providers than a page (plugin sources
      * join the list) scroll instead of the cursor leaving the rows. */
@@ -815,7 +815,7 @@ void ProviderHostScreen::renderPicker(uint32_t* framebuffer, int width, int heig
     if (m_pickIndex >= m_pickScroll + rows) m_pickScroll = m_pickIndex - rows + 1;
     if (m_pickScroll > total - rows) m_pickScroll = total - rows;
     if (m_pickScroll < 0) m_pickScroll = 0;
-    std::string rowDetails[EVO_RMLUI_LIST_ROWS];
+    std::string rowDetails[EVO_UI_LIST_ROWS];
     for (int i = 0; i < rows; ++i) {
         const int idx = m_pickScroll + i;
         const evo_provider_t* p = evo_provider_find(m_pickIds[idx].c_str());
@@ -860,7 +860,7 @@ void ProviderHostScreen::renderPicker(uint32_t* framebuffer, int width, int heig
     }
 
     if (!m_menu.empty() && fp) {
-        params.menu_count = std::min((int)m_menu.size(), EVO_RMLUI_LIST_MENU_ROWS);
+        params.menu_count = std::min((int)m_menu.size(), EVO_UI_LIST_MENU_ROWS);
         params.menu_focus = m_menuIndex;
         params.menu_eyebrow = "OPTIONS";
         params.menu_title = fp->name;
@@ -874,11 +874,11 @@ void ProviderHostScreen::renderPicker(uint32_t* framebuffer, int width, int heig
         }
     }
 
-    evo_rmlui_update_list(&params);
-    evo_rmlui_render_list(framebuffer, width, height);
+    evo_ui_update_list(&params);
+    evo_ui_render_list(framebuffer, width, height);
 
     if (m_showRemoveConfirm) {
-        evo_rmlui_dialog_params_t dlg;
+        evo_ui_dialog_params_t dlg;
         std::memset(&dlg, 0, sizeof(dlg));
         const evo_provider_t* p = evo_provider_find(m_removeProviderId.c_str());
         bool isPlaylist = p && !(p->caps & EVO_PROVIDER_CAP_WEBUI) && !isNativeWeb(p);
@@ -897,8 +897,8 @@ void ProviderHostScreen::renderPicker(uint32_t* framebuffer, int width, int heig
         dlg.actions[1].icon_path = "../icons/btn_cross.png";
         dlg.actions[1].is_primary = (m_removeConfirmButton == 1) ? 1 : 0;
 
-        evo_rmlui_update_dialog(&dlg);
-        evo_rmlui_render_dialog(framebuffer, width, height);
+        evo_ui_update_dialog(&dlg);
+        evo_ui_render_dialog(framebuffer, width, height);
     }
 }
 
@@ -992,8 +992,8 @@ void ProviderHostScreen::openPickerMenu()
         evo_feedback(EVO_FB_BOUNDARY);
         return;
     }
-    if ((int)m_menu.size() > EVO_RMLUI_LIST_MENU_ROWS)
-        m_menu.resize(EVO_RMLUI_LIST_MENU_ROWS);
+    if ((int)m_menu.size() > EVO_UI_LIST_MENU_ROWS)
+        m_menu.resize(EVO_UI_LIST_MENU_ROWS);
     m_menuIndex = 0;
     evo_feedback(EVO_FB_OPEN);
     EVO_LOGI("provider", "options menu for '%s' (%d rows)", p->id, (int)m_menu.size());
@@ -1069,8 +1069,8 @@ void ProviderHostScreen::runPickerMenu(const std::string& action)
             m.danger = true;
             m_menu.push_back(m);
         }
-        if ((int)m_menu.size() > EVO_RMLUI_LIST_MENU_ROWS)
-            m_menu.resize(EVO_RMLUI_LIST_MENU_ROWS);
+        if ((int)m_menu.size() > EVO_UI_LIST_MENU_ROWS)
+            m_menu.resize(EVO_UI_LIST_MENU_ROWS);
         m_menuIndex = 0;
         evo_feedback(EVO_FB_OPEN);
     } else if (action.compare(0, 8, "rmnuvio:") == 0) {
@@ -1145,8 +1145,8 @@ void ProviderHostScreen::enterStreamPicker()
     m_streamIndex = 0;
     m_resolving = false;
     m_tunePending = false;
-    evo_rmlui_provider_set_tuning(0);
-    evo_rmlui_provider_set_loading(0, "");
+    evo_ui_provider_set_tuning(0);
+    evo_ui_provider_set_loading(0, "");
     evo_feedback(EVO_FB_OPEN);
 }
 
@@ -1180,8 +1180,8 @@ void ProviderHostScreen::chooseStream(int index)
     const evo_provider_t* tp = evo_provider_find(g_pending.provider);
     const bool live = g_pending.is_live || (tp && (tp->caps & EVO_PROVIDER_CAP_LIVE));
     toast(live ? "LIVE TV" : (tp ? tp->name : "PROVIDER"), msg);
-    evo_rmlui_provider_set_tuning(1);
-    evo_rmlui_provider_set_loading(1, msg);
+    evo_ui_provider_set_tuning(1);
+    evo_ui_provider_set_loading(1, msg);
     EVO_LOGI("provider", "stream %d chosen for %s: %s", index, g_pending.title,
            g_pending.choices[index].url);
 
@@ -1193,7 +1193,7 @@ void ProviderHostScreen::chooseStream(int index)
 
 void ProviderHostScreen::renderStreamPicker(uint32_t* framebuffer, int width, int height)
 {
-    evo_rmlui_list_params_t params;
+    evo_ui_list_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     params.section = EVO_SECTION_EMBY;
@@ -1216,7 +1216,7 @@ void ProviderHostScreen::renderStreamPicker(uint32_t* framebuffer, int width, in
     const int total = g_pending.choice_count;
     params.total_count = total;
     params.cursor_index = total ? m_streamIndex : -1;
-    const int rows = std::min(EVO_RMLUI_LIST_ROWS, total);
+    const int rows = std::min(EVO_UI_LIST_ROWS, total);
     params.row_count = rows;
 
     for (int i = 0; i < rows; ++i) {
@@ -1393,15 +1393,15 @@ void ProviderHostScreen::renderStreamPicker(uint32_t* framebuffer, int width, in
             pk.facts[k].label = params.panel[k].label;
             pk.facts[k].value = params.panel[k].value;
         }
-        evo_rmlui_provider_pick_set(&pk);
-        if (evo_rmlui_provider_render(framebuffer, width, height)) {
-            evo_rmlui_provider_clear_frame();
+        evo_ui_provider_pick_set(&pk);
+        if (evo_ui_provider_render(framebuffer, width, height)) {
+            evo_ui_provider_clear_frame();
             return;
         }
     }
 
-    evo_rmlui_update_list(&params);
-    evo_rmlui_render_list(framebuffer, width, height);
+    evo_ui_update_list(&params);
+    evo_ui_render_list(framebuffer, width, height);
 }
 
 void ProviderHostScreen::onExit()
@@ -1412,10 +1412,10 @@ void ProviderHostScreen::onExit()
     }
     m_tunePending = false;
     m_tuneFrames = 0;
-    evo_rmlui_provider_set_tuning(0);
-    evo_rmlui_provider_set_loading(0, "");
+    evo_ui_provider_set_tuning(0);
+    evo_ui_provider_set_loading(0, "");
     if (m_opened && !m_navigatingToPlayer) {
-        evo_rmlui_provider_close();
+        evo_ui_provider_close();
         m_opened = false;
     }
     m_resolving = false;
@@ -1605,75 +1605,75 @@ bool ProviderHostScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t r
 
     /* The movie / show detail page (#221): d-pad moves, Cross presses, Circle closes it.
      * Square, Triangle and Options do nothing here; the screen behind it stays put. */
-    if (evo_rmlui_provider_detail_open()) {
+    if (evo_ui_provider_detail_open()) {
         if (m_resolving || m_tunePending || g_start_running) return true;      /* one activation at a time */
         int key = -1;
-        if (pressed & PadButtons::Up)          key = EvoRmlProviderHost::KeyUp;
-        else if (pressed & PadButtons::Down)   key = EvoRmlProviderHost::KeyDown;
-        else if (pressed & PadButtons::Left)   key = EvoRmlProviderHost::KeyLeft;
-        else if (pressed & PadButtons::Right)  key = EvoRmlProviderHost::KeyRight;
-        else if (pressed & PadButtons::Cross)  key = EvoRmlProviderHost::KeyAccept;
-        else if (pressed & PadButtons::Circle) key = EvoRmlProviderHost::KeyBack;
+        if (pressed & PadButtons::Up)          key = EvoProviderHost::KeyUp;
+        else if (pressed & PadButtons::Down)   key = EvoProviderHost::KeyDown;
+        else if (pressed & PadButtons::Left)   key = EvoProviderHost::KeyLeft;
+        else if (pressed & PadButtons::Right)  key = EvoProviderHost::KeyRight;
+        else if (pressed & PadButtons::Cross)  key = EvoProviderHost::KeyAccept;
+        else if (pressed & PadButtons::Circle) key = EvoProviderHost::KeyBack;
         if (key < 0) return true;
-        evo_feedback(key == EvoRmlProviderHost::KeyAccept ? EVO_FB_OPEN
-                   : key == EvoRmlProviderHost::KeyBack   ? EVO_FB_CANCEL : EVO_FB_MOVE);
-        evo_rmlui_provider_key(key);
+        evo_feedback(key == EvoProviderHost::KeyAccept ? EVO_FB_OPEN
+                   : key == EvoProviderHost::KeyBack   ? EVO_FB_CANCEL : EVO_FB_MOVE);
+        evo_ui_provider_key(key);
         return true;
     }
 
     /* The Live TV options panel: the d-pad and X work its rows, Circle steps back,
      * Options closes it, and nothing may act on the grid behind it. */
-    if (evo_rmlui_provider_panel_open()) {
+    if (evo_ui_provider_panel_open()) {
         if (pressed & PadButtons::Options) {
             evo_feedback(EVO_FB_CANCEL);
-            evo_rmlui_provider_hide_panel();
+            evo_ui_provider_hide_panel();
         } else if (pressed & PadButtons::Up) {
             evo_feedback(EVO_FB_MOVE);
-            evo_rmlui_provider_key(EvoRmlProviderHost::KeyUp);
+            evo_ui_provider_key(EvoProviderHost::KeyUp);
         } else if (pressed & PadButtons::Down) {
             evo_feedback(EVO_FB_MOVE);
-            evo_rmlui_provider_key(EvoRmlProviderHost::KeyDown);
+            evo_ui_provider_key(EvoProviderHost::KeyDown);
         } else if (pressed & PadButtons::Cross) {
             evo_feedback(EVO_FB_CONFIRM);
-            evo_rmlui_provider_key(EvoRmlProviderHost::KeyAccept);
+            evo_ui_provider_key(EvoProviderHost::KeyAccept);
         } else if (pressed & PadButtons::Circle) {
             evo_feedback(EVO_FB_CANCEL);
-            evo_rmlui_provider_key(EvoRmlProviderHost::KeyBack);
+            evo_ui_provider_key(EvoProviderHost::KeyBack);
         }
         return true;
     }
 
     /*
-     * Everything below goes into RmlUi. EVO does not translate a direction into
+     * Everything below goes to the provider host. This screen does not translate a direction into
      * a row index anywhere in this function - that is the difference between
      * this screen and every other one in the tree.
      */
     if (pressed & PadButtons::Up)
-        return evo_rmlui_provider_key(EvoRmlProviderHost::KeyUp) != 0;
+        return evo_ui_provider_key(EvoProviderHost::KeyUp) != 0;
     if (pressed & PadButtons::Down)
-        return evo_rmlui_provider_key(EvoRmlProviderHost::KeyDown) != 0;
+        return evo_ui_provider_key(EvoProviderHost::KeyDown) != 0;
     if (pressed & PadButtons::Right)
-        return evo_rmlui_provider_key(EvoRmlProviderHost::KeyRight) != 0;
+        return evo_ui_provider_key(EvoProviderHost::KeyRight) != 0;
     if (pressed & PadButtons::L1) {
-        if (evo_rmlui_provider_shelves_active()) {
-            if (evo_rmlui_provider_open_current_shelf_library()) {
+        if (evo_ui_provider_shelves_active()) {
+            if (evo_ui_provider_open_current_shelf_library()) {
                 evo_feedback(EVO_FB_OPEN);
                 return true;
             }
         }
         evo_feedback(EVO_FB_MOVE);
-        return evo_rmlui_provider_key(EvoRmlProviderHost::KeyPageUp) != 0;
+        return evo_ui_provider_key(EvoProviderHost::KeyPageUp) != 0;
     }
     if (pressed & PadButtons::R1) {
         evo_feedback(EVO_FB_MOVE);
-        return evo_rmlui_provider_key(EvoRmlProviderHost::KeyPageDown) != 0;
+        return evo_ui_provider_key(EvoProviderHost::KeyPageDown) != 0;
     }
 
     if (pressed & PadButtons::Left) {
         /* Let the document have it first - a grid's leftmost column is where
          * the rail should take over, and only the document knows where that
          * is. An unconsumed Left focuses the rail. */
-        if (evo_rmlui_provider_key(EvoRmlProviderHost::KeyLeft) != 0)
+        if (evo_ui_provider_key(EvoProviderHost::KeyLeft) != 0)
             return true;
         if (sm) { sm->setRailFocused(true); return true; }
         return false;
@@ -1682,7 +1682,7 @@ bool ProviderHostScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t r
     if (pressed & PadButtons::Cross) {
         if (m_resolving || m_tunePending || g_start_running) return true;      /* one activation at a time */
         evo_feedback(EVO_FB_OPEN);
-        return evo_rmlui_provider_key(EvoRmlProviderHost::KeyAccept) != 0;
+        return evo_ui_provider_key(EvoProviderHost::KeyAccept) != 0;
     }
 
     if (pressed & PadButtons::Circle) {
@@ -1695,7 +1695,7 @@ bool ProviderHostScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t r
          * screen the user cannot get out of, and the only remaining way out is
          * the PS button - the close path that panicked the console.
          */
-        if (evo_rmlui_provider_key(EvoRmlProviderHost::KeyBack) != 0)
+        if (evo_ui_provider_key(EvoProviderHost::KeyBack) != 0)
             return true;
         /* Out of a provider's root: back to the chooser when there is one to
          * go back to, so switching provider is one Circle away rather than
@@ -1716,7 +1716,7 @@ bool ProviderHostScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t r
 
     if (pressed & PadButtons::Triangle) {
         const evo_provider_t* ip = evo_provider_find(m_providerId.c_str());
-        const char* fid = evo_rmlui_provider_get_focused_id();
+        const char* fid = evo_ui_provider_get_focused_id();
         if (ip && ip->item_action && fid && fid[0] && std::strncmp(fid, "v:", 2) &&
             std::strncmp(fid, "lib:", 4)) {
             openItemMenu(ip);
@@ -1737,8 +1737,8 @@ bool ProviderHostScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t r
     if (pressed & PadButtons::R2) {
         const evo_provider_t* ip = evo_provider_find(m_providerId.c_str());
         if (ip && ip->panel) {
-            const char* cur = evo_rmlui_provider_current_parent();
-            const char* sparent = evo_rmlui_provider_current_shelf_parent();
+            const char* cur = evo_ui_provider_current_parent();
+            const char* sparent = evo_ui_provider_current_shelf_parent();
             const char* target = (cur && cur[0]) ? cur : (sparent && sparent[0]) ? sparent : nullptr;
             if (target && target[0]) {
                 evo_feedback(EVO_FB_OPEN);
@@ -1762,17 +1762,17 @@ bool ProviderHostScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t r
         evo_feedback(EVO_FB_OPEN);
         const evo_provider_t* op = evo_provider_find(m_providerId.c_str());
         if (op && std::strcmp(op->id, "iptv") == 0 &&
-            !evo_rmlui_provider_get_query()[0]) {
+            !evo_ui_provider_get_query()[0]) {
             openProviderMenu();     /* playlist or guide, for the one on screen */
         } else if (op && std::strcmp(op->id, "xtream") == 0 &&
-                   !evo_rmlui_provider_get_query()[0]) {
+                   !evo_ui_provider_get_query()[0]) {
             openXtreamMenu();       /* account or XMLTV guide (#149) */
         } else if (op && (isNativeWeb(op) || std::strcmp(op->id, "plex") == 0)) {
             openMediaServerMenu();  /* Sort & filter, library jump, search, server config */
         } else if (op && op->ui_embedded) {
             openAddonsMenu();       /* Stremio / Nuvio addons management & search */
         } else {
-            evo_rmlui_provider_show_setup();
+            evo_ui_provider_show_setup();
         }
         return true;
     }
@@ -1816,7 +1816,7 @@ void ProviderHostScreen::OnSearchSubmitted(const char* text, void* userdata)
     }
 
     self->m_searchQuery = value;
-    evo_rmlui_provider_search(value.c_str());
+    evo_ui_provider_search(value.c_str());
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1898,10 +1898,10 @@ void ProviderHostScreen::OnSourceSubmitted(const char* text, void* userdata)
 
     std::string id = self->m_providerId;
     if (self->m_opened) {
-        evo_rmlui_provider_close();
+        evo_ui_provider_close();
         self->m_opened = false;
     }
-    self->m_opened = evo_rmlui_provider_open(id.c_str(),
+    self->m_opened = evo_ui_provider_open(id.c_str(),
                                              DisplayWidth, DisplayHeight) != 0;
 }
 
@@ -1927,8 +1927,8 @@ void ProviderHostScreen::OnGuideSubmitted(const char* text, void* userdata)
         return;
     }
     toast("LIVE TV", value.empty() ? "Guide: automatic" : "Guide saved for this playlist");
-    evo_rmlui_provider_hide_panel();
-    evo_rmlui_provider_reload();
+    evo_ui_provider_hide_panel();
+    evo_ui_provider_reload();
 }
 
 static std::string baseName(const std::string& p)
@@ -1978,7 +1978,7 @@ struct PanelBuild {
                           x.initial.empty() ? nullptr : x.initial.c_str() });
         evo_panel_t p = { crumb, eyebrow, title.c_str(), sub.c_str(), note_b, note,
                           accept, back, r.data(), (int)r.size(), focus };
-        evo_rmlui_provider_show_panel(&p);
+        evo_ui_provider_show_panel(&p);
     }
 };
 
@@ -2044,8 +2044,8 @@ void ProviderHostScreen::OnXtreamGuideSubmitted(const char* text, void* userdata
     }
     xtream_set_xmltv(value.c_str());
     toast("XTREAM", value.empty() ? "Guide: the panel's own" : "Loading your guide...");
-    evo_rmlui_provider_hide_panel();
-    evo_rmlui_provider_reload();
+    evo_ui_provider_hide_panel();
+    evo_ui_provider_reload();
 }
 
 void ProviderHostScreen::openXtreamMenu(int focus)
@@ -2082,10 +2082,10 @@ void ProviderHostScreen::openMediaServerMenu(int focus)
     const evo_provider_t* p = evo_provider_find(m_providerId.c_str());
     if (!p) return;
 
-    const char* cur = evo_rmlui_provider_current_parent();
-    const char* sparent = evo_rmlui_provider_current_shelf_parent();
-    const char* stitle = evo_rmlui_provider_current_shelf_title();
-    const bool on_shelves = evo_rmlui_provider_shelves_active() != 0;
+    const char* cur = evo_ui_provider_current_parent();
+    const char* sparent = evo_ui_provider_current_shelf_parent();
+    const char* stitle = evo_ui_provider_current_shelf_title();
+    const bool on_shelves = evo_ui_provider_shelves_active() != 0;
     const char* target_lib = (cur && cur[0]) ? cur : (sparent && sparent[0]) ? sparent : nullptr;
     const bool has_lib = (target_lib && target_lib[0]);
 
@@ -2298,9 +2298,9 @@ void ProviderHostScreen::openGuidePicker()
 
 bool ProviderHostScreen::toggleFocusedFavorite()
 {
-    if (evo_rmlui_provider_get_focused_is_folder()) return false;
-    const char* title = evo_rmlui_provider_get_focused_title();
-    const char* id = evo_rmlui_provider_get_focused_id();
+    if (evo_ui_provider_get_focused_is_folder()) return false;
+    const char* title = evo_ui_provider_get_focused_title();
+    const char* id = evo_ui_provider_get_focused_id();
     if (title && title[0]) {
         /* Heap, not stack: a resolve can answer later from
          * evo_net_poll() (Stremio, and Emby/Jellyfin since #116 ask
@@ -2343,7 +2343,7 @@ bool ProviderHostScreen::toggleFocusedFavorite()
             toggle(ctx, nullptr);
             std::free(ctx);
         }
-        evo_rmlui_provider_reload();
+        evo_ui_provider_reload();
         return true;
     }
     return false;
@@ -2406,12 +2406,12 @@ void ProviderHostScreen::openItemMenu(const evo_provider_t* p)
 {
     evo_feedback(EVO_FB_OPEN);
     m_panelPage = "item";
-    const char* id = evo_rmlui_provider_get_focused_id();
-    const char* title = evo_rmlui_provider_get_focused_title();
+    const char* id = evo_ui_provider_get_focused_id();
+    const char* title = evo_ui_provider_get_focused_title();
     m_itemId = id ? id : "";
     m_itemTitle = title ? title : "";
     int played = 0, fav = 0;
-    evo_rmlui_provider_get_focused_flags(&played, &fav);
+    evo_ui_provider_get_focused_flags(&played, &fav);
     m_itemPlayed = played != 0;
     m_itemFav = fav != 0;
 
@@ -2448,7 +2448,7 @@ void ProviderHostScreen::openItemMenu(const evo_provider_t* p)
             r.icon = "/assets/icons/icon_folder.png";
             pb.rows.push_back(r);
         }
-        if (std::strncmp(evo_rmlui_provider_current_parent(), "lib:", 4) == 0) {
+        if (std::strncmp(evo_ui_provider_current_parent(), "lib:", 4) == 0) {
             r = PanelBuild::Row();
             r.id = "item:browse";
             r.title = "Sort, filter & genre";
@@ -2468,7 +2468,7 @@ void ProviderHostScreen::openItemMenu(const evo_provider_t* p)
         pb.rows.push_back(r);
     }
 
-    if (!evo_rmlui_provider_get_focused_is_folder()) {
+    if (!evo_ui_provider_get_focused_is_folder()) {
         r = PanelBuild::Row();
         r.id = "item:evofav";
         r.title = "EVO favourites";
@@ -2490,11 +2490,11 @@ void ProviderHostScreen::applyChoice(const std::string& id)
             openRowsPanel(ip, m_rowsItem.c_str(), rid.c_str() + 6, "Genre");
             return;
         }
-        evo_rmlui_provider_hide_panel();
+        evo_ui_provider_hide_panel();
         if (!ip->item_action) return;
         ip->item_action(m_rowsItem.c_str(), rid.c_str(), [](int ok, const char* msg, void*) {
             if (msg) toast("BROWSE", msg);
-            if (ok) evo_rmlui_provider_reload();
+            if (ok) evo_ui_provider_reload();
         }, nullptr);
         return;
     }
@@ -2502,17 +2502,17 @@ void ProviderHostScreen::applyChoice(const std::string& id)
         const evo_provider_t* ip = evo_provider_find(m_providerId.c_str());
         if (!ip || !ip->panel) return;
         if (id == "item:details") openRowsPanel(ip, m_itemId.c_str(), "details", m_itemTitle);
-        else                      openRowsPanel(ip, evo_rmlui_provider_current_parent(), "browse", "Sort & filter");
+        else                      openRowsPanel(ip, evo_ui_provider_current_parent(), "browse", "Sort & filter");
         return;
     }
     if (id == "item:similar") {
-        evo_rmlui_provider_hide_panel();
+        evo_ui_provider_hide_panel();
         const std::string level = "sim:" + m_itemId;
-        evo_rmlui_provider_open_level(level.c_str(), ("Like " + m_itemTitle).c_str());
+        evo_ui_provider_open_level(level.c_str(), ("Like " + m_itemTitle).c_str());
         return;
     }
     if (id.rfind("item:", 0) == 0) {
-        evo_rmlui_provider_hide_panel();
+        evo_ui_provider_hide_panel();
         if (id == "item:evofav") { toggleFocusedFavorite(); return; }
         const evo_provider_t* ip = evo_provider_find(m_providerId.c_str());
         if (!ip || !ip->item_action) return;
@@ -2525,15 +2525,15 @@ void ProviderHostScreen::applyChoice(const std::string& id)
             auto* c = static_cast<ActionCtx*>(ud);
             toast("OPTIONS", ok ? (msg ? msg : c->done.c_str()) : "The server did not accept that");
             evo_feedback(ok ? EVO_FB_CONFIRM : EVO_FB_CANCEL);
-            if (ok) evo_rmlui_provider_reload();
+            if (ok) evo_ui_provider_reload();
             delete c;
         }, ctx);
         if (rc != 0) { toast("OPTIONS", "Could not reach the server"); delete ctx; }
         return;
     }
     if (id == "xt:account") {
-        evo_rmlui_provider_hide_panel();
-        evo_rmlui_provider_show_setup();
+        evo_ui_provider_hide_panel();
+        evo_ui_provider_show_setup();
         return;
     }
     if (id == "xt:guide") {
@@ -2545,12 +2545,12 @@ void ProviderHostScreen::applyChoice(const std::string& id)
     }
     if (id == "panel:back") {
         if (m_panelPage == "guide") openProviderMenu(1);
-        else evo_rmlui_provider_hide_panel();
+        else evo_ui_provider_hide_panel();
     } else if (id == "menu:browse") {
         const evo_provider_t* ip = evo_provider_find(m_providerId.c_str());
         if (!ip || !ip->panel) return;
-        const char* cur = evo_rmlui_provider_current_parent();
-        const char* sparent = evo_rmlui_provider_current_shelf_parent();
+        const char* cur = evo_ui_provider_current_parent();
+        const char* sparent = evo_ui_provider_current_shelf_parent();
         const char* target = (cur && cur[0]) ? cur : (sparent && sparent[0]) ? sparent : nullptr;
         if (target && target[0]) {
             openRowsPanel(ip, target, "browse", "Sort & filter");
@@ -2558,34 +2558,34 @@ void ProviderHostScreen::applyChoice(const std::string& id)
             toast("BROWSE", "Sort & filter is available in a library");
         }
     } else if (id == "menu:open_lib") {
-        evo_rmlui_provider_hide_panel();
-        evo_rmlui_provider_open_current_shelf_library();
+        evo_ui_provider_hide_panel();
+        evo_ui_provider_open_current_shelf_library();
     } else if (id == "menu:search") {
-        evo_rmlui_provider_hide_panel();
+        evo_ui_provider_hide_panel();
         openSearch();
     } else if (id == "menu:edit_server") {
-        evo_rmlui_provider_hide_panel();
+        evo_ui_provider_hide_panel();
         openSourceEditor();
     } else if (id == "menu:switch_user") {
-        evo_rmlui_provider_hide_panel();
+        evo_ui_provider_hide_panel();
         beginSignIn();
     } else if (id == "menu:webui") {
-        evo_rmlui_provider_hide_panel();
+        evo_ui_provider_hide_panel();
         openWebProvider();
     } else if (id == "menu:signout") {
-        evo_rmlui_provider_hide_panel();
+        evo_ui_provider_hide_panel();
         const evo_provider_t* ip = evo_provider_find(m_providerId.c_str());
         if (ip && ip->sign_out) ip->sign_out();
         toast(ip ? ip->name : "Provider", "Signed out");
-        evo_rmlui_provider_show_setup();
+        evo_ui_provider_show_setup();
     } else if (id == "menu:playlist") {
-        evo_rmlui_provider_hide_panel();
-        evo_rmlui_provider_show_setup();
+        evo_ui_provider_hide_panel();
+        evo_ui_provider_show_setup();
     } else if (id == "menu:guide") {
         openGuidePicker();
     } else if (id == "menu:refresh") {
         provider_iptv_refresh_guide();
-        evo_rmlui_provider_hide_panel();
+        evo_ui_provider_hide_panel();
         toast("LIVE TV", "Refreshing the guide...");
     } else if (id == "guide:url") {
         const std::string pin = provider_iptv_pinned_guide();
@@ -2599,11 +2599,11 @@ void ProviderHostScreen::applyChoice(const std::string& id)
             toast("LIVE TV", "Open a playlist first");
             return;
         }
-        evo_rmlui_provider_hide_panel();
+        evo_ui_provider_hide_panel();
         toast("LIVE TV", choice == "auto" ? "Guide: automatic"
                        : choice == "none" ? "Guide turned off for this playlist"
                        : ("Guide: " + guideLabel(choice)).c_str());
-        evo_rmlui_provider_reload();
+        evo_ui_provider_reload();
     }
 }
 
@@ -2746,7 +2746,7 @@ void ProviderHostScreen::browseUsb()
 
     if (playlists.empty()) {
         toast("USB SCAN", "No M3U files found on USB");
-        evo_rmlui_provider_set_status("No .m3u or .m3u8 files found on USB drive (/mnt/usb0, /mnt/usb1). Insert a USB drive with an M3U playlist.", 1);
+        evo_ui_provider_set_status("No .m3u or .m3u8 files found on USB drive (/mnt/usb0, /mnt/usb1). Insert a USB drive with an M3U playlist.", 1);
         return;
     }
 
@@ -2764,15 +2764,15 @@ void ProviderHostScreen::browseUsb()
         /* Reopen provider so catalog is reloaded from USB */
         std::string id = m_providerId;
         if (m_opened) {
-            evo_rmlui_provider_close();
+            evo_ui_provider_close();
             m_opened = false;
         }
-        m_opened = evo_rmlui_provider_open(id.c_str(), DisplayWidth, DisplayHeight) != 0;
+        m_opened = evo_ui_provider_open(id.c_str(), DisplayWidth, DisplayHeight) != 0;
         return;
     }
 
     /* Multiple playlists found: present them as cards in the grid */
-    EvoRmlProviderHost::Instance().ShowUsbPlaylists(playlists);
+    EvoProviderHost::Instance().ShowUsbPlaylists(playlists);
 }
 
 void ProviderHostScreen::startSelected()
@@ -2788,16 +2788,16 @@ void ProviderHostScreen::startSelected()
                 char why[256];
                 const bool have = evo_failure_reason(why, sizeof why) != 0;
                 toast("STREAM", have ? why : "That item could not be played");
-                evo_rmlui_provider_set_tuning(0);
-                evo_rmlui_provider_set_loading(0, "");
-                evo_rmlui_provider_set_status(have ? why : "Failed to resolve stream for channel", 1);
+                evo_ui_provider_set_tuning(0);
+                evo_ui_provider_set_loading(0, "");
+                evo_ui_provider_set_status(have ? why : "Failed to resolve stream for channel", 1);
             }
         }
         return;
     }
 
     evo_provider_selection_t sel;
-    if (!evo_rmlui_provider_take_selection(&sel)) return;
+    if (!evo_ui_provider_take_selection(&sel)) return;
     if (m_resolving || g_start_running || m_showResumePrompt) return;
 
     std::memset(&g_pending, 0, sizeof g_pending);
@@ -2809,7 +2809,7 @@ void ProviderHostScreen::startSelected()
     g_force_pick = sel.force_pick != 0;
     {
         /* Where this item sits: the player looks for the episode after it there. */
-        const char* level = evo_rmlui_provider_current_parent();
+        const char* level = evo_ui_provider_current_parent();
         g_playParent.provider = sel.provider_id;
         g_playParent.item = sel.item_id;
         g_playParent.parent = (level && level[0]) ? level : "";
@@ -2857,8 +2857,8 @@ void ProviderHostScreen::proceedTunePending()
     const bool live = tp && (tp->caps & EVO_PROVIDER_CAP_LIVE);
     std::snprintf(msg, sizeof(msg), live ? "Tuning %s..." : "Opening %s...", g_pending.title);
     toast(live ? "LIVE TV" : (tp ? tp->name : "PROVIDER"), msg);
-    evo_rmlui_provider_set_tuning(1);
-    evo_rmlui_provider_set_loading(1, msg);
+    evo_ui_provider_set_tuning(1);
+    evo_ui_provider_set_loading(1, msg);
 }
 
 void ProviderHostScreen::update(double deltaMs)
@@ -2922,7 +2922,7 @@ void ProviderHostScreen::update(double deltaMs)
         if (sp->needs_sign_in && sp->sign_in && sp->needs_sign_in()) {
             EVO_LOGW("provider", "'%s' session rejected - back to sign-in", m_providerId.c_str());
             toast(sp->name, "Please sign in again");
-            evo_rmlui_provider_close();
+            evo_ui_provider_close();
             m_opened = false;
             beginSignIn();
             return;
@@ -2930,16 +2930,16 @@ void ProviderHostScreen::update(double deltaMs)
     }
 
     /* Bundle refresh, artwork decode, and any catalog reply that landed. */
-    evo_rmlui_provider_tick();
+    evo_ui_provider_tick();
 
-    int action = evo_rmlui_provider_take_action();
+    int action = evo_ui_provider_take_action();
     if (action == EVO_PROVIDER_ACTION_SETUP_URL) {
         openSourceEditor();
     } else if (action == EVO_PROVIDER_ACTION_SETUP_USB) {
         browseUsb();
     } else if (action == EVO_PROVIDER_ACTION_CHOICE) {
         char choice[1100];
-        if (evo_rmlui_provider_take_choice(choice, sizeof choice))
+        if (evo_ui_provider_take_choice(choice, sizeof choice))
             applyChoice(choice);
     }
 
@@ -2956,8 +2956,8 @@ void ProviderHostScreen::update(double deltaMs)
         g_resolve_finished = false;
 
         if (g_start_success) {
-            evo_rmlui_provider_set_tuning(0);
-            evo_rmlui_provider_set_loading(0, "");
+            evo_ui_provider_set_tuning(0);
+            evo_ui_provider_set_loading(0, "");
             setNavigatingToPlayer(true);
             if (auto sm = Application::getInstance().getScreenManager()) {
                 sm->navigateTo(ScreenId::Player);
@@ -2986,8 +2986,8 @@ void ProviderHostScreen::update(double deltaMs)
                 toast("STREAM", msg);
                 EVO_LOGW("provider", "chosen stream %d failed (%s) - back to the list",
                        g_pending.active_choice, bad.url);
-                evo_rmlui_provider_set_tuning(0);
-                evo_rmlui_provider_set_loading(0, "");
+                evo_ui_provider_set_tuning(0);
+                evo_ui_provider_set_loading(0, "");
                 m_resolving = false;
                 m_streamPick = true;
                 m_streamIndex = g_pending.active_choice;
@@ -3002,14 +3002,14 @@ void ProviderHostScreen::update(double deltaMs)
                 std::snprintf(retry_msg, sizeof(retry_msg), "Connecting to backup (%s)...",
                               g_pending.choices[g_pending.active_choice].label);
                 toast("STREAM", retry_msg);
-                evo_rmlui_provider_set_status(retry_msg, 0);
+                evo_ui_provider_set_status(retry_msg, 0);
 
                 launch_choice(g_pending.active_choice);
                 return;
             }
-            evo_rmlui_provider_set_tuning(0);
-            evo_rmlui_provider_set_loading(0, "");
-            evo_rmlui_provider_set_status(have_why ? why
+            evo_ui_provider_set_tuning(0);
+            evo_ui_provider_set_loading(0, "");
+            evo_ui_provider_set_status(have_why ? why
                                           : "Stream unavailable or connection timed out", 1);
         }
     }
@@ -3076,13 +3076,9 @@ void ProviderHostScreen::render(uint32_t* framebuffer, int width, int height)
         return;
     }
     if (!m_opened) return;
-    const bool kit_drew = evo_rmlui_provider_render(framebuffer, width, height) != 0;
-    /* The rail is a document in the MAIN context, so it does not come with the
-     * provider's own context - it is composited on top afterwards. The kit draws
-     * its own rail with the screen. */
-    if (!kit_drew)
-        evo_rmlui_render_nav_overlay(framebuffer, width, height);
-    evo_rmlui_provider_clear_frame();
+    /* The kit draws the rail with the screen. */
+    evo_ui_provider_render(framebuffer, width, height);
+    evo_ui_provider_clear_frame();
 
     if (m_showResumePrompt) {
         renderResumePrompt(framebuffer, width, height);
@@ -3091,7 +3087,7 @@ void ProviderHostScreen::render(uint32_t* framebuffer, int width, int height)
 
 void ProviderHostScreen::renderResumePrompt(uint32_t* framebuffer, int width, int height)
 {
-    evo_rmlui_dialog_params_t dlg;
+    evo_ui_dialog_params_t dlg;
     std::memset(&dlg, 0, sizeof(dlg));
     dlg.eyebrow = "RESUME";
     dlg.title = "Continue from previous position?";
@@ -3120,8 +3116,8 @@ void ProviderHostScreen::renderResumePrompt(uint32_t* framebuffer, int width, in
     dlg.actions[2].icon_path = "../icons/btn_circle.png";
     dlg.actions[2].is_primary = (m_resumePromptButton == 2) ? 1 : 0;
 
-    evo_rmlui_update_dialog(&dlg);
-    evo_rmlui_render_dialog(framebuffer, width, height);
+    evo_ui_update_dialog(&dlg);
+    evo_ui_render_dialog(framebuffer, width, height);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -3253,7 +3249,7 @@ bool ProviderHostScreen::signInQcInput(uint32_t pressed)
 
 void ProviderHostScreen::renderQuickConnect(uint32_t* framebuffer, int width, int height)
 {
-    evo_rmlui_list_params_t params;
+    evo_ui_list_params_t params;
     std::memset(&params, 0, sizeof(params));
     params.section = EVO_SECTION_EMBY;
     const evo_provider_t* p = evo_provider_find(m_providerId.c_str());
@@ -3292,8 +3288,8 @@ void ProviderHostScreen::renderQuickConnect(uint32_t* framebuffer, int width, in
 		params.hints[1].glyph_path = "../icons/btn_circle.png";
 		params.hints[1].label = "CANCEL";
 	}
-    evo_rmlui_update_list(&params);
-    evo_rmlui_render_list(framebuffer, width, height);
+    evo_ui_update_list(&params);
+    evo_ui_render_list(framebuffer, width, height);
 }
 
 void ProviderHostScreen::OnSignInSuggest(const char* name, void* ud)
@@ -3363,16 +3359,16 @@ bool ProviderHostScreen::adoptChannelPlaylist(const char* url)
     EVO_LOGI("provider", "the channel address is a playlist - loaded as the IPTV source");
     toast("IPTV", "That link is a playlist - loading it as your channel list");
 
-    evo_rmlui_provider_set_tuning(0);
-    evo_rmlui_provider_set_loading(0, "");
+    evo_ui_provider_set_tuning(0);
+    evo_ui_provider_set_loading(0, "");
     m_resolving = false;
     m_streamPick = false;
     std::string id = m_providerId;
     if (m_opened) {
-        evo_rmlui_provider_close();
+        evo_ui_provider_close();
         m_opened = false;
     }
-    m_opened = evo_rmlui_provider_open(id.c_str(), DisplayWidth, DisplayHeight) != 0;
+    m_opened = evo_ui_provider_open(id.c_str(), DisplayWidth, DisplayHeight) != 0;
     return true;
 }
 

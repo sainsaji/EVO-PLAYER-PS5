@@ -226,7 +226,7 @@ static const evo_changelog_item EVO_CL_0110[] = {
  *
  * Five weeks and 315 commits: the payload became a real app, the picture moved
  * onto the console's own decoder and the interface onto its GPU. Trimmed to 12
- * items on purpose - EVO_RMLUI_CL_ITEMS is 12 because #changelog-detail is
+ * items on purpose - EVO_UI_CL_ITEMS is 12 because #changelog-detail is
  * 714dp of fixed, overflow:hidden height and a .clitem costs 46dp. Anything
  * past that is clipped rather than scrolled, so the list is curated to what
  * fits instead of relying on the "+ N MORE" tail.

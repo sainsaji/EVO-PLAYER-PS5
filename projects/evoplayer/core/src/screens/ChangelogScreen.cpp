@@ -1,7 +1,7 @@
 #include "evo/screens/ChangelogScreen.hpp"
 #include "evo/Application.hpp"
 #include "evo_changelog.h"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 
 #include <cstdio>
@@ -42,8 +42,8 @@ void ChangelogScreen::navigate(int delta) {
 
     if (m_cursorIndex < m_scrollOffset) {
         m_scrollOffset = m_cursorIndex;
-    } else if (m_cursorIndex >= m_scrollOffset + EVO_RMLUI_CL_RELEASES) {
-        m_scrollOffset = m_cursorIndex - EVO_RMLUI_CL_RELEASES + 1;
+    } else if (m_cursorIndex >= m_scrollOffset + EVO_UI_CL_RELEASES) {
+        m_scrollOffset = m_cursorIndex - EVO_UI_CL_RELEASES + 1;
     }
 }
 
@@ -81,7 +81,7 @@ void ChangelogScreen::render(uint32_t* framebuffer, int width, int height) {
         "NEW", "FIXED", "IMPROVED", "REMOVED", "VERSION"
     };
 
-    evo_rmlui_changelog_params_t p;
+    evo_ui_changelog_params_t p;
     std::memset(&p, 0, sizeof(p));
 
     p.title = "Changelog";
@@ -90,7 +90,7 @@ void ChangelogScreen::render(uint32_t* framebuffer, int width, int height) {
     p.release_total = EVO_CHANGELOG_RELEASE_COUNT;
     p.cursor_index = m_cursorIndex;
 
-    int cap = EVO_RMLUI_CL_RELEASES;
+    int cap = EVO_UI_CL_RELEASES;
     for (int i = 0; i < cap; ++i) {
         int idx = m_scrollOffset + i;
         if (idx >= EVO_CHANGELOG_RELEASE_COUNT) break;
@@ -110,7 +110,7 @@ void ChangelogScreen::render(uint32_t* framebuffer, int width, int height) {
         Application::getInstance().getRightStick(&sx, &sy);
         p.scroll_stick = sy;
 
-        for (int i = 0; i < curRelease.item_count && i < EVO_RMLUI_CL_ITEMS_MAX; ++i) {
+        for (int i = 0; i < curRelease.item_count && i < EVO_UI_CL_ITEMS_MAX; ++i) {
             int kind = static_cast<int>(curRelease.items[i].kind);
             if (kind < 0 || kind > 4) kind = 0;
             p.items[i].kind = kindLabel[kind];
@@ -119,8 +119,8 @@ void ChangelogScreen::render(uint32_t* framebuffer, int width, int height) {
         }
     }
 
-    evo_rmlui_update_changelog(&p);
-    evo_rmlui_render_changelog(framebuffer, width, height);
+    evo_ui_update_changelog(&p);
+    evo_ui_render_changelog(framebuffer, width, height);
 }
 
 } // namespace evo

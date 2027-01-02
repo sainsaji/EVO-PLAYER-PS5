@@ -131,7 +131,7 @@ extern int sceUserServiceGetLoginUserIdList(int *user_ids);
 
 /* ---- layouts (run 3) ----
  * Coordinates are in the 1920x1080 UI space; EVO's nav rail is 108 wide
- * (navbar.rcss), so a rect starting at x=108 leaves it visible. The Parts /
+ * (the kit's rail), so a rect starting at x=108 leaves it visible. The Parts /
  * Control bit values are undocumented; 1-3 open, 0xFF/0xFF is refused. */
 typedef struct {
     const char *name;

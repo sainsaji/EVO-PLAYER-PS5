@@ -225,11 +225,8 @@ samples/*.jpg
 samples/*.jpeg
 samples/*.png
 
-# Host UI renders (tools/uiview.sh)
+# Host UI renders (tools/hui_preview.sh)
 output/uiview/
-
-# Host UI walkthrough (tools/uiplay.sh)
-output/uiplay/
 
 # Media dropped into samples/ for testing - including partial downloads.
 # samples/*.jpg and friends were already ignored; these are not images.

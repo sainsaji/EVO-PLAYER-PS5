@@ -30,7 +30,6 @@
  *
  *   playlist=http://192.168.0.5:8099/iptv.m3u
  *   xmltv=http://192.168.0.5:8099/epg.xml
- *   bundle=http://192.168.0.5:8099/ui/iptv
  *
  * There is deliberately no default playlist. A hardcoded LAN literal is what
  * addon_emby.c shipped with and it was wrong there too: it makes a provider
@@ -101,7 +100,6 @@ typedef struct lang_entry {
 static struct {
     char  playlist_url[EVO_PROVIDER_MAX_URL];
     char  xmltv_url[EVO_PROVIDER_MAX_URL];
-    char  bundle_url[EVO_PROVIDER_MAX_URL];
     char  last_url[EVO_PROVIDER_MAX_URL];
 
     channel_t *ch;
@@ -357,11 +355,6 @@ void provider_iptv_set_playlist(const char *url)
     snprintf(G.playlist_url, sizeof G.playlist_url, "%s", url ? url : "");
     /* A new playlist invalidates everything parsed from the old one. */
     G.loaded = 0;
-}
-
-void provider_iptv_set_bundle(const char *url)
-{
-    snprintf(G.bundle_url, sizeof G.bundle_url, "%s", url ? url : "");
 }
 
 void provider_iptv_set_xmltv(const char *url)
@@ -1596,7 +1589,7 @@ typedef struct pending {
 static void emit_search(const char *query, int page,
                         evo_provider_items_cb cb, void *ud);
 
-__attribute__((weak)) void evo_rmlui_provider_reload(void);
+__attribute__((weak)) void evo_ui_provider_reload(void);
 
 /*
  * Guides.
@@ -1887,7 +1880,7 @@ static void epg_next(void);
 static void epg_done(void)
 {
     G.epg_loaded = 1;
-    if (evo_rmlui_provider_reload) evo_rmlui_provider_reload();
+    if (evo_ui_provider_reload) evo_ui_provider_reload();
 }
 
 /* parse_xmltv just ran on cand[cand_i]. Returns 1 when it settled the matter. */
@@ -1944,8 +1937,8 @@ int provider_iptv_feed_xmltv(const char *body, size_t len)
 {
     if (!body || !len) return -1;
     parse_xmltv(body, len);
-    if (evo_rmlui_provider_reload) {
-        evo_rmlui_provider_reload();
+    if (evo_ui_provider_reload) {
+        evo_ui_provider_reload();
     }
     return 0;
 }
@@ -2343,7 +2336,6 @@ const evo_provider_t evo_provider_iptv = {
     .search        = iptv_search,
     .resolve       = iptv_resolve,
     .report_progress = NULL,
-    .ui_bundle_url = NULL,
     .get_source    = iptv_get_source,
     .set_source    = iptv_set_source,
 };

@@ -6,7 +6,7 @@
  * Torrentio or AIOStreams, resolved through TorBox / Real-Debrid. So debrid
  * services arrive through Nuvio's addons, with no debrid code in EVO.
  *
- * Like Jellyfin, it is browsed in EVO's own screens (rml/mediaserver.rml): the
+ * Like Jellyfin, it is browsed in EVO's own screens (the media-server look): the
  * catalog, search and streams run on the Stremio addon engine in
  * provider_stremio.c, over the addons installed in the Nuvio web app, with the
  * requests on FFmpeg's HTTP client. The web app itself stays as the "web

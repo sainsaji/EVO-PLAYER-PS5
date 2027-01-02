@@ -3,7 +3,7 @@
  *
  * Deliberately free of any dependency on the player: no FFmpeg, no VideoOut,
  * no globals from main.c. It takes a path and a measuring function and gives
- * back an array of lines. That is what lets tools/uiview.sh render the reader
+ * back an array of lines. That is what lets the host tests exercise the reader
  * on the host, which is the only way to check text layout without a console.
  */
 #include "evo_textreader.h"

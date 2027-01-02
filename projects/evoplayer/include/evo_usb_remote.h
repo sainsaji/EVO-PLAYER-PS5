@@ -33,7 +33,7 @@
  *
  * #115: /mnt/usb0/evo_ui.json - {"seq","t_ms","ui":{screen, focused, modal,
  * toast, native_player, ...}}, written only when the UI state changes (see
- * ui_rml/include/evo_rmlui_devstate.h). `seq` goes up by one per write.
+ * include/evo_ui_devstate.h). `seq` goes up by one per write.
  */
 #ifndef EVO_USB_REMOTE_H
 #define EVO_USB_REMOTE_H

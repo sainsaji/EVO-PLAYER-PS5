@@ -1,6 +1,6 @@
 #include "evo/screens/ModalDialogScreen.hpp"
 #include "evo/Application.hpp"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_playback.h"
 
@@ -172,9 +172,9 @@ void ModalDialogScreen::update(double deltaMs) {
 }
 
 void ModalDialogScreen::render(uint32_t* framebuffer, int width, int height) {
-    if (!evo_rmlui_is_initialized()) return;
+    if (!evo_ui_is_initialized()) return;
 
-    evo_rmlui_dialog_params_t dialog;
+    evo_ui_dialog_params_t dialog;
     std::memset(&dialog, 0, sizeof(dialog));
 
     if (m_type == ModalType::ExitConfirm) {
@@ -235,8 +235,8 @@ void ModalDialogScreen::render(uint32_t* framebuffer, int width, int height) {
         dialog.actions[2].is_primary = (m_focusedButton == 2) ? 1 : 0;
     }
 
-    evo_rmlui_update_dialog(&dialog);
-    evo_rmlui_render_dialog(framebuffer, width, height);
+    evo_ui_update_dialog(&dialog);
+    evo_ui_render_dialog(framebuffer, width, height);
 }
 
 } // namespace evo

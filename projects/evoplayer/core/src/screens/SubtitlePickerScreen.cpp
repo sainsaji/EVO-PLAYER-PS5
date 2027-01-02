@@ -3,7 +3,7 @@
 #include "evo_subtitle.h"
 #include "evo_langname.h"
 #include "evo_subsync.h"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_toast.h"
 #include "evo_online_subs.h"
@@ -744,7 +744,7 @@ void SubtitlePickerScreen::update(double deltaMs) {
 }
 
 void SubtitlePickerScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_subtitles_params_t params;
+    evo_ui_subtitles_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     /* Convert 1-based face indices to 0-based preview face */
@@ -815,12 +815,12 @@ void SubtitlePickerScreen::render(uint32_t* framebuffer, int width, int height) 
             params.tracks[i].is_focused = (i == m_selectedIndex);
             params.tracks[i].is_current = 0;
             params.tracks[i].is_action = 1;
-            /* is_disabled == 2 draws the row in red (see subtitles.rcss) */
+            /* is_disabled == 2 draws the row in red (evo_hui_modals.cpp) */
             params.tracks[i].is_disabled = 2;
             params.tracks[i].tag = "";
         }
-        evo_rmlui_update_subtitles(&params);
-        evo_rmlui_render_subtitles(framebuffer, width, height);
+        evo_ui_update_subtitles(&params);
+        evo_ui_render_subtitles(framebuffer, width, height);
         return;
     }
 
@@ -882,8 +882,8 @@ void SubtitlePickerScreen::render(uint32_t* framebuffer, int width, int height) 
         }
     }
 
-    evo_rmlui_update_subtitles(&params);
-    evo_rmlui_render_subtitles(framebuffer, width, height);
+    evo_ui_update_subtitles(&params);
+    evo_ui_render_subtitles(framebuffer, width, height);
 }
 
 } // namespace evo

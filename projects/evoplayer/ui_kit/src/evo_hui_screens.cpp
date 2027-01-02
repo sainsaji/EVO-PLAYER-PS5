@@ -202,7 +202,7 @@ ui::Theme Palette::kit_theme() const
     return t;
 }
 
-Palette Palette::from(const evo_rmlui_theme_t &t)
+Palette Palette::from(const evo_ui_theme_t &t)
 {
     Palette p;
     p.bg_top = from_evo(t.bg_top, false);
@@ -455,7 +455,7 @@ const Rect kHeroAction{kLeft, 452, 260, 64};
 
 } // namespace
 
-void HomeScreen::set(const evo_rmlui_launch_params_t &p)
+void HomeScreen::set(const evo_ui_launch_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     app_name_ = str(p.app_name);
@@ -483,7 +483,7 @@ void HomeScreen::set(const evo_rmlui_launch_params_t &p)
 
     recent_total_ = p.recent_total;
     recent_cursor_ = p.recent_cursor;
-    auto tile = [&](const evo_rmlui_launch_tile_t &in) {
+    auto tile = [&](const evo_ui_launch_tile_t &in) {
         Tile t;
         t.title = str(in.title);
         t.detail = str(in.detail);
@@ -496,13 +496,13 @@ void HomeScreen::set(const evo_rmlui_launch_params_t &p)
         return t;
     };
     recent_.clear();
-    for (int i = 0; i < p.recent_visible && i < EVO_RMLUI_TILES; ++i)
+    for (int i = 0; i < p.recent_visible && i < EVO_UI_TILES; ++i)
         recent_.push_back(tile(p.recent[i]));
     library_.clear();
-    for (int i = 0; i < p.library_visible && i < EVO_RMLUI_TILES; ++i)
+    for (int i = 0; i < p.library_visible && i < EVO_UI_TILES; ++i)
         library_.push_back(tile(p.library[i]));
     tips_.clear();
-    for (int i = 0; i < p.tip_count && i < EVO_RMLUI_HOME_TIPS; ++i)
+    for (int i = 0; i < p.tip_count && i < EVO_UI_HOME_TIPS; ++i)
         if (p.tips[i] && p.tips[i][0])
             tips_.push_back(p.tips[i]);
 }
@@ -850,7 +850,7 @@ constexpr float kMenuW = 640.0f;
 constexpr float kMenuItemH = 64.0f;
 const Color kDanger = Color::rgb(0xff5a5f);
 
-/* The RmlUi documents name a hint by its glyph file. */
+/* Screen params name a hint by its glyph file. */
 ui::Button button_for(const std::string &glyph)
 {
     struct Map
@@ -885,7 +885,7 @@ std::string title_case(const std::string &s)
 
 } // namespace
 
-void ListScreen::set(const evo_rmlui_list_params_t &p)
+void ListScreen::set(const evo_ui_list_params_t &p)
 {
     auto str = [](const char *s) { return std::string(s ? s : ""); };
     if (str(p.title) != title_)
@@ -898,7 +898,7 @@ void ListScreen::set(const evo_rmlui_list_params_t &p)
     total_ = p.total_count;
     cursor_ = p.cursor_index;
     rows_.clear();
-    for (int i = 0; i < p.row_count && i < EVO_RMLUI_LIST_ROWS; ++i)
+    for (int i = 0; i < p.row_count && i < EVO_UI_LIST_ROWS; ++i)
     {
         Row r;
         r.title = str(p.rows[i].title);
@@ -936,7 +936,7 @@ void ListScreen::set(const evo_rmlui_list_params_t &p)
     if (menu_.empty() && p.menu_count > 0)
         menu_ring_snapped_ = false;
     menu_.clear();
-    for (int i = 0; i < p.menu_count && i < EVO_RMLUI_LIST_MENU_ROWS; ++i)
+    for (int i = 0; i < p.menu_count && i < EVO_UI_LIST_MENU_ROWS; ++i)
     {
         MenuItem m;
         m.label = str(p.menu[i].label);

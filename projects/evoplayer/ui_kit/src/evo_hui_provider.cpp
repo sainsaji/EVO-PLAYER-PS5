@@ -1,11 +1,11 @@
 /*
  * evo_hui_provider.cpp - the provider screens on ps5-homebrew-ui.
  *
- * Content follows assets/rml/{mediaserver,iptv,xtream,provider_fallback}.rml:
- * header, a 4x2 card page, a detail pane (poster, or channel + guide), the
- * setup cards of an empty source, the options side panel, and the status strip
- * with the button hints. The host keeps the data and the focus (RmlUi's own
- * navigation); this only draws what it is given.
+ * Four looks (media server, Live TV, Xtream, plain): header, the card page, a
+ * detail pane (poster, or channel + guide), the setup cards of an empty
+ * source, the options side panel, and the status strip with the button hints.
+ * The host (evo_provider_host.cpp) keeps the data and the cursor; this only
+ * draws what it is given.
  */
 #include "evo_hui_provider.hpp"
 #include "evo_hui_cover.hpp"
@@ -76,7 +76,7 @@ std::uint64_t hash_of(const std::string &s)
     return h;
 }
 
-/* "/assets/icons/x.png" (an RmlUi path) as the kit's bundle path. */
+/* "/assets/icons/x.png" (an absolute asset path) as the kit's asset key. */
 std::string icon_path(const std::string &p)
 {
     static const std::string prefix = "/assets/icons/";

@@ -4,7 +4,7 @@
  * Opens .txt/.log/.md and the subtitle formats the player already understands,
  * wraps the text to the screen and scrolls it. No decoder, no VideoOut: this
  * is a buffer of lines and an offset, which is why it lives here as its own
- * module and can be rendered on the host by tools/uiview.sh.
+ * module and can be tested on the host.
  *
  * WHAT A READER ON A TV HAS TO GET RIGHT, AND WHAT THIS DOES ABOUT IT
  *

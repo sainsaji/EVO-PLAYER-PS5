@@ -4,7 +4,7 @@
  * The same shared media-server client as Emby (addon_emby.c), on its own
  * instance: no /emby path prefix, the `Authorization: MediaBrowser` header
  * Jellyfin 12 requires, and jellyfin.conf. Browsing is EVO's own screen
- * (rml/mediaserver.rml); Jellyfin's web client in the system browser (#101)
+ * (the media-server look); Jellyfin's web client in the system browser (#101)
  * stays reachable as the "web version" from the provider chooser.
  */
 #include "evo_provider.h"

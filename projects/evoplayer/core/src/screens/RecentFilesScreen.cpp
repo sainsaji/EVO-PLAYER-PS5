@@ -4,7 +4,7 @@
 #include "evo/Application.hpp"
 #include "evo_recent.h"
 #include "evo_error.h"
-#include "evo_rmlui_bridge.h"
+#include "evo_ui_bridge.h"
 #include "evo_feedback.h"
 #include "evo_toast.h"
 
@@ -52,8 +52,8 @@ bool RecentFilesScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t re
     if (pressed & PadButtons::Down) {
         if (m_selectedIndex < recent_file_count - 1) {
             m_selectedIndex++;
-            if (m_selectedIndex >= m_scrollOffset + EVO_RMLUI_LIST_ROWS) {
-                m_scrollOffset = m_selectedIndex - EVO_RMLUI_LIST_ROWS + 1;
+            if (m_selectedIndex >= m_scrollOffset + EVO_UI_LIST_ROWS) {
+                m_scrollOffset = m_selectedIndex - EVO_UI_LIST_ROWS + 1;
             }
             evo_feedback(EVO_FB_MOVE);
         } else {
@@ -100,7 +100,7 @@ void RecentFilesScreen::update(double deltaMs) {
 }
 
 void RecentFilesScreen::render(uint32_t* framebuffer, int width, int height) {
-    evo_rmlui_list_params_t params;
+    evo_ui_list_params_t params;
     std::memset(&params, 0, sizeof(params));
 
     bool railFocused = false;
@@ -117,11 +117,11 @@ void RecentFilesScreen::render(uint32_t* framebuffer, int width, int height) {
     params.empty_hint = "Files you play will appear here";
     params.rail_focused = railFocused ? 1 : 0;
 
-    int rowsToDisplay = std::min(EVO_RMLUI_LIST_ROWS, std::max(0, recent_file_count - m_scrollOffset));
+    int rowsToDisplay = std::min(EVO_UI_LIST_ROWS, std::max(0, recent_file_count - m_scrollOffset));
     params.row_count = rowsToDisplay;
 
-    char safeTitles[EVO_RMLUI_LIST_ROWS][128];
-    char safeDetails[EVO_RMLUI_LIST_ROWS][512];
+    char safeTitles[EVO_UI_LIST_ROWS][128];
+    char safeDetails[EVO_UI_LIST_ROWS][512];
 
     for (int i = 0; i < rowsToDisplay; ++i) {
         int idx = m_scrollOffset + i;
@@ -140,8 +140,8 @@ void RecentFilesScreen::render(uint32_t* framebuffer, int width, int height) {
         params.rows[i].is_focused = (!railFocused && idx == m_selectedIndex);
     }
 
-    evo_rmlui_update_list(&params);
-    evo_rmlui_render_list(framebuffer, width, height);
+    evo_ui_update_list(&params);
+    evo_ui_render_list(framebuffer, width, height);
 }
 
 } // namespace evo

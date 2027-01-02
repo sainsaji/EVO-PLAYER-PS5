@@ -120,8 +120,6 @@ static int vtable_ok(const evo_provider_t *p, const char **why)
                                      *why = "CAP_RESOLVE no resolve"; return 0; }
     if ((p->caps & EVO_PROVIDER_CAP_PROGRESS) && !p->report_progress) {
                                      *why = "CAP_PROGRESS no report_progress"; return 0; }
-    if ((p->caps & EVO_PROVIDER_CAP_UI)       && !p->ui_bundle_url) {
-                                     *why = "CAP_UI no ui_bundle_url"; return 0; }
     if ((p->caps & EVO_PROVIDER_CAP_WEBUI)    && !p->web_ui_url) {
                                      *why = "CAP_WEBUI no web_ui_url"; return 0; }
     if ((p->caps & EVO_PROVIDER_CAP_CONFIG)  && (!p->get_source || !p->set_source)) {

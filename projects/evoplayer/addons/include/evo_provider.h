@@ -14,14 +14,10 @@
  *
  *   logic  - this vtable, compiled into the app module. Auth, catalog, search,
  *            link resolution, progress reporting. C, in-binary, trusted.
- *   look   - the provider's OWN .rml/.rcss bundle, fetched at runtime over
- *            HTTP and cached under /data/evoplayer/providers/<id>/. Markup and
- *            styling only; see evo_provider_bundle.h.
- *
- * The logic half publishes a data model. The downloaded markup binds to it by
- * name and never references an EVO element id. Arbitrary third-party *code*
- * therefore never reaches the console, while the presentation is genuinely the
- * service's own. EVO supplies playback, not presentation.
+ *   look   - EVO's provider screen (ui_kit/src/evo_provider_host.cpp) draws
+ *            every provider from what the vtable returns; the layout is
+ *            picked from the provider's ui_embedded name. A provider whose UI
+ *            is its own website uses CAP_WEBUI instead.
  *
  * ASYNC SHAPE
  *
@@ -102,7 +98,7 @@ typedef enum {
     EVO_PROVIDER_CAP_RESOLVE  = 1u << 2,  /* resolve          */
     EVO_PROVIDER_CAP_PROGRESS = 1u << 3,  /* report_progress  */
     EVO_PROVIDER_CAP_AUTH     = 1u << 4,  /* auth             */
-    EVO_PROVIDER_CAP_UI       = 1u << 5,  /* ui_bundle_url    */
+    /* 1u << 5 was CAP_UI (a downloaded UI bundle); EVO draws every provider. */
     /* The catalog contains live streams: no duration, not seekable. The OSD,
      * the resume store and the seek path all assume a seekable file, so this
      * has to be visible to the player and not inferred from a failed seek. */
@@ -111,8 +107,8 @@ typedef enum {
      * source at runtime, from a UI, and persists it itself. */
     EVO_PROVIDER_CAP_CONFIG   = 1u << 7,
     /* web_ui_url: the provider's UI is its own website, opened in the
-     * system browser beside the rail (evo_webui.c, #101) instead of an RmlUi
-     * bundle. The site's player is rerouted to EVO's. */
+     * system browser beside the rail (evo_webui.c, #101) instead of EVO's
+     * provider screen. The site's player is rerouted to EVO's. */
     EVO_PROVIDER_CAP_WEBUI    = 1u << 8,
     /* resolve returns alternatives the user should choose between (an addon's
      * list of sources), so the stream picker opens whatever the setting says. */
@@ -347,13 +343,6 @@ typedef struct evo_provider {
     void (*stream_chosen)(const char *item_id, const evo_stream_choice_t *choice);
 
     /*
-     * CAP_UI. Where this provider's UI bundle lives, or NULL to use the
-     * embedded fallback skin. A static string, or a pointer into the
-     * provider's own config buffer - read immediately, do not stash.
-     */
-    const char *(*ui_bundle_url)(void);
-
-    /*
      * CAP_CONFIG. The provider's PRIMARY source string, as one line of text a
      * user can type: an M3U URL for IPTV, a server host for Emby.
      *
@@ -408,10 +397,10 @@ typedef struct evo_provider {
     void (*qc_cancel)(void);
 
     /*
-     * Optional. The embedded document family this provider renders with:
-     * "mediaserver" loads rml/mediaserver.rml bound to the data model of that
-     * name, so providers that share a shape (Emby, Jellyfin) share a document.
-     * NULL looks for rml/<id>.rml, as before.
+     * Optional. The look this provider's screen takes (evo_provider_host.h):
+     * "mediaserver" is the media-server poster grid, so providers that share
+     * a shape (Emby, Jellyfin) share a look. NULL picks it by the provider's
+     * id ("iptv", "xtream"), and anything else gets the plain grid.
      */
     const char *ui_embedded;
 

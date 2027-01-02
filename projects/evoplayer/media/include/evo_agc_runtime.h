@@ -88,7 +88,7 @@ enum {
     EVO_AGC_FRAME_SLOTS = 3,
 };
 
-/* Full-canvas RGBA8 layer surfaces for RmlUi PushLayer / CompositeLayers
+/* Full-canvas RGBA8 layer surfaces for PushLayer / CompositeLayers (the old UI renderer (removed in #403; nothing calls this now))
  * (backdrop blur, drop-shadow, filter composition). Sized for the maximum
  * render size (4K): pitch-aligned 256, standard pitch = 4K*4 = 15360 bytes.
  * The GPU writes RGBA (no COMP_SWAP) so the C++ side can read them back via
@@ -176,15 +176,15 @@ void evo_agc_runtime_bind_pipeline(int pipeline_id);
 void evo_agc_runtime_set_scissor(int x, int y, int w, int h);
 void evo_agc_runtime_set_blend(int blend_mode);
 
-/* RmlUi clip masks, backed by the stencil buffer. Without these, border-radius
+/* Clip masks, backed by the stencil buffer (the old UI renderer (removed in #403; nothing calls this now)). Without these, border-radius
  * clipping and masked overlays silently do nothing - children of a rounded
- * container are not clipped to it. operation matches Rml::ClipMaskOperation:
+ * container are not clipped to it. operation values:
  * 0 = Set, 1 = SetInverse, 2 = Intersect. Bracket the mask geometry with
  * _begin()/_end(); _set_clip_mask() toggles the test for normal drawing. */
 /* 0 when the stencil clip-mask path is compiled out. Callers MUST skip drawing
  * the mask geometry entirely in that case: it is shape-only geometry that is
  * never meant to reach the colour buffer, so drawing it paints opaque
- * rectangles over the UI (RmlUi issues ~13 of them per frame). */
+ * rectangles over the UI (the old UI renderer issued ~13 of them per frame). */
 int  evo_agc_runtime_clip_mask_supported(void);
 void evo_agc_runtime_set_clip_mask(int enable);
 void evo_agc_runtime_clip_mask_begin(int operation);
@@ -289,7 +289,7 @@ int                       evo_agc_runtime_hdr_output_active(void);
  * whether HDR10 is wanted. */
 int                       evo_agc_runtime_last_video_trc(void);
 
-/* Layer surfaces for RmlUi PushLayer / CompositeLayers (backdrop-filter: blur).
+/* Layer surfaces for PushLayer / CompositeLayers (backdrop-filter: blur; the old UI renderer (removed in #403; nothing calls this now)).
 
  *
  * Each layer is a full-canvas RGBA8 render target, allocated from the direct

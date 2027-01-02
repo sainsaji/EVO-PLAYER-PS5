@@ -8,7 +8,7 @@
  *   GET /              the input page if a keyboard is open, else the log viewer
  *   GET /log           the log viewer: Now (live cards), What happened (the
  *                      session as a story), Log (every line). The page and its
- *                      fonts are assets/web/, embedded with the RmlUi bundle
+ *                      fonts are assets/web/, embedded with the other assets
  *   GET /web/<file>    those files (log.html, the kit's fonts as woff2)
  *   GET /info          {"version","build","model","up_s","last_run","theme"}:
  *                      the page takes its colours from the active EVO theme
@@ -96,8 +96,8 @@ static int s_started;
 static pthread_mutex_t s_mx = PTHREAD_MUTEX_INITIALIZER;
 static int s_clients;
 
-/* The log viewer page and its fonts: assets/web/, embedded with the RmlUi
- * bundle (tools/bundle_rml_assets.py) and looked up in evo_rmlui_bundle.cpp. */
+/* The log viewer page and its fonts: assets/web/, embedded with the other
+ * bundle (tools/gen_assets.py) and looked up in evo_assets.cpp. */
 const unsigned char *evo_web_asset(const char *name, unsigned *size);
 
 /* The phone page for long text entry (evo_keyboard_open_phone). No external

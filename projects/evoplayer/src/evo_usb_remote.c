@@ -16,7 +16,7 @@
 #include "evo_playback.h"
 #include "evo_demux.h"
 #include "pp_stage_breadcrumb.h"
-#include "evo_rmlui_devstate.h"
+#include "evo_ui_devstate.h"
 #include "evo_keyboard.h"
 #include "evo_plugin.h"
 #include "evo_error.h"
@@ -463,7 +463,7 @@ static void write_ui_state(long long now)
         return;
     last_sample = now;
 
-    json = evo_rmlui_dev_ui_json(screen, evo_pb_is_paused());
+    json = evo_ui_dev_ui_json(screen, evo_pb_is_paused());
     if (last_json && strcmp(json, last_json) == 0)
         return;
     free(last_json);
