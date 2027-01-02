@@ -312,7 +312,7 @@ int evo_controller_speaker_is_phone_active(void) {
     return s_phone_active;
 }
 
-void evo_controller_speaker_feed(const int16_t *samples, size_t frames, int channels, double clock_seconds) {
+void evo_controller_speaker_feed(const float *samples, size_t frames, int channels, double clock_seconds) {
     if (!s_enabled || !s_thread_running || s_pad_handle < 0 || !samples || frames == 0 || channels <= 0) {
         return;
     }
@@ -351,19 +351,19 @@ void evo_controller_speaker_feed(const int16_t *samples, size_t frames, int chan
 
         for (size_t i = 0; i < chunk_frames; ++i) {
             size_t src_idx = chunk_start + i;
-            int32_t mono_raw;
+            float mono_raw;
             if (channels >= 6) {
                 /* Surround source: channel 2 is Front Center dialogue */
                 mono_raw = samples[src_idx * channels + 2];
             } else if (channels == 2) {
                 /* Stereo source: downmix L and R */
-                mono_raw = ((int32_t)samples[src_idx * 2 + 0] + (int32_t)samples[src_idx * 2 + 1]) / 2;
+                mono_raw = (samples[src_idx * 2 + 0] + samples[src_idx * 2 + 1]) * 0.5f;
             } else {
                 mono_raw = samples[src_idx * channels + 0];
             }
 
             /* Telephone DSP: bandpass filtering (350 Hz - 3400 Hz) */
-            float s = (float)mono_raw;
+            float s = mono_raw * 32768.0f;
             s = biquad_process(&s_hp_filter, s);
             s = biquad_process(&s_lp_filter, s);
 

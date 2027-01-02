@@ -22,7 +22,7 @@ int  evo_controller_speaker_is_enabled(void);
 void evo_controller_speaker_start(int enabled);
 
 /* Feed one audio block from decoded PCM (called from audio output thread) */
-void evo_controller_speaker_feed(const int16_t *samples, size_t frames, int channels, double clock_seconds);
+void evo_controller_speaker_feed(const float *samples, size_t frames, int channels, double clock_seconds);
 
 /* Stop / close controller speaker audio port */
 void evo_controller_speaker_stop(void);

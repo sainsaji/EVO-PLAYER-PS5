@@ -1521,68 +1521,23 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
                     int chCount = audio_ctx->ch_layout.nb_channels;
                     int handle = -1;
 
-                    /* #117: Stereo (2.0) never opens the surround port. The
-                     * resampler follows evo_audio_channels, so a 5.1/7.1
-                     * source is downmixed to 2.0 by libswresample. */
-                    bool forceStereo = false;
-                    bool passthroughEnabled = false;
-                    bool stereoUpmix = false;
-                    VolumeBoost volumeBoost = VolumeBoost::Off;
-                    int audioDelayMs = 0;
-                    if (ISettingsService *settings = Application::getInstance().getSettingsService()) {
-                        forceStereo = settings->getAudioOutputChannels() == AudioOutputChannels::Stereo;
-                        passthroughEnabled = settings->isAudioPassthroughEnabled();
-                        stereoUpmix = settings->isStereoUpmixEnabled();
-                        volumeBoost = settings->getVolumeBoost();
-                        audioDelayMs = settings->getAudioDelayMs();
+                    /* A TV descriptor alone cannot attest the downstream ARC
+                     * receiver. Keep decoding in PCM until the complete route
+                     * can be verified. Preserve discrete source channels. */
+                    evo_audio_gain_set_boost(0);
+                    evo_av_set_audio_delay_ms(0);
+                    if (chCount > 2) {
+                        handle = evo_audio_port_open(8);
+                        if (handle >= 1)
+                            evo_audio_channels = 8;
                     }
-                    evo_audio_gain_set_boost(getVolumeBoostPercent(volumeBoost));
-                    evo_av_set_audio_delay_ms(audioDelayMs);
-
-                    if (passthroughEnabled && !forceStereo && evo_pt_probe_sink_support(aStream->codecpar->codec_id)) {
-                        handle = evo_pt_open(aStream->codecpar->codec_id, aStream->codecpar->profile,
-                                             aStream->codecpar->sample_rate);
-                        if (handle >= 1) {
-                            evo_audio_channels = chCount;
-                            prospero_audio_resampler_set_upmix(0);
-                            evo_boot_log("audio: bitstream passthrough active (%s, %dch, handle=%d)",
-                                         evo_pt_active_codec_name(), chCount, handle);
-                        } else {
-                            toast("PASSTHROUGH", "bitstream port refused, falling back to PCM");
-                        }
-                    }
-
                     if (handle < 1) {
-                        bool wantSurround = (chCount > 2 || (chCount <= 2 && stereoUpmix)) && !forceStereo;
-                        if (wantSurround) {
-                            handle = sceAudioOutOpen(0xFF, 0, 0,
-                                                     AUDIO_BLOCK_SAMPLES, 48000,
-                                                     2 /* S16_8CH */);
-                            if (handle >= 1) {
-                                evo_audio_channels = 8;
-                                prospero_audio_resampler_set_upmix(stereoUpmix && (chCount <= 2));
-                            } else {
-                                toast("AUDIO",
-                                      "surround port refused, falling back to stereo");
-                            }
-                        }
-
-                        /* Surround refused (or a genuinely stereo source without upmix): stereo. */
-                        if (handle < 1) {
-                            evo_audio_channels = 2;
-                            prospero_audio_resampler_set_upmix(0);
-                            handle = sceAudioOutOpen(0xFF, 0, 0,
-                                                     AUDIO_BLOCK_SAMPLES, 48000,
-                                                     1 /* S16_STEREO */);
-                        }
+                        evo_audio_channels = 2;
+                        handle = evo_audio_port_open(2);
                     }
-
                     audio_handle = handle;
-                    evo_boot_log("audio: source %dch -> port %dch (output=%s, pt=%d, upmix=%d, boost=%d%%, delay=%dms) handle=%d",
-                                 chCount, evo_audio_channels,
-                                 forceStereo ? "stereo" : "auto", evo_pt_is_active(),
-                                 prospero_audio_resampler_get_upmix(),
-                                 evo_audio_gain_get_boost(), evo_av_get_audio_delay_ms(), handle);
+                    evo_boot_log("audio: source %dch -> PCM %dch handle=%d",
+                                 chCount, evo_audio_channels, handle);
 
                     if (audio_handle < 1) {
                         toast("AUDIO OUTPUT ERROR",
@@ -1896,7 +1851,7 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
         evo_thread_create(&audio_thread, audio_output_thread, nullptr);
         bool phoneSpeaker = false;
         if (ISettingsService *settings = Application::getInstance().getSettingsService()) {
-            phoneSpeaker = settings->isPhoneSpeakerEnabled() && !settings->isAudioPassthroughEnabled();
+            phoneSpeaker = settings->isPhoneSpeakerEnabled() && !evo_pt_is_active();
         }
         evo_controller_speaker_start(phoneSpeaker);
     }

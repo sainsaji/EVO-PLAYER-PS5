@@ -677,6 +677,10 @@ static void prebuffer_check(long long deadline_ms, int ended)
  */
 #define DEMUX_OVERSHOOT_FACTOR 2
 
+/* 1 while the demuxer is stuck on a full video queue with no audio packet left,
+ * read as far ahead as it may: the next audio is further away than that. */
+volatile int demux_audio_gap = 0;
+
 /*
  * Wait for room in `q`, but never at the cost of starving the other stream.
  *
@@ -775,8 +779,12 @@ static void demux_wait_for_room(PacketQueue *q, int cap, long long byte_cap,
             return;
         }
 
+        if (q == &video_packet_queue && other && !pb_prebuffer_hold &&
+            packet_queue_count(other) == 0)
+            demux_audio_gap = 1;
         usleep(sleep_us);
     }
+    demux_audio_gap = 0;
 }
 
 /*

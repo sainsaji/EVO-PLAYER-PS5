@@ -60,10 +60,6 @@ void   prospero_audio_resampler_set_speed(double speed);
 double prospero_audio_resampler_get_speed(void);
 void   prospero_audio_resampler_apply_speed(int out_samples_since_last);
 
-/* 4.0 quadraphonic upmix for stereo sources on 8-channel output. */
-void prospero_audio_resampler_set_upmix(int enabled);
-int  prospero_audio_resampler_get_upmix(void);
-
 #ifdef __cplusplus
 }
 #endif
