@@ -51,6 +51,7 @@ typedef struct pp_video_frame {
     int      ten_bit;            /* GL-5 (#81): planar 16-bit (yuv420p10le), sample as GL_R16 */
     int      color_trc;
     int      color_space;
+    int      chroma_loc;
     float    sample_aspect;
     const void *dovi;            /* evo_dovi_params for Dolby Vision P5, else NULL */
 } pp_video_frame;

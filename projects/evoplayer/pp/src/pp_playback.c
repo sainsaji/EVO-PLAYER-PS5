@@ -253,6 +253,7 @@ static int stage_surface(pp_surface *slot, const pp_frame *src)
         .coded_w = w, .coded_h = h, .disp_w = src->width, .disp_h = src->height,
         .ready = 1, .ten_bit = ten, .pts_us = src->pts_us,
         .color_trc = src->color_trc, .color_space = src->color_space,
+        .chroma_loc = src->chroma_loc,
         .sample_aspect = src->sample_aspect,
         .dovi = src->dovi_size ? slot->storage + meta : NULL
     };
