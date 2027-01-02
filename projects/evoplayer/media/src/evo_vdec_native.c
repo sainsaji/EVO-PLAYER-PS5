@@ -135,12 +135,8 @@ extern int      sceKernelConfiguredFlexibleMemorySize(size_t *);
  * 16-failure streak so a stream that cannot be decoded at all still ends. */
 #define POST_FLUSH_ERR_TOLERANCE    32
 /*
- * Output/detile frame ring. These are targets handed to sceVideodec2Decode and
- * consumed immediately - ro_harvest copies out of them - while the decoder
- * keeps its real DPB internally in GpuMemory. The ring only has to stay ahead
- * of the input queue (4) and the reorder window (RO_SLOTS = 5), so 12 slots of
- * a full 4K frame each (~12 MiB) was ~50 MB per decoder of margin nobody was
- * using. 8 keeps three spare slots beyond the deepest consumer.
+ * Up to five reorder entries, two display leases and a decode target.
+ * Refuse a new submission if no free target remains.
  */
 #define FRAME_POOL_SLOTS            8
 
@@ -539,6 +535,7 @@ struct dec_slot {
     void    *input_mem;     int64_t input_start;   size_t input_pool;
     void    *frame_mem;     int64_t frame_start;   size_t frame_pool;
     size_t   frame_size;
+    unsigned frame_refs[FRAME_POOL_SLOTS];
     uint32_t max_w, max_h;
     uint32_t boot_w, boot_h;
     /* What the decoder was created with, so a seek can build it afresh on
@@ -1186,14 +1183,8 @@ static void ro_harvest(evo_vdec_native *n, const SceVideodec2OutputInfo *out)
     const size_t need = y_sz + 2u * c_sz;
 
     if (n->nv12_out || is_10bit) {
-        /* NV12 path: the decoder already laid out contiguous NV12 (Y then the
-         * interleaved UV plane) in the frame-pool slot it just wrote. Borrow
-         * that pointer instead of copying it into an owned buffer - the reorder
-         * window (<= RO_SLOTS frames) is far shorter than the FRAME_POOL_SLOTS
-         * cycle before the decoder reuses the slot, so it stays valid until the
-         * present consumes it. Saves ~62 MiB of heap (RO_SLOTS owned frames)
-         * and a ~12 MiB/frame memcpy - both matter at 4K under the fake-signed
-         * flexible-memory ceiling. The GL video shader samples NV12 directly. */
+        /* The decoder skips outstanding reorder entries and presentation
+         * leases when selecting its next output surface. */
         s->data     = (uint8_t *)out->buffer;
         s->borrowed = 1;
         s->nv12     = 1;
@@ -1317,6 +1308,26 @@ static int drop_undecodable_leading(evo_vdec_native *n, const uint8_t *au, int s
     return 0;
 }
 
+static int free_frame_slot(evo_vdec_native *n)
+{
+    for (unsigned i = 0; i < FRAME_POOL_SLOTS; ++i) {
+        unsigned idx = (n->au_ring + i) % FRAME_POOL_SLOTS;
+        if (__atomic_load_n(&n->slot->frame_refs[idx], __ATOMIC_ACQUIRE))
+            continue;
+        const uint8_t *base = n->frame_mem + idx * n->frame_size;
+        int busy = 0;
+        for (int j = 0; j < RO_SLOTS; ++j) {
+            if (n->ro[j].used && n->ro[j].borrowed && n->ro[j].data == base) {
+                busy = 1;
+                break;
+            }
+        }
+        if (!busy)
+            return (int)idx;
+    }
+    return -1;
+}
+
 /* `present` == 0 for a VP9 hidden (alt-ref / show_frame=0) coded frame: the
  * decoder still needs it for reference, but its output must not be paired to a
  * PTS or handed to the presenter (research repo, packetization.cpp). Always 1
@@ -1333,7 +1344,9 @@ static int decode_one(evo_vdec_native *n, const uint8_t *au, int au_size,
         return 0;
 
     unsigned islot = n->au_ring % PIPELINE_BUFFER_COUNT;
-    unsigned fslot = n->au_ring % FRAME_POOL_SLOTS;
+    int fslot = free_frame_slot(n);
+    if (fslot < 0)
+        return -1;
     n->au_ring++;
 
     uint8_t *slot_mem = n->input_mem + (size_t)islot * INPUT_SLOT_BYTES;
@@ -1461,7 +1474,9 @@ static int decode_one(evo_vdec_native *n, const uint8_t *au, int au_size,
 static void drain_decoder(evo_vdec_native *n)
 {
     for (int guard = 0; guard < 64; guard++) {
-        unsigned slot = n->au_ring % FRAME_POOL_SLOTS;
+        int slot = free_frame_slot(n);
+        if (slot < 0)
+            break;
         n->au_ring++;
 
         SceVideodec2FrameBuffer fb;
@@ -1840,12 +1855,20 @@ int evo_vdec_native_receive(evo_vdec_native *v, pp_frame *out)
     out->strides[0]   = (int)best->y_stride;
     out->strides[1]   = (int)best->c_stride;
     out->strides[2]   = (int)best->c_stride;
+    if (best->borrowed) {
+        for (unsigned i = 0; i < FRAME_POOL_SLOTS; ++i) {
+            if (best->data == v->frame_mem + i * v->frame_size) {
+                out->native_refs = &v->slot->frame_refs[i];
+                break;
+            }
+        }
+    }
     out->pts_us       = best->pts;
     out->color_space  = v->color_space;
     out->color_trc    = v->color_trc;
     if (v->dovi) {
         out->dovi      = dovi_for_pts(v, best->pts);
-        out->dovi_size = sizeof(evo_dovi_params);
+        out->dovi_size = out->dovi ? sizeof(evo_dovi_params) : 0;
     }
 
     best->used = 0;
@@ -1940,6 +1963,12 @@ void evo_vdec_native_close(evo_vdec_native *v)
 
     if (v->slot) {
         struct dec_slot *slot = v->slot;
+        for (unsigned i = 0; i < FRAME_POOL_SLOTS; ++i) {
+            if (__atomic_load_n(&slot->frame_refs[i], __ATOMIC_ACQUIRE)) {
+                note("EVO vdec native: outstanding display lease, retaining decoder pool");
+                return;
+            }
+        }
         if (slot->boot_w > 0 && slot->boot_h > 0 &&
             (slot->max_w > slot->boot_w || slot->max_h > slot->boot_h)) {
             size_t flex_before = 0, flex_after = 0;

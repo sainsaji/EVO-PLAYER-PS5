@@ -329,6 +329,8 @@ typedef struct evo_agc_device {
     uint32_t                clip_mask_calls;    /* RenderToClipMask this frame */
     uint32_t                clip_enable_calls;  /* EnableClipMask this frame   */
     int                     frame_active;
+    int                     flip_pending;
+    unsigned               *native_refs[EVO_AGC_FRAME_SLOTS];
     /* Whether any draw was emitted into the current frame's DCB. */
     int                     frame_has_draws;
     /* Health counters. Content silently vanishing as a frame gets busier looks
@@ -1711,15 +1713,36 @@ cleanup_fail:
  *
  * Bounded, and deliberately so: if the GPU is already wedged then no amount of
  * waiting will retire the fence, and hanging here would turn a panic on exit
- * into a hang on exit. Past the deadline we give up and release anyway, which
- * is no worse than the behaviour this replaces.
+ * into a hang on exit. Leave busy storage mapped if the deadline expires.
  */
 static void agc_mode_switch_presented(void); /* #114, defined by set_hdr_output */
 
-static void agc_wait_gpu_idle(unsigned timeout_ms)
+static void release_native(unsigned slot)
+{
+    if (g_agc_dev.native_refs[slot]) {
+        __atomic_sub_fetch(g_agc_dev.native_refs[slot], 1, __ATOMIC_RELEASE);
+        g_agc_dev.native_refs[slot] = NULL;
+    }
+}
+
+static int retire_pending_flip(void)
+{
+    if (!g_agc_dev.flip_pending)
+        return 1;
+    uint64_t status[16] = {0};
+    if (sceVideoOutGetFlipStatus(g_agc_dev.video_handle, status) != 0 ||
+        status[3] != (uint64_t)g_agc_dev.flip_arg)
+        return 0;
+    g_agc_dev.flip_pending = 0;
+    g_agc_dev.active_backbuffer = 1 - g_agc_dev.active_backbuffer;
+    agc_mode_switch_presented();
+    return 1;
+}
+
+static int agc_wait_gpu_idle(unsigned timeout_ms)
 {
     if (!g_agc_dev.initialized)
-        return;
+        return 1;
 
     int waited_any = 0;
     for (int slot = 0; slot < EVO_AGC_FRAME_SLOTS; ++slot) {
@@ -1736,16 +1759,20 @@ static void agc_wait_gpu_idle(unsigned timeout_ms)
         }
 
         evo_boot_log("agc shutdown: slot=%d %s after %ums (fence=%u expect=%u)",
-                     slot, waited >= timeout_ms ? "STILL BUSY - releasing anyway"
+                     slot, waited >= timeout_ms ? "STILL BUSY - retaining resources"
                                                 : "idle",
                      waited,
                      (unsigned)*g_agc_dev.fences[slot],
                      (unsigned)g_agc_dev.fence_expect[slot]);
+        if (waited >= timeout_ms)
+            return 0;
+        release_native(slot);
         g_agc_dev.fence_expect[slot] = 0;
     }
     if (!waited_any)
         evo_boot_log("agc drain: no submits outstanding");
     evo_boot_log_flush();
+    return retire_pending_flip();
 }
 
 void evo_agc_runtime_wait_idle(unsigned timeout_ms)
@@ -1757,7 +1784,8 @@ void evo_agc_runtime_shutdown(void)
 {
     /* Order matters: drain first, then drop the scanout registration, then
      * unmap, then hand the physical pages back. */
-    agc_wait_gpu_idle(500);
+    if (!agc_wait_gpu_idle(500))
+        return;
 
     evo_boot_log("agc shutdown: drained, video_handle=%d base=%p",
                  g_agc_dev.video_handle, (void *)g_agc_dev.direct_mem_base);
@@ -1805,7 +1833,7 @@ int evo_agc_runtime_is_active(void)
 
 void evo_agc_runtime_frame_begin(void)
 {
-    if (!g_agc_dev.initialized || g_agc_dev.frame_active)
+    if (!g_agc_dev.initialized || g_agc_dev.frame_active || !retire_pending_flip())
         return;
 
     const uint32_t slot = g_agc_dev.current_slot;
@@ -1845,7 +1873,11 @@ void evo_agc_runtime_frame_begin(void)
                              slot, (unsigned)*g_agc_dev.fences[slot],
                              (unsigned)g_agc_dev.fence_expect[slot]);
             }
-        } else if (tracing) {
+            return;
+        }
+        release_native(slot);
+        g_agc_dev.fence_expect[slot] = 0;
+        if (tracing) {
             evo_boot_log("agc frame_begin slot=%u retired after %u waits", slot, waits);
         }
     }
@@ -2231,6 +2263,7 @@ void evo_agc_runtime_frame_end(void)
          * call meant for a frame that is discarded rather than submitted: it
          * drops the slot straight back to EMPTY. */
         evo_agc_transient_ring_abort(&g_agc_dev.transient_ring, slot);
+        release_native(slot);
         g_agc_dev.ring_token[slot] = 0u;   /* nothing outstanding on this slot */
         g_agc_dev.frame_active = 0;
         return;
@@ -2353,7 +2386,12 @@ void evo_agc_runtime_frame_end(void)
     if (tracing)
         evo_boot_log("agc frame_end slot=%u submit_rc=%d", slot, submit_rc);
     if (submit_rc != 0) {
-        printf(EVO_AGC_LOG_PREFIX "sceAgcDriverSubmitDcb failed: %d\n", submit_rc);
+        release_native(slot);
+        g_agc_dev.fence_expect[slot] = 0;
+        g_agc_dev.frame_active = 0;
+        g_agc_dev.video_pts[g_agc_dev.active_backbuffer] = INT64_MIN;
+        evo_boot_log("agc submission refused: %d", submit_rc);
+        return;
     } else {
         /* Cooperative yield the platform's GPU scheduler requires: go too long
          * between suspend points and the OS force-kills the process as a GPU
@@ -2402,6 +2440,15 @@ void evo_agc_runtime_frame_end(void)
                     g_agc_dev.interp.this_frame = 0;
                 }
             }
+            if (waits >= 500000u / step_us) {
+                /* No flip, buffer advance, lease release or token reuse.
+                 * frame_begin will check this same marker again. */
+                g_agc_dev.video_pts[g_agc_dev.active_backbuffer] = INT64_MIN;
+                g_agc_dev.frame_active = 0;
+                evo_boot_log("agc frame_end: holding slot %u for fence %u", slot, marker);
+                return;
+            }
+            release_native(slot);
             int32_t fliprc = sceVideoOutSubmitFlip(g_agc_dev.video_handle,
                                                    g_agc_dev.active_backbuffer,
                                                    1 /* VSYNC */,
@@ -2424,7 +2471,7 @@ void evo_agc_runtime_frame_end(void)
              * ps5-opengl's native runtime does exactly this poll
              * (wait_for_flip_marker: get_flip_status until status[3] == marker).
              * status[3] carries the flip_arg of the last completed flip.
-             * Bounded so a stalled display degrades to tearing, not a hang.
+             * On timeout the next frame must retire this flip before reuse.
              */
             if (fliprc == 0) {
                 uint64_t status[16];
@@ -2437,9 +2484,17 @@ void evo_agc_runtime_frame_end(void)
                     sceVideoOutWaitVblank(g_agc_dev.video_handle);
                 }
                 g_agc_dev.flip_waits += fwaits;
-                if (fwaits >= 120u)
+                if (fwaits >= 120u) {
                     g_agc_dev.flip_timeouts++;
+                    g_agc_dev.flip_pending = 1;
+                    g_agc_dev.frame_active = 0;
+                    return;
+                }
                 agc_mode_switch_presented();
+            } else {
+                g_agc_dev.frame_active = 0;
+                g_agc_dev.video_pts[g_agc_dev.active_backbuffer] = INT64_MIN;
+                return;
             }
 
             /* Frame 40: late enough that RmlUi has drawn a real screen, and the
@@ -2941,7 +2996,8 @@ int evo_agc_runtime_set_hdr_output(int enable)
     const int64_t switch_t0 = agc_now_us();
 
     /* No GPU write in the old format may land after the retype. */
-    agc_wait_gpu_idle(200);
+    if (!agc_wait_gpu_idle(200))
+        return -1;
 
     /*
      * Retype the registered set in place, applied by VideoOut at the next
@@ -3073,7 +3129,8 @@ int evo_agc_runtime_set_output_rate(evo_vo_rate rate)
                  (unsigned long long)k_vo_rates[rate].mode);
 
     const int64_t switch_t0 = agc_now_us();
-    agc_wait_gpu_idle(200);
+    if (!agc_wait_gpu_idle(200))
+        return -1;
 
     /*
      * The plain call reaches only the default and 119.88 Hz modes from a
@@ -4800,7 +4857,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                       int coded_w, int coded_h,
                       int disp_w, int disp_h, float sample_aspect,
                       int view_mode, int ten_bit, int color_trc, int color_space,
-                      int is_direct, int64_t pts_us, const void *dovi)
+                      unsigned *native_refs, int64_t pts_us, int64_t serial, const void *dovi)
 {
     if (!g_agc_dev.initialized || !y || y_pitch <= 0 || coded_w <= 0 || coded_h <= 0)
         return -1;
@@ -4809,8 +4866,17 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         return -1;
 
     evo_agc_runtime_frame_begin();
+    if (!g_agc_dev.frame_active)
+        return -1;
 
+    const int is_direct = native_refs != NULL;
     const uint32_t slot = g_agc_dev.current_slot;
+    if (is_direct) {
+        if (g_agc_dev.native_refs[slot])
+            return -1;
+        __atomic_add_fetch(native_refs, 1, __ATOMIC_RELAXED);
+        g_agc_dev.native_refs[slot] = native_refs;
+    }
     evo_agc_transient_ring_t *ring = &g_agc_dev.transient_ring;
 
     /* HDR is the transfer, not the bit depth: 8-bit HEVC does carry HLG
@@ -4916,7 +4982,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         if (agc_interp_run_warp(&interp_plan, upscale ? &up_plan : NULL) == 0) {
             g_agc_dev.interp.this_frame = 1;
             evo_agc_runtime_note_draw();
-            evo_agc_runtime_note_video_pts(pts_us);
+            evo_agc_runtime_note_video_pts(serial);
             return 0;
         }
     }
@@ -5022,7 +5088,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
     const uint32_t bpp = ten_bit ? 2u : 1u;
     uint32_t y_pitch_gpu = 0;
     uint64_t y_gpu = 0;
-    if (stage_plane(ring, slot, y, y_pitch, coded_w, coded_h, bpp, is_direct, 0, pts_us,
+    if (stage_plane(ring, slot, y, y_pitch, coded_w, coded_h, bpp, is_direct, 0, serial,
                     &y_pitch_gpu, &y_gpu) != 0) {
         evo_boot_log("agc_blit_yuv: stage Y plane failed");
         evo_boot_log_flush();
@@ -5046,13 +5112,13 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         uint64_t u_gpu = 0, v_gpu = 0;
         uint32_t cw2 = (uint32_t)(coded_w / 2);
         uint32_t ch2 = (uint32_t)(coded_h / 2);
-        if (stage_plane(ring, slot, u, u_pitch, cw2, ch2, 1u, is_direct, 1, pts_us,
+        if (stage_plane(ring, slot, u, u_pitch, cw2, ch2, 1u, is_direct, 1, serial,
                         &u_pitch_gpu, &u_gpu) != 0) {
             evo_boot_log("agc_blit_yuv: stage U plane failed");
             evo_boot_log_flush();
             return -1;
         }
-        if (stage_plane(ring, slot, v, v_pitch, cw2, ch2, 1u, is_direct, 2, pts_us,
+        if (stage_plane(ring, slot, v, v_pitch, cw2, ch2, 1u, is_direct, 2, serial,
                         &v_pitch_gpu, &v_gpu) != 0) {
             evo_boot_log("agc_blit_yuv: stage V plane failed");
             evo_boot_log_flush();
@@ -5108,14 +5174,14 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
 
         if (planar) {
             if (stage_planar_uv(ring, slot, ten_bit, u, u_pitch, v, v_pitch,
-                                cw2, ch2, pts_us, &uv_pitch_gpu, &uv_gpu) != 0) {
+                                cw2, ch2, serial, &uv_pitch_gpu, &uv_gpu) != 0) {
                 evo_boot_log("agc_blit_yuv: stage planar UV failed");
                 evo_boot_log_flush();
                 return -1;
             }
         } else {
             uint32_t uv_bpp = bpp * 2u;
-            if (stage_plane(ring, slot, uv, uv_pitch, cw2, ch2, uv_bpp, is_direct, 1, pts_us,
+            if (stage_plane(ring, slot, uv, uv_pitch, cw2, ch2, uv_bpp, is_direct, 1, serial,
                             &uv_pitch_gpu, &uv_gpu) != 0) {
                 evo_boot_log("agc_blit_yuv: stage UV plane failed");
                 evo_boot_log_flush();
@@ -5181,12 +5247,12 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                 return -1;
         }
     } else if (upscale) {
-        if (agc_upscale_run(&up_plan, pipe_id, ten_bit, color_trc, dovi != NULL, pts_us) != 0)
+        if (agc_upscale_run(&up_plan, pipe_id, ten_bit, color_trc, dovi != NULL, serial) != 0)
             return -1;
     }
 
     /* This buffer now holds this frame; the render loop stops redrawing the
      * quad until the buffer it is about to draw into holds something else. */
-    evo_agc_runtime_note_video_pts(pts_us);
+    evo_agc_runtime_note_video_pts(serial);
     return 0;
 }

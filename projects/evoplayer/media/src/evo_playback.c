@@ -139,25 +139,17 @@ int video_frame_loaded = 0;
  * 4:4:4, 10-bit 4:4:4, GBRP, paletted - down to planar 4:2:0 at the source's
  * bit depth, which pp_frame does take.
  *
- * Three slots because pp_playback_push_frame BORROWS the planes rather than
- * copying them: one being displayed, one just written, one in flight.
- *
- * Plain malloc, NOT evo_direct_mem_alloc: evo_agc_blit_yuv stages a software
- * frame into the transient ring anyway, so these never need to be GPU-visible,
- * and direct memory is write-combined - the CPU reads it back at about
- * 50 MB/s. Allocated there first, the 10-bit planar UV-to-RG16 interleave took
- * 111 ms a frame and the clip ran at 8 fps.
+ * The presentation queue copies software output before returning.
+ * The decoder needs only one scratch image.
  */
-static uint8_t *video_sw420_buf[VIDEO_ROTATE_BUFFERS] = {0};
-static size_t   video_sw420_slot_bytes = 0;
-static int      video_sw420_index = 0;
+static uint8_t *video_sw420_buf;
+static size_t video_sw420_slot_bytes;
 static int      video_sw420_w = 0, video_sw420_h = 0, video_sw420_fmt = -1;
 static int      video_sw420_full_range = 0;
 static struct SwsContext *video_sw420_sws = NULL;
 
 static int present_pp_frame(const pp_frame *pf);
 static int convert_frame_to_pp420(AVFrame *frame, pp_frame *out);
-static void prospero_video_queue_drain_nonkey(int max_packets);
 
 double prospero_media_clock_seconds(void)
 {
@@ -275,7 +267,8 @@ static struct SwsContext *make_sw420_scaler(const AVFrame *frame,
 
 static int convert_frame_to_pp420(AVFrame *frame, pp_frame *out)
 {
-    if (!frame || !out || frame->width <= 0 || frame->height <= 0)
+    if (!frame || !out || frame->width <= 0 || frame->height <= 0 ||
+        frame->width > 8192 || frame->height > 8192)
         return 0;
 
     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get((enum AVPixelFormat)frame->format);
@@ -292,24 +285,12 @@ static int convert_frame_to_pp420(AVFrame *frame, pp_frame *out)
     const int cp = ((cw * bpp) + 63) & ~63;
     const size_t need = (size_t)yp * (size_t)h + 2u * (size_t)cp * (size_t)ch;
 
-    if (need > video_sw420_slot_bytes || !video_sw420_buf[0]) {
-        for (int i = 0; i < VIDEO_ROTATE_BUFFERS; i++) {
-            free(video_sw420_buf[i]);
-            video_sw420_buf[i] = NULL;
-        }
-        video_sw420_slot_bytes = 0;
-        for (int i = 0; i < VIDEO_ROTATE_BUFFERS; i++) {
-            video_sw420_buf[i] = (uint8_t *)malloc(need);
-            if (!video_sw420_buf[i]) {
-                for (int j = 0; j < i; j++) {
-                    free(video_sw420_buf[j]);
-                    video_sw420_buf[j] = NULL;
-                }
-                return 0;
-            }
-        }
+    if (need > video_sw420_slot_bytes) {
+        uint8_t *grown = realloc(video_sw420_buf, need);
+        if (!grown)
+            return 0;
+        video_sw420_buf = grown;
         video_sw420_slot_bytes = need;
-        video_sw420_index = 0;
     }
 
     const int full_range = frame->color_range == AVCOL_RANGE_JPEG && desc &&
@@ -336,8 +317,7 @@ static int convert_frame_to_pp420(AVFrame *frame, pp_frame *out)
         }
     }
 
-    video_sw420_index = (video_sw420_index + 1) % VIDEO_ROTATE_BUFFERS;
-    uint8_t *base = video_sw420_buf[video_sw420_index];
+    uint8_t *base = video_sw420_buf;
     uint8_t *dst_data[4] = { base,
                              base + (size_t)yp * (size_t)h,
                              base + (size_t)yp * (size_t)h + (size_t)cp * (size_t)ch,
@@ -360,10 +340,11 @@ static int convert_frame_to_pp420(AVFrame *frame, pp_frame *out)
     return 1;
 }
 
-/* Sized to the closed file's geometry. The plane ring stays:
- * it is grow-only, so a same-size re-open reuses it. */
 void evo_playback_release_sw_scaler(void)
 {
+    free(video_sw420_buf);
+    video_sw420_buf = NULL;
+    video_sw420_slot_bytes = 0;
     if (video_sw420_sws) {
         sws_freeContext(video_sw420_sws);
         video_sw420_sws = NULL;
@@ -372,44 +353,11 @@ void evo_playback_release_sw_scaler(void)
     video_sw420_fmt = -1;
 }
 
-static void prospero_video_queue_drain_nonkey(int max_packets)
-{
-    /*
-     * Drop only non-keyframes so the decoder never waits on a full flush
-     * (flush → freeze until next key every few seconds).
-     */
-    int n = 0;
-    while (n < max_packets) {
-        AVPacket *drop = packet_queue_pop(&video_packet_queue);
-        if (!drop)
-            break;
-        if (drop->flags & AV_PKT_FLAG_KEY) {
-            /* Put keyframe back as pending so we don't skip the GOP start */
-            if (!video_video_pending_pkt)
-                video_video_pending_pkt = drop;
-            else
-                av_packet_free(&drop);
-            break;
-        }
-        av_packet_free(&drop);
-        n++;
-    }
-}
-
-
 int decode_next_video_frame(void)
 {
     if (!video_decode_ready || player_paused) return 0;
 
-    /*
-     * Audio-master pacing:
-     *  - If video is AHEAD of audio: wait (full remaining gap, chunked) so
-     *    picture is not "very fast".
-     *  - If video is slightly late: present now (no freeze).
-     *  - If video is badly late: drain non-keys, still present this frame.
-     *  - Always convert (skip-convert = frozen picture).
-     *  - Never avcodec_flush mid-stream.
-     */
+    /* Decode dependencies in order. Only presentation may drop a late picture. */
     for (int attempts = 0; attempts < 48; attempts++) {
         /* A seek (or pause) set player_paused and is waiting for this thread
          * to park before it flushes the decoder - get out between calls
@@ -423,9 +371,17 @@ int decode_next_video_frame(void)
             return 0;
         if (recv_ret >= 1) {
             double video_rel = 0.0;
-            double audio_rel = 0.0;
-            double behind = 0.0;
-            int wait_iters = 0;
+            /* Preserve a valid zero. Only synthesize absent timestamps. */
+            if (pf.pts_us == INT64_MIN) {
+                int64_t step = video_fps >= 1.0 && video_fps <= 1000.0
+                    ? (int64_t)(1000000.0 / video_fps + 0.5) : 0;
+                if (g_pp_pb.seek_discarding)
+                    pf.pts_us = g_pp_pb.seek_target_us;
+                else if (g_pp_pb.gl_ready && g_pp_pb.display_pts_us <= INT64_MAX - step)
+                    pf.pts_us = g_pp_pb.display_pts_us + step;
+                else
+                    pf.pts_us = 0;
+            }
 
             dbg_video_frames++;
             dbg_last_pts = pf.pts_us;   /* now microseconds (was raw stream PTS) */
@@ -467,92 +423,8 @@ int decode_next_video_frame(void)
                 video_rel = video_clock_seconds - first_video_pts_seconds;
             if (video_rel < 0.0)
                 video_rel = 0.0;
-            audio_rel = audio_clock_seconds;
-            /* #170: the audio delay moves the target, so video leads (or lags) audio on purpose. */
-            behind = audio_rel + (double)s_audio_delay_ms / 1000.0 - video_rel; /* >0 => video late; <0 => video early */
-
-            if (seek_discarding) {
-                /* no pacing - the frame is about to be thrown away */
-            } else if (audio_rel > 0.05 &&
-                       video_rel >= EVO_AV_SYNC_SETTLE_SEC) {
-                /*
-                 * Outside the cold-start window (EVO_AV_SYNC_SETTLE_SEC - see
-                 * evo_audio_out.h for why a freshly reset clock pair must not
-                 * throttle each other):
-                 *
-                 * Video ahead of audio: wait for audio, but NEVER freeze the
-                 * picture if audio clock stops (underrun / 44.1k stall).
-                 * Y2JB-class clips froze ~2s in when wait never broke out.
-                 */
-                double audio_at_wait = audio_rel;
-                int stuck_iters = 0;
-
-                while (behind < -0.008 &&
-                       !player_paused &&
-                       video_decode_ready &&
-                       wait_iters < 100) {
-                    int sleep_us = (int)((-behind) * 1000000.0);
-                    if (sleep_us > 15000)
-                        sleep_us = 15000;
-                    if (sleep_us < 500)
-                        sleep_us = 500;
-                    usleep(sleep_us);
-                    audio_rel = audio_clock_seconds;
-                    behind = audio_rel + (double)s_audio_delay_ms / 1000.0 - video_rel;
-                    wait_iters++;
-                    if (audio_rel <= audio_at_wait + 0.0005)
-                        stuck_iters++;
-                    else {
-                        audio_at_wait = audio_rel;
-                        stuck_iters = 0;
-                    }
-                    /* ~120ms with no audio progress → present anyway */
-                    if (stuck_iters >= 8)
-                        break;
-                }
-
-                /* Badly late vs audio: drop queued non-keys, still show frame.
-                 * When g_pp_pb is active, pp_clock handles late frame dropping
-                 * at presentation time; dropping demux packets breaks decoder GOP integrity. */
-                if (behind > 0.45 && !g_pp_pb.active)
-                    prospero_video_queue_drain_nonkey(24);
-            } else if (video_fps > 1.0 && !g_pp_pb.active) {
-                /*
-                 * Audio not running yet: pace by nominal frame interval so
-                 * we don't race through the open before audio primes.
-                 */
-                static double s_last_present_host = -1.0;
-                struct timespec ts;
-                double now_s, target_s, frame_s;
-
-                /* Reset host pacer on a fresh open (no first video PTS yet) */
-                if (first_video_pts_seconds < 0.0 &&
-                    audio_samples_played == 0)
-                    s_last_present_host = -1.0;
-
-                clock_gettime(CLOCK_MONOTONIC, &ts);
-                now_s = (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
-                frame_s = 1.0 / video_fps;
-                if (frame_s < 0.016)
-                    frame_s = 0.016;
-                if (frame_s > 0.050)
-                    frame_s = 0.050;
-                if (s_last_present_host > 0.0) {
-                    target_s = s_last_present_host + frame_s;
-                    if (now_s < target_s) {
-                        int sleep_us = (int)((target_s - now_s) * 1000000.0);
-                        if (sleep_us > 40000)
-                            sleep_us = 40000;
-                        if (sleep_us > 500)
-                            usleep(sleep_us);
-                    }
-                }
-                clock_gettime(CLOCK_MONOTONIC, &ts);
-                s_last_present_host =
-                    (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
-            }
-
-
+            /* pp_playback owns pacing. A late picture must never evict
+             * compressed dependencies from the demux queue. */
             /* Only published planes can advance the player's ready state. */
             if (g_pp_pb.active && recv_ret == 1) {
                 present_pp_frame(&pf);

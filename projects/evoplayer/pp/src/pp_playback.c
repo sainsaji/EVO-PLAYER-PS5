@@ -1,12 +1,5 @@
-/*
- * pp_playback — decode + pace + clock + seek.
- *
- * GL-4 (#80) Stage 3 removed everything else: the CPU YUV->BGRA converters, the
- * tiled VideoOut present, the sceAgc GPU present, the V8/V3/1080 backend enum
- * and the `display` double buffer. push_frame now paces the decoded frame on
- * the presentation clock and publishes its planes; ui_rml/evo_gl_context_device
- * uploads them as R8/RG8 textures and converts on the quad.
- */
+/* Presentation scheduling and frame lifetime. Decode writes one surface
+ * while the UI reads another. Native storage stays pinned through AGC. */
 #include "pp_p95.h"
 #include "pp_playback.h"
 
@@ -30,33 +23,22 @@ static pthread_mutex_t *mtx(pp_playback *pb)
     return (pthread_mutex_t *)pb->lock;
 }
 
-/* Defined below; pp_playback_pause() needs it. Call with the lock held. */
-static int hold_snapshot(pp_playback *pb);
-
 void pp_playback_init(pp_playback *pb)
 {
     pthread_mutex_t *m;
     if (!pb)
         return;
     memset(pb, 0, sizeof(*pb));
+    pb->acquired = -1;
     m = (pthread_mutex_t *)malloc(sizeof(pthread_mutex_t));
     if (m) {
-        pthread_mutex_init(m, NULL);
-        pb->lock = m;
+        if (pthread_mutex_init(m, NULL) == 0)
+            pb->lock = m;
+        else
+            free(m);
     }
-    /*
-     * Soft UHD: very wide late window (never freeze on late-drop).
-     *
-     * Early sleep is capped at 100 ms - enough to wait out one whole frame
-     * interval of anything down to 10 fps. It was 25 ms, shorter than a
-     * 24 fps frame (41.7 ms): a frame that arrived early slept 25 ms and was
-     * shown anyway, so whenever the decoder ran ahead of real time the picture
-     * ran at decoder speed. Files with audio never showed it - the audio clock
-     * paces them in evo_playback.c - but a video-only file did: Chimera's 4K
-     * AV1 played 1.37x fast (#94, hardware 2026-09-26). Waiting out an early
-     * frame costs nothing: the decoder is by definition ahead.
-     */
-    pp_clock_init(&pb->clock, 120000, 100000);
+    /* Cover a 125 ms frame at 8 fps. Recheck the master in bounded slices. */
+    pp_clock_init(&pb->clock, 120000, 150000);
     pb->aspect = PP_ASPECT_FIT;
     pb->out_w = 1920;
     pb->out_h = 1080;
@@ -72,14 +54,8 @@ void pp_playback_shutdown(pp_playback *pb)
     if (!pb)
         return;
     pp_playback_on_file_close(pb);
-    free(pb->hold_buf);
-    pb->hold_buf = NULL;
-    pb->hold_cap = 0;
-    free(pb->hold_dovi);
-    pb->hold_dovi = NULL;
-    pb->hold_dovi_cap = 0;
-    pb->gl_ready = 0;
-    pb->gl_src_y = pb->gl_src_uv = pb->gl_src_u = pb->gl_src_v = NULL;
+    for (unsigned i = 0; i < 3; ++i)
+        free(pb->surfaces[i].storage);
     if (pb->lock) {
         pthread_mutex_destroy(mtx(pb));
         free(pb->lock);
@@ -110,8 +86,13 @@ void pp_playback_on_file_open(pp_playback *pb)
 {
     if (!pb)
         return;
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
     pp_clock_reset(&pb->clock);
     pb->stats.clock_resets++;
+    pb->generation++;
+    pb->late_drop_streak = 0;
+    pb->staged_bytes = 0;
     pb->active = 1;
     pb->seek_discarding = 0;
     pb->display_pts_us = 0;
@@ -129,22 +110,34 @@ void pp_playback_on_file_open(pp_playback *pb)
     pb->stats.convert_us_max = 0;
     pb->stats.convert_ring_count = 0;
     pb->stats.sample_luma = 0;
+    if (pb->lock)
+        pthread_mutex_unlock(mtx(pb));
+}
+
+static void release_surface(pp_surface *slot)
+{
+    if (slot->view.native_refs) {
+        __atomic_sub_fetch(slot->view.native_refs, 1, __ATOMIC_RELEASE);
+        slot->view.native_refs = NULL;
+    }
 }
 
 void pp_playback_on_file_close(pp_playback *pb)
 {
     if (!pb)
         return;
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
+    for (unsigned i = 0; i < 3; ++i)
+        release_surface(&pb->surfaces[i]);
+    pb->acquired = -1;
     pb->active = 0;
     pb->seek_discarding = 0;
     pp_clock_reset(&pb->clock);
     pb->stats.clock_resets++;
-    if (pb->lock)
-        pthread_mutex_lock(mtx(pb));
     pb->gl_ready = 0;
     pb->hold_valid = 0;
-    pb->gl_src_y = pb->gl_src_uv = pb->gl_src_u = pb->gl_src_v = NULL;
-    pb->gl_dovi = NULL;          /* points into the decoder being closed */
+    pb->generation++;
     if (pb->lock)
         pthread_mutex_unlock(mtx(pb));
 }
@@ -153,26 +146,11 @@ void pp_playback_pause(pp_playback *pb)
 {
     if (!pb)
         return;
-    pp_clock_pause(&pb->clock);
-    /*
-     * Take the same snapshot a seek takes.
-     *
-     * A scrub pauses this clock but NOT the decode threads: the FSM's
-     * Scrubbing state leaves player_paused at 0, so the demux and decode
-     * threads keep running forward from the old position while push_frame
-     * stops publishing (the pp_clock_is_paused early-out below). The renderer
-     * is still holding borrowed pointers into the decoder's 8-slot frame pool
-     * (FRAME_POOL_SLOTS, evo_vdec_native.c), so the picture that is supposed
-     * to be frozen behind the scrub OSD is overwritten every 8th decoded frame
-     * and the scene visibly crawls forward instead - the "I seek 10 minutes
-     * ahead and watch the current shot advance frame by frame" report.
-     *
-     * One copy per pause, not per frame; the steady state stays zero-copy.
-     */
     if (pb->lock)
         pthread_mutex_lock(mtx(pb));
-    if (!pb->hold_valid)
-        pb->hold_valid = hold_snapshot(pb);
+    pp_clock_pause(&pb->clock);
+    ++pb->generation;
+    pb->hold_valid = pb->gl_ready;
     if (pb->lock)
         pthread_mutex_unlock(mtx(pb));
 }
@@ -181,7 +159,11 @@ void pp_playback_resume(pp_playback *pb)
 {
     if (!pb)
         return;
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
     pp_clock_resume(&pb->clock);
+    if (pb->lock)
+        pthread_mutex_unlock(mtx(pb));
 }
 
 static void note_convert(pp_playback *pb, uint64_t us)
@@ -208,220 +190,178 @@ static void note_convert(pp_playback *pb, uint64_t us)
  */
 #define PP_LATE_DROP_RESYNC 20
 
-/*
- * Stage 2d: freeze the currently published frame into pp_playback's own memory.
- *
- * Taken the instant the seek is submitted, before the decode thread has been
- * let loose on the discard window: the native decoder's 12-slot pool and
- * FFmpeg's receive AVFrame both still hold the last published frame at that
- * point, and a slot is only recycled once decoding has moved that far on.
- * Caller holds the lock.
- *
- * Returns 1 if a snapshot is now being served.
- */
-static int hold_snapshot(pp_playback *pb)
+/* Copy visible samples only. A negative stride starts at the displayed
+ * top row. A decoder need not own any bytes after its last visible row. */
+static void copy_rows(uint8_t *dst, int pitch, const uint8_t *src, int stride,
+                      int bytes, unsigned rows, unsigned padded_rows, int bpp)
 {
-    size_t y_rows, c_rows, y_sz, need;
-    const uint8_t *sy, *suv, *su, *sv;
-    int planar;
-
-    if (!pb->gl_ready || !pb->gl_src_y || pb->gl_src_ypitch <= 0)
-        return 0;
-
-    planar = (pb->gl_src_uv == NULL);
-    if (planar && (!pb->gl_src_u || !pb->gl_src_v))
-        return 0;
-
-    y_rows = pb->gl_ch;
-    c_rows = (pb->gl_ch + 1u) / 2u;
-    y_sz   = (size_t)pb->gl_src_ypitch * y_rows;
-
-    if (planar)
-        need = y_sz + (size_t)pb->gl_src_upitch * c_rows
-                    + (size_t)pb->gl_src_vpitch * c_rows;
-    else
-        need = y_sz + (size_t)pb->gl_src_uvpitch * c_rows;
-
-    if (pb->hold_cap < need) {
-        uint8_t *nb = (uint8_t *)realloc(pb->hold_buf, need);
-        if (!nb)
-            return 0;      /* out of memory: fall back to the borrowed planes */
-        pb->hold_buf = nb;
-        pb->hold_cap = need;
-    }
-
-    sy  = pb->gl_src_y;
-    suv = pb->gl_src_uv;
-    su  = pb->gl_src_u;
-    sv  = pb->gl_src_v;
-
-    memcpy(pb->hold_buf, sy, y_sz);
-    pb->hold_uv_off = pb->hold_u_off = pb->hold_v_off = 0;
-    if (planar) {
-        pb->hold_u_off = y_sz;
-        pb->hold_v_off = y_sz + (size_t)pb->gl_src_upitch * c_rows;
-        memcpy(pb->hold_buf + pb->hold_u_off, su,
-               (size_t)pb->gl_src_upitch * c_rows);
-        memcpy(pb->hold_buf + pb->hold_v_off, sv,
-               (size_t)pb->gl_src_vpitch * c_rows);
+    if (!stride)
+        stride = bytes;
+    if (stride == pitch && pitch == bytes) {
+        memcpy(dst, src, (size_t)pitch * rows);
     } else {
-        pb->hold_uv_off = y_sz;
-        memcpy(pb->hold_buf + pb->hold_uv_off, suv,
-               (size_t)pb->gl_src_uvpitch * c_rows);
+        for (unsigned i = 0; i < rows; ++i) {
+            uint8_t *row = dst + (size_t)i * pitch;
+            memcpy(row, src + (ptrdiff_t)i * stride, bytes);
+            if (pitch > bytes)
+                memcpy(row + bytes, row + bytes - bpp, bpp);
+        }
     }
+    for (unsigned i = rows; i < padded_rows; ++i)
+        memcpy(dst + (size_t)i * pitch, dst + (size_t)(rows - 1) * pitch, pitch);
+}
 
-    pb->hold_planar  = planar;
-    pb->hold_ten_bit = pb->gl_ten_bit;
-    pb->hold_color_trc = pb->gl_color_trc;
-    pb->hold_color_space = pb->gl_color_space;
-    pb->hold_sample_aspect = pb->gl_sample_aspect;
-    /* the decoder's RPU slot recycles during the discard run, like the planes */
-    pb->hold_has_dovi = 0;
-    if (pb->gl_dovi && pb->gl_dovi_size) {
-        if (pb->hold_dovi_cap < pb->gl_dovi_size) {
-            void *nd = realloc(pb->hold_dovi, pb->gl_dovi_size);
-            if (nd) {
-                pb->hold_dovi = nd;
-                pb->hold_dovi_cap = pb->gl_dovi_size;
-            }
-        }
-        if (pb->hold_dovi_cap >= pb->gl_dovi_size) {
-            memcpy(pb->hold_dovi, pb->gl_dovi, pb->gl_dovi_size);
-            pb->hold_has_dovi = 1;
-        }
+static int stage_surface(pp_surface *slot, const pp_frame *src)
+{
+    const int planar = src->format == PP_FRAME_YUV420P || src->format == PP_FRAME_YUV420P10;
+    const int ten = src->format == PP_FRAME_YUV420P10 || src->format == PP_FRAME_NV12_10;
+    const int bpp = ten ? 2 : 1;
+    if (!planar && src->format != PP_FRAME_NV12 && src->format != PP_FRAME_NV12_10)
+        return -4;
+    if (!src->width || !src->height || src->width > 8192 || src->height > 8192 ||
+        src->coded_height > 8192 || src->dovi_size > 65536 || (src->dovi_size && !src->dovi))
+        return -4;
+
+    const unsigned w = (src->width + 1u) & ~1u;
+    const unsigned h = ((src->coded_height > src->height ? src->coded_height : src->height) + 1u) & ~1u;
+    const int yp = (int)w * bpp;
+    const int cp = planar ? yp / 2 : yp;
+    for (int i = 0; i < (planar ? 3 : 2); ++i) {
+        int bytes = i ? cp : (int)src->width * bpp;
+        int stride = src->strides[i];
+        if (!src->planes[i] || (stride && stride > -bytes && stride < bytes))
+            return -4;
     }
-    pb->hold_ypitch  = pb->gl_src_ypitch;
-    pb->hold_uvpitch = pb->gl_src_uvpitch;
-    pb->hold_upitch  = pb->gl_src_upitch;
-    pb->hold_vpitch  = pb->gl_src_vpitch;
-    pb->hold_cw = pb->gl_cw;
-    pb->hold_ch = pb->gl_ch;
-    pb->hold_dw = pb->gl_dw;
-    pb->hold_dh = pb->gl_dh;
-    return 1;
+    const size_t ysize = (size_t)yp * h;
+    const size_t pixels = ysize + ysize / 2;
+    const int direct = src->native_refs && !planar && h == src->coded_height &&
+                       src->strides[0] >= yp && src->strides[1] >= cp &&
+                       !(((uintptr_t)src->planes[0] | (uintptr_t)src->planes[1] |
+                          (unsigned)src->strides[0] | (unsigned)src->strides[1]) & 255u);
+    const size_t meta = direct ? 0 : (pixels + 15u) & ~(size_t)15;
+    const size_t need = meta + src->dovi_size;
+    if (need > slot->capacity) {
+        uint8_t *buf = realloc(slot->storage, need);
+        if (!buf)
+            return -5;
+        slot->storage = buf;
+        slot->capacity = need;
+    }
+    if (src->dovi_size)
+        memcpy(slot->storage + meta, src->dovi, src->dovi_size);
+    slot->view = (pp_video_frame){
+        .coded_w = w, .coded_h = h, .disp_w = src->width, .disp_h = src->height,
+        .ready = 1, .ten_bit = ten, .pts_us = src->pts_us,
+        .color_trc = src->color_trc, .color_space = src->color_space,
+        .sample_aspect = src->sample_aspect,
+        .dovi = src->dovi_size ? slot->storage + meta : NULL
+    };
+    if (direct) {
+        slot->view.y = src->planes[0];
+        slot->view.uv = src->planes[1];
+        slot->view.y_pitch = src->strides[0];
+        slot->view.uv_pitch = src->strides[1];
+        slot->view.native_refs = src->native_refs;
+        __atomic_add_fetch(src->native_refs, 1, __ATOMIC_RELAXED);
+        return 0;
+    }
+    uint8_t *y = slot->storage, *uv = y + ysize;
+    copy_rows(y, yp, src->planes[0], src->strides[0], (int)src->width * bpp, src->height, h, bpp);
+    for (int i = 1; i <= (planar ? 2 : 1); ++i)
+        copy_rows(uv + (i - 1) * (ysize / 4), cp, src->planes[i], src->strides[i],
+                  cp, (src->height + 1) / 2, h / 2, bpp);
+    slot->view.y = y;
+    slot->view.y_pitch = yp;
+    if (planar) {
+        slot->view.u = uv;
+        slot->view.v = uv + ysize / 4;
+        slot->view.u_pitch = slot->view.v_pitch = cp;
+    } else {
+        slot->view.uv = uv;
+        slot->view.uv_pitch = cp;
+    }
+    return (int)pixels;
 }
 
 int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
 {
-    uint32_t cw, ch, dw, dh;
-    uint64_t t0;
-    int syp;
-
-    if (!pb || !src || !pb->active)
+    if (!pb || !src || !pb->lock)
         return -1;
 
-    pb->stats.frames_in++;
-
-    if (pb->seek_discarding) {
-        if (src->pts_us < pb->seek_target_us) {
-            pb->stats.frames_discarded_seek++;
-            return 1;
-        }
-        pp_clock_reset(&pb->clock);
-        pb->stats.clock_resets++;
-        pp_clock_start(&pb->clock, src->pts_us);
-        pb->seek_discarding = 0;
-        if (pb->seek_begin_ms) {
-            pb->stats.seek_to_first_frame_ms = now_ms() - pb->seek_begin_ms;
-            pb->seek_begin_ms = 0;
-        }
-    }
-
-    if (pp_clock_is_paused(&pb->clock))
-        return 1;
-
-    /* #105: expose incoming frame PTS for presentation clock interpolation */
-    if (pb->lock)
-        pthread_mutex_lock(mtx(pb));
-    pb->next_pts_us = src->pts_us;
-    if (pb->lock)
+    pthread_mutex_lock(mtx(pb));
+    if (!pb->active) {
         pthread_mutex_unlock(mtx(pb));
+        return -1;
+    }
+    pb->stats.frames_in++;
+    const int seeking = pb->seek_discarding;
+    if (seeking && src->pts_us < pb->seek_target_us) {
+        pb->stats.frames_discarded_seek++;
+        pthread_mutex_unlock(mtx(pb));
+        return 1;
+    }
+    if (!seeking && pp_clock_is_paused(&pb->clock)) {
+        pthread_mutex_unlock(mtx(pb));
+        return 1;
+    }
+    const uint64_t generation = pb->generation;
+    int index = 0;
+    while (index == pb->latest || index == pb->acquired)
+        ++index;
+    pb->next_pts_us = src->pts_us;
+    pp_clock clock = pb->clock;
+    pthread_mutex_unlock(mtx(pb));
 
-    if (!pb->clock.started) {
-        pp_clock_start(&pb->clock, src->pts_us);
-    } else if (pp_clock_wait_or_drop(&pb->clock, src->pts_us) == PP_CLOCK_DROP) {
-        pb->stats.frames_late_dropped++;
-        /*
-         * Dropping late frames is how the clock catches up, and normally it
-         * does so within a handful of frames. A long unbroken run means the
-         * clock is not behind the video - it is wrong: its wall-time base
-         * advanced during a period when nothing was being pushed, so every
-         * frame now looks late and the picture freezes for good while audio
-         * carries on. Re-base on the frame in hand and let it through.
-         *
-         * When an audio clock source is active (pb->clock.clock_source != NULL),
-         * dropping frames IS the legitimate catch-up after pause/resume. The
-         * audio clock will naturally stop reading as "late" once video catches up,
-         * so never resync the clock in that case — doing so would reset the audio
-         * anchor and stall the catch-up.
-         */
-        if (pb->clock.clock_source != NULL) {
-            /* Audio-master: keep dropping until PTS >= audio clock. */
+    /* Never sleep or copy while holding the presentation mutex. A pause,
+     * seek or source change invalidates both the decision and the copy. */
+    int late = !seeking && clock.started &&
+               pp_clock_wait_or_drop(&clock, src->pts_us) == PP_CLOCK_DROP;
+    if (late) {
+        pthread_mutex_lock(mtx(pb));
+        if (generation != pb->generation) {
+            pthread_mutex_unlock(mtx(pb));
             return 1;
         }
-        if (++pb->late_drop_streak < PP_LATE_DROP_RESYNC)
+        pb->clock.stats = clock.stats;
+        if (clock.master_valid || ++pb->late_drop_streak < PP_LATE_DROP_RESYNC) {
+            pb->stats.frames_late_dropped++;
+            pthread_mutex_unlock(mtx(pb));
             return 1;
+        }
+        pthread_mutex_unlock(mtx(pb));
+    }
+
+    const uint64_t t0 = pp_now_us();
+    pp_surface *slot = &pb->surfaces[index];
+    int copied = stage_surface(slot, src);
+    if (copied < 0)
+        return copied;
+
+    pthread_mutex_lock(mtx(pb));
+    if (generation != pb->generation || !pb->active) {
+        release_surface(slot);
+        pthread_mutex_unlock(mtx(pb));
+        return 1;
+    }
+    pb->clock.stats = clock.stats;
+    if (seeking || late) {
         pp_clock_reset(&pb->clock);
-        pp_clock_start(&pb->clock, src->pts_us);
         pb->stats.clock_resets++;
-        pb->late_drop_streak = 0;
-    } else {
-        pb->late_drop_streak = 0;
     }
-
-    if (!src->planes[0])
-        return -4;
-    if (src->format != PP_FRAME_NV12 && src->format != PP_FRAME_YUV420P &&
-        src->format != PP_FRAME_YUV420P10 && src->format != PP_FRAME_NV12_10)
-        return -4;
-
-    {
-        int ten = (src->format == PP_FRAME_YUV420P10 || src->format == PP_FRAME_NV12_10);
-        int bpp = ten ? 2 : 1;
-        dw = src->width;
-        dh = src->height;
-        cw = (dw + 1u) & ~1u;             /* even luma width -> texture width  */
-        ch = src->coded_height ? src->coded_height : src->height;
-        if (ch < dh) ch = dh;
-        ch = (ch + 1u) & ~1u;             /* even -> UV plane is ch/2 rows     */
-        syp = src->strides[0] > 0 ? src->strides[0] : (int)src->width * bpp;
+    if (!pb->clock.started)
+        pp_clock_start(&pb->clock, src->pts_us);
+    if (seeking) {
+        pb->seek_discarding = 0;
+        if (pb->seek_begin_ms)
+            pb->stats.seek_to_first_frame_ms = now_ms() - pb->seek_begin_ms;
+        pb->seek_begin_ms = 0;
     }
-
-    t0 = pp_now_us();
-
-    /*
-     * Stash the borrowed decoder planes — no copy anywhere. push_frame is on
-     * the decode thread and has just pace-slept to this frame's PTS, so the
-     * decoder won't recycle the pool slot before the render loop's
-     * pp_playback_get_video_frame() + upload runs (~1 frame; the pool is 12 slots).
-     * The one case that breaks is a seek's discard window, which has no pacing
-     * — hold_snapshot() covers it.
-     */
-    if (pb->lock) pthread_mutex_lock(mtx(pb));
-    pb->gl_ten_bit = (src->format == PP_FRAME_YUV420P10 || src->format == PP_FRAME_NV12_10);
-    pb->gl_color_trc = src->color_trc;
-    pb->gl_color_space = src->color_space;
-    pb->gl_sample_aspect = src->sample_aspect;
-    pb->gl_dovi = src->dovi;
-    pb->gl_dovi_size = src->dovi ? src->dovi_size : 0;
-    pb->gl_src_y  = src->planes[0];
-    pb->gl_src_ypitch = syp;
-    if (src->format == PP_FRAME_NV12 || src->format == PP_FRAME_NV12_10) {
-        pb->gl_src_uv = src->planes[1];
-        pb->gl_src_uvpitch = src->strides[1] > 0 ? src->strides[1] : syp;
-        pb->gl_src_u = pb->gl_src_v = NULL;
-    } else {
-        int cbpp = pb->gl_ten_bit ? 2 : 1;
-        pb->gl_src_uv = NULL;
-        pb->gl_src_u = src->planes[1];
-        pb->gl_src_v = src->planes[2];
-        pb->gl_src_upitch = src->strides[1] > 0 ? src->strides[1] : (int)((src->width + 1u) / 2u) * cbpp;
-        pb->gl_src_vpitch = src->strides[2] > 0 ? src->strides[2] : pb->gl_src_upitch;
-    }
-    pb->gl_cw = cw;
-    pb->gl_ch = ch;
-    pb->gl_dw = dw;
-    pb->gl_dh = dh;
+    pb->late_drop_streak = 0;
+    if (pb->latest != pb->acquired)
+        release_surface(&pb->surfaces[pb->latest]);
+    pb->latest = index;
+    slot->view.serial = ++pb->serial;
+    pb->staged_bytes += (uint64_t)copied;
     pb->gl_ready = 1;
     pb->hold_valid = 0;          /* live frames again */
     pb->prev_pts_us = pb->display_pts_us;
@@ -430,17 +370,22 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
     pb->stats.frames_published++;
     if (pb->stats.sample_luma == 0)
         pb->stats.sample_luma = src->planes[0][0];
-    if (pb->lock) pthread_mutex_unlock(mtx(pb));
-
-    if (pb->stats.frames_converted == 1)
-        pp_stage_bc_checkpoint("010_FIRST_FRAME_DECODED", "gl video path");
     note_convert(pb, pp_now_us() - t0);
+    int first = pb->stats.frames_converted == 1;
+    pthread_mutex_unlock(mtx(pb));
+    if (first)
+        pp_stage_bc_checkpoint("010_FIRST_FRAME_DECODED", "owned surface");
     return 0;
 }
 
 int pp_playback_has_display(const pp_playback *pb)
 {
-    return pb && pb->gl_ready;
+    if (!pb || !pb->lock)
+        return 0;
+    pthread_mutex_lock((pthread_mutex_t *)pb->lock);
+    int ready = pb->gl_ready;
+    pthread_mutex_unlock((pthread_mutex_t *)pb->lock);
+    return ready;
 }
 
 int pp_playback_get_video_frame(pp_playback *pb, pp_video_frame *f)
@@ -452,49 +397,12 @@ int pp_playback_get_video_frame(pp_playback *pb, pp_video_frame *f)
         return 0;
     if (pb->lock)
         pthread_mutex_lock(mtx(pb));
-    if (pb->hold_valid && pb->hold_buf) {
-        f->y        = pb->hold_buf;
-        f->y_pitch  = pb->hold_ypitch;
-        if (pb->hold_planar) {
-            f->u        = pb->hold_buf + pb->hold_u_off;
-            f->v        = pb->hold_buf + pb->hold_v_off;
-            f->u_pitch  = pb->hold_upitch;
-            f->v_pitch  = pb->hold_vpitch;
-        } else {
-            f->uv       = pb->hold_buf + pb->hold_uv_off;
-            f->uv_pitch = pb->hold_uvpitch;
-        }
-        f->coded_w  = pb->hold_cw;
-        f->coded_h  = pb->hold_ch;
-        f->disp_w   = pb->hold_dw;
-        f->disp_h   = pb->hold_dh;
-        f->ten_bit  = pb->hold_ten_bit;
-        f->color_trc = pb->hold_color_trc;
-        f->color_space = pb->hold_color_space;
-        f->sample_aspect = pb->hold_sample_aspect;
-        f->dovi     = pb->hold_has_dovi ? pb->hold_dovi : NULL;
-        f->ready    = 1;
-        f->held     = 1;
-        got = 1;
-    } else if (pb->gl_ready && pb->gl_src_y) {
-        f->y        = pb->gl_src_y;
-        f->uv       = pb->gl_src_uv;
-        f->u        = pb->gl_src_u;
-        f->v        = pb->gl_src_v;
-        f->y_pitch  = pb->gl_src_ypitch;
-        f->uv_pitch = pb->gl_src_uvpitch;
-        f->u_pitch  = pb->gl_src_upitch;
-        f->v_pitch  = pb->gl_src_vpitch;
-        f->coded_w  = pb->gl_cw;
-        f->coded_h  = pb->gl_ch;
-        f->disp_w   = pb->gl_dw;
-        f->disp_h   = pb->gl_dh;
-        f->ten_bit  = pb->gl_ten_bit;
-        f->color_trc = pb->gl_color_trc;
-        f->color_space = pb->gl_color_space;
-        f->sample_aspect = pb->gl_sample_aspect;
-        f->dovi     = pb->gl_dovi;
-        f->ready    = 1;
+    if (pb->gl_ready) {
+        if (pb->acquired >= 0 && pb->acquired != pb->latest)
+            release_surface(&pb->surfaces[pb->acquired]);
+        pb->acquired = pb->latest;
+        *f = pb->surfaces[pb->acquired].view;
+        f->held = pb->hold_valid;
         got = 1;
     }
     if (pb->lock)
@@ -506,7 +414,7 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
 {
     if (phase)
         *phase = 0.0f;
-    if (!pb || !phase || !pb->active || !pb->clock.started || pp_clock_is_paused(&pb->clock) || pb->seek_discarding)
+    if (!pb || !phase)
         return 0;
 
     int64_t pts_a, pts_b, prev_pts;
@@ -516,7 +424,9 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
     pts_a = pb->display_pts_us;
     pts_b = pb->next_pts_us;
     prev_pts = pb->prev_pts_us;
-    ready = pb->gl_ready && !pb->hold_valid;
+    pp_clock clock = pb->clock;
+    ready = pb->active && clock.started && !clock.paused && !pb->seek_discarding &&
+            pb->gl_ready && !pb->hold_valid;
     if (pb->lock)
         pthread_mutex_unlock(mtx(pb));
 
@@ -525,7 +435,8 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
 
     int64_t dur_us = 0;
     if (pts_b > pts_a) {
-        dur_us = pts_b - pts_a;
+        if (__builtin_sub_overflow(pts_b, pts_a, &dur_us))
+            return 0;
     } else if (pts_a > prev_pts && prev_pts >= 0) {
         dur_us = pts_a - prev_pts;
     }
@@ -533,8 +444,10 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
     if (dur_us < 8000 || dur_us > 120000)
         return 0;
 
-    int64_t now_media = pp_clock_media_us(&pb->clock);
-    int64_t elapsed = now_media - pts_a;
+    int64_t now_media = pp_clock_media_us(&clock);
+    int64_t elapsed;
+    if (__builtin_sub_overflow(now_media, pts_a, &elapsed))
+        return 0;
     if (elapsed < 0)
         elapsed = 0;
 
@@ -548,23 +461,27 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
 
 void pp_playback_set_clock_source(pp_playback *pb, pp_clock_source_fn fn, void *user)
 {
-    if (pb)
-        pp_clock_set_clock_source(&pb->clock, fn, user);
+    if (!pb)
+        return;
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
+    pp_clock_set_clock_source(&pb->clock, fn, user);
+    if (pb->lock)
+        pthread_mutex_unlock(mtx(pb));
 }
 
 void pp_playback_notify_seek_begin(pp_playback *pb, int64_t target_pts_us)
 {
     if (!pb)
         return;
-    /*
-     * One seek announces itself twice: PlaybackController::seekTo arms it on
-     * the UI thread, then the demux thread arms it again when it picks the
-     * request up. Arming twice double-counts the request, restarts the
-     * seek_to_first_frame timer, and re-snapshots the held frame from decoder
-     * planes the second caller has no pacing guarantee on. Arm once.
-     */
-    if (pb->seek_discarding && pb->seek_target_us == target_pts_us)
+    /* Both the UI and demux announce a seek. Arm each target once. */
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
+    if (pb->seek_discarding && pb->seek_target_us == target_pts_us) {
+        if (pb->lock)
+            pthread_mutex_unlock(mtx(pb));
         return;
+    }
     pb->stats.seek_requests++;
     pb->seek_discarding = 1;
     pb->seek_target_us = target_pts_us;
@@ -572,9 +489,8 @@ void pp_playback_notify_seek_begin(pp_playback *pb, int64_t target_pts_us)
     pb->next_pts_us = -1;
     pb->prev_pts_us = -1;
     pp_clock_pause(&pb->clock);
-    if (pb->lock)
-        pthread_mutex_lock(mtx(pb));
-    pb->hold_valid = hold_snapshot(pb);
+    pb->generation++;
+    pb->hold_valid = pb->gl_ready;
     if (pb->lock)
         pthread_mutex_unlock(mtx(pb));
 }
@@ -586,26 +502,30 @@ void pp_playback_notify_seek_end(pp_playback *pb, int success,
         return;
     (void)discarded;
     (void)elapsed_ms;
-    if (success)
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
+    if (success) {
         pb->stats.seek_successes++;
-    else {
+    } else {
+        ++pb->generation;
+        pp_clock_resume(&pb->clock);
         pb->stats.seek_failures++;
         pb->seek_discarding = 0;
-        /* No frames are coming to clear the hold; go back to the live planes. */
-        if (pb->lock)
-            pthread_mutex_lock(mtx(pb));
         pb->hold_valid = 0;
-        if (pb->lock)
-            pthread_mutex_unlock(mtx(pb));
     }
-    /* clock re-start happens on first post-seek push_frame */
+    if (pb->lock)
+        pthread_mutex_unlock(mtx(pb));
 }
 
 void pp_playback_get_stats(const pp_playback *pb, pp_playback_stats *out)
 {
     if (!pb || !out)
         return;
+    if (pb->lock)
+        pthread_mutex_lock((pthread_mutex_t *)pb->lock);
     *out = pb->stats;
+    if (pb->lock)
+        pthread_mutex_unlock((pthread_mutex_t *)pb->lock);
 }
 
 uint64_t pp_playback_convert_p95_us(const pp_playback *pb)
@@ -622,6 +542,7 @@ void pp_playback_log_stats(const pp_playback *pb)
     pp_clock_get_stats(&pb->clock, &cs);
     if (pb->stats.frames_converted)
         avg = pb->stats.convert_us_total / pb->stats.frames_converted;
+    evo_boot_log("stats staged_bytes=%llu", (unsigned long long)pb->staged_bytes);
     evo_boot_log("stats output=%ux%u aspect=%d", pb->out_w, pb->out_h, (int)pb->aspect);
     evo_boot_log("stats frames_in=%llu converted=%llu published=%llu late_drop=%llu seek_disc=%llu",
             (unsigned long long)pb->stats.frames_in,

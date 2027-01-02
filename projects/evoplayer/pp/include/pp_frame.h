@@ -65,6 +65,10 @@ typedef struct pp_frame {
      * NULL for everything else. */
     const void *dovi;
     uint32_t dovi_size;
+    /* Optional reference count in a persistent native decoder pool.
+     * Only the decode thread selects a free slot or publishes a new one.
+     * Readers release after the GPU fence. Software frames have no lease. */
+    unsigned *native_refs;
 } pp_frame;
 
 #ifdef __cplusplus

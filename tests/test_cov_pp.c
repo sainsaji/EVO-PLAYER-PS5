@@ -180,10 +180,23 @@ static void pp_publish_tests(void)
     TEST_ASSERT(!evo_sdr_use_709(AVCOL_SPC_UNSPECIFIED, 576) &&
                 evo_sdr_use_709(AVCOL_SPC_UNSPECIFIED, 720), "untagged fallback");
     TEST_ASSERT(pb.stats.sample_luma == 77 && pb.stats.frames_published == 1, "first luma byte sampled");
-    TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && vf.ready && !vf.held && vf.y == s_y && vf.uv == s_uv, "borrowed planes");
+    TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && vf.ready && !vf.held && vf.y != s_y && vf.uv != s_uv && vf.y[0] == 77, "owned planes");
     TEST_ASSERT(vf.coded_w == W && vf.coded_h == CH && vf.disp_w == W - 1 && vf.disp_h == H && vf.y_pitch == W &&
                 vf.color_trc == 16 && vf.color_space == AVCOL_SPC_BT709 && !vf.ten_bit, "sizes");
 
+    const int64_t first_serial = vf.serial;
+    for (int i = 0; i < 12; ++i) {
+        s_y[0] = (uint8_t)i;
+        TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && vf.y[0] == 77, "reader survives decoder wrap");
+    }
+    TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && vf.serial != first_serial &&
+                vf.y[0] == 11 && vf.pts_us == 0, "new publication at repeated zero");
+    f.strides[0] = W - 2;
+    TEST_ASSERT(pp_playback_push_frame(&pb, &f) == -4, "short pitch");
+    f.strides[0] = -W;
+    f.planes[0] = s_y + (H - 1) * W;
+    TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && pp_playback_get_video_frame(&pb, &vf) &&
+                vf.y[(H - 1) * W] == 11, "bottom-up luma");
     g_now = 40000;
     f = nv12(40000);
     TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && pb.display_pts_us == 40000 && pb.prev_pts_us == 0, "on time");
@@ -231,7 +244,7 @@ static void pp_publish_tests(void)
     f.planes[2] = s_v;
     g_now = 0;
     TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && pp_playback_get_video_frame(&pb, &vf), "10-bit planar");
-    TEST_ASSERT(vf.ten_bit && !vf.uv && vf.u == s_u && vf.v == s_v && vf.y_pitch == W * 2 && vf.u_pitch == W &&
+    TEST_ASSERT(vf.ten_bit && !vf.uv && vf.u && vf.u != s_u && vf.v && vf.v != s_v && vf.y_pitch == W * 2 && vf.u_pitch == W &&
                 vf.v_pitch == W && vf.coded_h == H + 2 && vf.disp_h == H + 1, "planar pitches");
 
     pp_playback_on_file_close(&pb);
@@ -271,7 +284,9 @@ static void pp_hold_tests(void)
     pp_playback_pause(&pb);
     TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && vf.held && vf.y != s_y && vf.uv && vf.uv != s_uv, "held copy");
     TEST_ASSERT(vf.color_space == AVCOL_SPC_BT709, "held frame keeps the matrix");
-    TEST_ASSERT(!memcmp(vf.y, s_y, (size_t)W * CH) && !memcmp(vf.uv, s_uv, (size_t)W * CH / 2), "same pixels");
+    for (unsigned row = 0; row < H; ++row)
+        TEST_ASSERT(!memcmp(vf.y + row * W, s_y + row * W, W - 1), "visible samples");
+    TEST_ASSERT(!memcmp(vf.uv, s_uv, (size_t)W * H / 2), "same chroma");
     TEST_ASSERT(vf.dovi && vf.dovi != rpu && !memcmp(vf.dovi, rpu, sizeof rpu), "RPU copied too");
     TEST_ASSERT(!pp_playback_get_interp_phase(&pb, &ph), "no interpolation while paused");
     memset(s_y, 0xEE, sizeof s_y);          /* the decoder reuses its slot */
@@ -291,7 +306,7 @@ static void pp_hold_tests(void)
     f = nv12(5000000);
     TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && !pb.seek_discarding && !pb.hold_valid, "first frame after the seek");
     TEST_ASSERT(pb.clock.started && pb.clock.media_start_pts_us == 5000000, "clock from the new position");
-    TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && !vf.held && vf.y == s_y, "live again");
+    TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && !vf.held && vf.y != s_y, "live again");
     pp_playback_notify_seek_end(&pb, 1, 3, 10);
     TEST_ASSERT(pb.stats.seek_successes == 1, "success counted");
 
@@ -344,8 +359,44 @@ static void pp_stats_tests(void)
     TEST_PASS();
 }
 
+static void pp_native_tests(void)
+{
+    TEST_START("pp native: retain reader and GPU until independent retirement");
+    static _Alignas(256) uint8_t buffers[3][256 * CH * 3 / 2];
+    unsigned refs[3] = {0};
+    pp_playback pb;
+    pp_video_frame view;
+    pp_playback_init(&pb);
+    pp_playback_on_file_open(&pb);
+    pp_playback_set_clock_source(&pb, src_now, NULL);
+    g_now = 0;
+    for (int i = 0; i < 3; ++i) {
+        pp_frame f = nv12(0);
+        f.planes[0] = buffers[i];
+        f.planes[1] = buffers[i] + 256 * CH;
+        f.strides[0] = f.strides[1] = 256;
+        f.native_refs = &refs[i];
+        TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && refs[i] == 1, "retained");
+        if (!i) {
+            TEST_ASSERT(pp_playback_get_video_frame(&pb, &view) && view.y == buffers[0], "direct");
+            __atomic_add_fetch(view.native_refs, 1, __ATOMIC_RELAXED);
+        }
+    }
+    TEST_ASSERT(refs[0] == 2 && !refs[1] && refs[2] == 1 && !pb.staged_bytes, "only active leases");
+    TEST_ASSERT(pp_playback_get_video_frame(&pb, &view) && refs[0] == 1, "GPU still owns the old image");
+    __atomic_sub_fetch(&refs[0], 1, __ATOMIC_RELEASE);
+    pp_playback_notify_seek_begin(&pb, 1000);
+    pp_playback_notify_seek_begin(&pb, 2000);
+    pp_frame early = nv12(1500);
+    TEST_ASSERT(pp_playback_push_frame(&pb, &early) == 1 && refs[2] == 1, "latest seek wins");
+    pp_playback_shutdown(&pb);
+    TEST_ASSERT(!refs[0] && !refs[1] && !refs[2], "no leaked leases");
+    TEST_PASS();
+}
+
 void test_cov_pp(void)
 {
+    pp_native_tests();
     pp_clock_tests();
     pp_clock_pause_tests();
     pp_publish_tests();

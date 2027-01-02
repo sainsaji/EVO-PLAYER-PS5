@@ -367,14 +367,6 @@ bool Application::initialize(int argc, char** argv) {
     }
     m_appFsm.postEvent(ApplicationEvent::ServicesReady);
 
-    if (m_settingsService && m_settingsService->getRefreshRateMode() == RefreshRateMode::Always) {
-        if (evo_agc_runtime_supports_120hz()) {
-            evo_bt("120Hz: enabling Always mode at boot");
-            evo_agc_runtime_set_120hz(1);
-        }
-    }
-
-
     if (!initScreens()) {
         return false;
     }
@@ -2070,12 +2062,12 @@ int Application::run() {
             g_pace.sub(9);    /* #344 update: screens */
         }
 
-        static int64_t s_last_pts = -1;
+        static int64_t s_last_serial = -1;
         if (openingNextFile()) {
             /* A screen update may have queued the next file this frame. The
              * worker owns the old and new playback state until it is joined.
              * Render only the toast and keep the current video output mode. */
-            s_last_pts = -1;
+            s_last_serial = -1;
             g_pace.stop();
             if (evo_toast_visible()) {
                 evo_rmlui_set_active(1);
@@ -2116,69 +2108,47 @@ int Application::run() {
             static int  s_hdr_want = 0;
             static bool s_hdr_refused = false;
             const int trc = evo_agc_runtime_last_video_trc();
-            const bool setting_on = !m_settingsService ||
-                m_settingsService->getHdrOutputMode() == HdrOutputMode::Auto;
-            const int want = (isPlayer && setting_on && (trc == 16 || trc == 18)) ? 1 : 0;
+            const int want = isPlayer && (trc == 16 || trc == 18);
             if (!isPlayer) s_hdr_refused = false;
             if (want != s_hdr_want && !(want && s_hdr_refused)) {
                 EVO_LOGI("hdr10", "%s (player=%d trc=%d setting=%s)",
-                       want ? "ENTER" : "LEAVE", isPlayer ? 1 : 0, trc, setting_on ? "auto" : "off");
+                       want ? "ENTER" : "LEAVE", isPlayer ? 1 : 0, trc, "auto");
                 if (evo_agc_runtime_set_hdr_output(want) == 0) {
                     s_hdr_want = want;
                 } else if (want) {
                     s_hdr_refused = true;
-                    toast("HDR", "The display did not accept HDR10 - playing tone-mapped");
+                    EVO_LOGI("hdr10", "Display refused HDR10, using tone mapping");
                 }
             }
         }
 
-        /*
-         * 120 Hz, Playback only. Each switch blanks the TV for a couple of
-         * seconds (#114), so only switch when 120 Hz buys something: video
-         * whose rate divides 119.88 (23.976, 24, 29.97, 30, 59.94, 60) and the
-         * Surround Studio. 25/50 fps judders at 120 Hz just as at 60, and
-         * music has no frames to pace. Between files the rate is not known
-         * yet (no stream), so the current mode is held rather than flipped.
-         *
-         * Runs after the HDR decision on purpose: leaving an HDR video, the
-         * SDR retype is flipped to the screen first and the 120 -> 60 switch
-         * follows on the next frame, so the TV re-locks once into SDR 60 Hz
-         * instead of re-locking for the rate and again, 2 s later, for SDR.
-         *
-         * Match video does the same, but with the video's own rate (what the
-         * Blu-ray player calls 24p output): 23.976 / 24 Hz for film, 50 Hz for
-         * 25 / 50 fps. Each repeats every frame for the same time, so pans stop
-         * juddering. 29.97 / 59.94 already fit the default 59.94 Hz. Film
-         * falls back to 119.88 Hz if the display refuses its exact rate -
-         * which, on 12.70, it always does for a game-slot app
-         * (docs/hardware/refresh-rate-modes.md). Hence Experimental.
-         */
-        const RefreshRateMode rrMode = m_settingsService ? m_settingsService->getRefreshRateMode()
-                                                         : RefreshRateMode::Off;
-        /* Experimental match video wins over PlaybackOnly; Always keeps 120 Hz. */
-        const bool rrMatch = rrMode != RefreshRateMode::Always && m_settingsService &&
-                             m_settingsService->isMatchVideoRateEnabled();
-        const bool rrPlayback = !rrMatch && rrMode == RefreshRateMode::PlaybackOnly &&
-                                evo_agc_runtime_supports_120hz();
-        if (rrPlayback || rrMatch) {
+        /* Match source cadence only after a stable request. Keep the
+         * current rate between episodes and serialize changes with HDR. */
+        {
+            static evo_vo_rate pending = EVO_VO_RATE_DEFAULT;
+            static unsigned stable = 0;
             static int s_wait_frames = 0;
             /* The last rate asked for, so a refused mode is not retried every frame. */
             static evo_vo_rate s_asked = evo_agc_runtime_get_output_rate();
             evo_vo_rate want = s_asked;
             const bool can120 = evo_agc_runtime_supports_120hz() != 0;
-            if (isSurround) {
-                want = (rrPlayback && can120) ? EVO_VO_RATE_119_88 : EVO_VO_RATE_DEFAULT;
-            } else if (!isPlayer) {
+            if (!isPlayer || isSurround) {
                 want = EVO_VO_RATE_DEFAULT;
             } else if (m_playbackController && m_playbackController->isActive()) {
-                if (m_playbackController->isMusicMode()) {
+                const double fps = evo_pb_video_fps();
+                if (m_playbackController->isMusicMode())
                     want = EVO_VO_RATE_DEFAULT;
-                } else {
-                    const double fps = evo_pb_video_fps();
-                    if (fps > 1.0)
-                        want = rrPlayback ? (fits_rate(fps, 119.88) ? EVO_VO_RATE_119_88 : EVO_VO_RATE_DEFAULT)
-                                          : match_video_rate(fps, can120);
-                }
+                else if (fps > 1.0 && fps <= 240.0)
+                    want = match_video_rate(fps, can120);
+            }
+            if (pending != want) {
+                pending = want;
+                stable = 0;
+                s_wait_frames = 0;
+            }
+            if (isPlayer && stable < 8) {
+                ++stable;
+                want = s_asked;
             }
             /* A pending HDR retype goes to the screen before the rate change.
              * Bounded: if nothing flips for half a second, switch anyway. */
@@ -2189,7 +2159,7 @@ int Application::run() {
             } else if (want != s_asked) {
                 EVO_LOGI("refresh", "%s -> %s (%s player=%d surround=%d fps=%.3f)",
                        evo_agc_runtime_output_rate_name(have), evo_agc_runtime_output_rate_name(want),
-                       rrPlayback ? "playback-only" : "match-video",
+                       "automatic",
                        isPlayer ? 1 : 0, isSurround ? 1 : 0, evo_pb_video_fps());
                 if (evo_agc_runtime_set_output_rate(want) != 0 &&
                     (want == EVO_VO_RATE_23_976 || want == EVO_VO_RATE_24) && can120) {
@@ -2213,7 +2183,7 @@ int Application::run() {
          */
         {
             double speed = 1.0;
-            if (rrMatch && isPlayer && m_playbackController && m_playbackController->isActive() &&
+            if (isPlayer && m_playbackController && m_playbackController->isActive() &&
                 !m_playbackController->isMusicMode()) {
                 double hz = 0.0;
                 switch (evo_agc_runtime_get_output_rate()) {
@@ -2273,7 +2243,7 @@ int Application::run() {
         // 4. Video Quad blit & Screen rendering
         bool swap = false;
         if (!isPlayer) {
-            s_last_pts = -1;
+            s_last_serial = -1;
             g_pace.stop();
         }
 
@@ -2293,8 +2263,8 @@ int Application::run() {
             std::memset(&f, 0, sizeof(f));
             int have = (pp_playback_get_video_frame(&g_pp_pb, &f) && f.ready);
             g_pace.mark(4);   /* fetch: alloc snapshot + get the video frame */
-            int64_t current_pts = g_pp_pb.display_pts_us;
-            bool new_frame = (current_pts != s_last_pts);
+            const int64_t current_pts = f.pts_us;
+            bool new_frame = (f.serial != s_last_serial);
 
             /* isPlayer came from getCurrentScreenId(), so the type is already
              * proved - no need to pay for RTTI once a frame. */
@@ -2313,12 +2283,10 @@ int Application::run() {
              * the settle after a seek - flicked between the current frame and
              * the previous one. See evo_agc_runtime_video_slot_stale.
              */
-            bool buffer_stale = have && evo_agc_runtime_video_slot_stale(current_pts);
+            bool buffer_stale = have && evo_agc_runtime_video_slot_stale(f.serial);
 
             /* #105: query motion smoothing phase from presentation clock */
-            if (m_settingsService) {
-                evo_agc_motion_smoothing_set_mode(static_cast<int>(m_settingsService->getMotionSmoothing()));
-            }
+            evo_agc_motion_smoothing_set_mode(static_cast<int>(MotionSmoothing::Off));
             double video_fps = evo_pb_video_fps();
             evo_agc_motion_smoothing_set_source_fps(video_fps);
 
@@ -2403,7 +2371,6 @@ int Application::run() {
             }
 
             if (should_render && have) {
-                s_last_pts = current_pts;
                 int view_mode = 0;
                 if (m_playbackController) {
                     view_mode = static_cast<int>(m_playbackController->getViewMode());
@@ -2413,49 +2380,30 @@ int Application::run() {
                 /* #119: a plain store too, so the toggle works mid-playback. */
                 if (upcmp_frame && s_upcmp.kind) {
                     evo_agc_deepblack_set_mode(s_upcmp.step);
-                } else if (m_settingsService) {
-                    evo_agc_deepblack_set_mode(static_cast<int>(m_settingsService->getDeepBlacks()));
+                } else {
+                    evo_agc_deepblack_set_mode(static_cast<int>(DeepBlacks::Off));
                 }
-                /* HDR peak mapping: a plain store too, read by the next blit */
-                if (m_settingsService)
-                    evo_agc_runtime_set_hdr_peak(getHdrPeakNits(m_settingsService->getHdrPeak()));
+                evo_agc_runtime_set_hdr_peak(0);
                 if (upcmp_frame && !s_upcmp.kind) {
                     evo_agc_upscale_set_mode(kUpcmpModes[s_upcmp.step].mode);
                     evo_agc_upscale_set_network(kUpcmpModes[s_upcmp.step].net);
-                } else if (m_settingsService) {
-                    Upscaler upscaler = m_settingsService->getUpscaler();
-                    if (upscaler == Upscaler::Auto)
-                        upscaler = m_playbackController ? m_playbackController->getAutoUpscaler() : Upscaler::Sharp;
-                    evo_agc_upscale_set_mode(static_cast<int>(upscaler));
-                    /* MAXIMUM+ is the Maximum network with Restore forced on. */
-                    const AiNetwork net = m_settingsService->getAiNetwork();
-                    const bool plus = (net == AiNetwork::MaximumPlus);
-                    evo_agc_upscale_set_network(static_cast<int>(plus ? AiNetwork::Maximum : net));
-                    evo_agc_upscale_set_restore((plus || m_settingsService->isAiRestoreEnabled()) ? 1 : 0);
+                } else {
+                    /* Preserve native pixels and avoid synthetic detail. */
+                    const bool enlarge = f.disp_w < g_pp_pb.out_w && f.disp_h < g_pp_pb.out_h;
+                    evo_agc_upscale_set_mode(static_cast<int>(enlarge ? Upscaler::Sharp : Upscaler::Off));
+                    evo_agc_upscale_set_restore(0);
                 }
-                const int up_capped = evo_agc_upscale_take_downgrade();
-                if (up_capped >= 0)
-                    toast("UPSCALING", up_capped == static_cast<int>(Upscaler::AI)
-                                           ? "GPU over budget - using a smaller AI network"
-                                           : up_capped == static_cast<int>(Upscaler::Sharp)
-                                           ? "GPU over budget - using Sharp"
-                                           : "GPU over budget - turned off");
-
-                const int sm_capped = evo_agc_motion_smoothing_take_downgrade();
-                if (sm_capped >= 0)
-                    toast("SMOOTHING", sm_capped == static_cast<int>(MotionSmoothing::Low)
-                                           ? "GPU over budget - using Low smoothing"
-                                           : "GPU over budget - turned off");
-                int is_direct = (evo_pb_active_backend() == EVO_VDEC_BACKEND_NATIVE && !f.held && f.uv != nullptr) ? 1 : 0;
                 if (new_frame) g_pace.new_frame();
                 if (isPlayer && evo_sweep_active()) s_sw_p0 = evo_sweep_now_us();
                 const auto blit_t0 = PaceTrace::clk::now();
-                evo_agc_blit_yuv(f.y, f.y_pitch, f.uv, f.uv_pitch,
+                int blit_result = evo_agc_blit_yuv(f.y, f.y_pitch, f.uv, f.uv_pitch,
                                  f.u, f.u_pitch, f.v, f.v_pitch,
                                  static_cast<int>(f.coded_w), static_cast<int>(f.coded_h),
                                  static_cast<int>(f.disp_w), static_cast<int>(f.disp_h), f.sample_aspect,
                                  view_mode, f.ten_bit, f.color_trc, f.color_space,
-                                 is_direct, current_pts, f.dovi);
+                                 f.native_refs, current_pts, f.serial, f.dovi);
+                if (blit_result == 0)
+                    s_last_serial = f.serial;
                 g_pace.blit(PaceTrace::ms(blit_t0, PaceTrace::clk::now()));
                 if (isPlayer && evo_sweep_active()) s_sw_p1 = evo_sweep_now_us();
                 swap = true;

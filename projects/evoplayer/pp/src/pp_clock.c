@@ -37,7 +37,7 @@ void pp_clock_start(pp_clock *c, int64_t first_pts_us)
     c->media_at_pause_us = 0;
 }
 
-int64_t pp_clock_media_us(const pp_clock *c)
+static int64_t sample_media(const pp_clock *c, int *valid)
 {
     uint64_t elapsed;
     if (!c || !c->started)
@@ -46,17 +46,28 @@ int64_t pp_clock_media_us(const pp_clock *c)
         return c->media_at_pause_us;
     if (c->clock_source) {
         int64_t master_us = c->clock_source(c->clock_source_user);
-        if (master_us >= 0)
+        if (master_us >= 0) {
+            if (valid)
+                *valid = 1;
             return master_us;
+        }
     }
     elapsed = pp_now_us() - c->host_start_us;
+    if (elapsed > INT64_MAX || c->media_start_pts_us > INT64_MAX - (int64_t)elapsed)
+        return INT64_MAX;
     return c->media_start_pts_us + (int64_t)elapsed;
+}
+
+int64_t pp_clock_media_us(const pp_clock *c)
+{
+    return sample_media(c, NULL);
 }
 
 static void note_lag(pp_clock *c, int64_t lag)
 {
     c->stats.last_lag_us = lag;
-    c->stats.sum_lag_us += lag;
+    if (__builtin_add_overflow(c->stats.sum_lag_us, lag, &c->stats.sum_lag_us))
+        c->stats.sum_lag_us = lag < 0 ? INT64_MIN : INT64_MAX;
     c->stats.lag_samples++;
     if (lag > c->stats.max_lag_us)
         c->stats.max_lag_us = lag;
@@ -135,49 +146,40 @@ int pp_clock_is_paused(const pp_clock *c)
 
 int pp_clock_wait_or_drop(pp_clock *c, int64_t pts_us)
 {
-    int64_t media, lag, early;
-
     if (!c)
         return PP_CLOCK_PRESENT;
-
-    /* While paused, do not sleep or drop — caller should not push frames. */
     if (c->paused)
         return PP_CLOCK_DROP;
-
     if (!c->started)
         pp_clock_start(c, pts_us);
 
-    media = pp_clock_media_us(c);
-    lag = media - pts_us;
-
+    /* A block clock can advance in steps. Re-sample after each bounded
+     * sleep, keeping the total budget finite even for a frozen master. */
+    int64_t left = c->max_early_us;
+    int64_t lag;
+    for (;;) {
+        c->master_valid = 0;
+        int64_t media = sample_media(c, &c->master_valid);
+        if (c->paused)
+            return PP_CLOCK_DROP;
+        if (__builtin_sub_overflow(media, pts_us, &lag))
+            lag = media < pts_us ? INT64_MIN : INT64_MAX;
+        if (lag >= -500 || left <= 0)
+            break;
+        int64_t wait = left < 15000 ? left : 15000;
+        if (lag > -wait)
+            wait = -lag;
+        c->stats.wait_count++;
+        c->stats.early_sleeps++;
+        c->stats.wait_us_total += (uint64_t)wait;
+        usleep((useconds_t)wait);
+        left = lag == -wait ? 0 : left - wait;
+    }
+    note_lag(c, lag);
     if (lag > c->max_late_us) {
-        note_lag(c, lag);
         c->stats.late_drops++;
         return PP_CLOCK_DROP;
     }
-
-    if (lag < 0) {
-        early = -lag;
-        if (early > c->max_early_us)
-            early = c->max_early_us;
-        if (early > 500) {
-            c->stats.wait_count++;
-            c->stats.early_sleeps++;
-            c->stats.wait_us_total += (uint64_t)early;
-            usleep((useconds_t)early);
-        }
-        if (c->paused)
-            return PP_CLOCK_DROP;
-        media = pp_clock_media_us(c);
-        lag = media - pts_us;
-        if (lag > c->max_late_us) {
-            note_lag(c, lag);
-            c->stats.late_drops++;
-            return PP_CLOCK_DROP;
-        }
-    }
-
-    note_lag(c, lag);
     c->stats.on_time_presents++;
     return PP_CLOCK_PRESENT;
 }

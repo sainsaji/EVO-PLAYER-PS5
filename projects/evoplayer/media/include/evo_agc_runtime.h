@@ -420,7 +420,7 @@ void evo_agc_runtime_set_hdr_static_peak(int nits);
 int  evo_agc_runtime_hdr_map_mode(void);
 
 /* Draw the video quad. Returns 0 when the quad was emitted (and the current
- * backbuffer stamped with pts_us), -1 when the frame was rejected.
+ * backbuffer stamped with the publication serial), -1 when the frame was rejected.
  * `dovi` is the frame's evo_dovi_params for a Dolby Vision Profile 5 source,
  * else NULL. */
 int  evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
@@ -430,7 +430,7 @@ int  evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                       int coded_w, int coded_h,
                       int disp_w, int disp_h, float sample_aspect,
                       int view_mode, int ten_bit, int color_trc, int color_space,
-                      int is_direct, int64_t pts_us, const void *dovi);
+                      unsigned *native_refs, int64_t pts_us, int64_t serial, const void *dovi);
 
 #ifdef __cplusplus
 }
