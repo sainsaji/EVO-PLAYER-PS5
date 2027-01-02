@@ -14,7 +14,8 @@ the gain and timing controls, and bitstream passthrough. The codec list is in
   can (`media/src/evo_adec_native.c`). Everything else (AC-3, E-AC-3, DTS family,
   FLAC, Opus, Vorbis, ALAC, TrueHD...) decodes in FFmpeg. The Audiodec probe runs
   before the self-unjail, because the credential swap breaks it.
-- The decoded audio is resampled to **48 kHz S16** and written to one `sceAudioOut`
+- The decoded audio is resampled to **48 kHz float32** (S16 if
+  the port refuses float) and written to one `sceAudioOut`
   MAIN port opened as the system user (`0xFF`): an **8-channel** port when the
   source has more than two channels, otherwise stereo. Settings → Audio → Output
   Channels = `STEREO` downmixes 5.1/7.1 to two speakers. The interleave is **FL FR

@@ -11,7 +11,9 @@ The queue accepts three complete 2048-frame blocks (128 ms) plus a producer
 slot. A consumer releases the head after AudioOut accepts it. The clock
 interpolates within that submission, bounded by the valid frame count.
 This estimates media time and does not measure HDMI delay. A seek parks
-both threads before resetting the ring. At EOF the decoder and resampler
+both threads before resetting the ring. When the track ends, or has a hole
+longer than the demuxer may read ahead, accepted silence moves the clock up to
+the picture that is waiting. Otherwise the picture would stop with the sound. At EOF the decoder and resampler
 drain into a zero-padded final slot. A rejected head is retained. The
 decoder worker can reopen the same PCM format once per session.
 
