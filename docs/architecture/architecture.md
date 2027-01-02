@@ -23,9 +23,8 @@ main.cpp            entry point only: crash + SIGTERM handlers -> Application::r
   core/             the player (C++17): Application, ScreenManager, screens/, services/,
   │                 interfaces/, fsm/, audio/ (IEC 61937 + passthrough)
   │
-  ├── ui_kit/       EVO's own screens, drawn with the ps5-homebrew-ui kit (ui/hui-kit.md)
-  ├── ui_rml/       RmlUi: the bridge every screen call goes through, provider
-  │                 documents, the fallback, and the sceAgc render interface
+  ├── ui_kit/       every screen, drawn with the ps5-homebrew-ui kit; the UI bridge
+  │                 every screen call goes through; the provider host (ui/hui-kit.md)
   ├── ui/           shared UI primitives in C: nav, focus, input, layout, feedback,
   │                 the virtual keyboard state
   │
@@ -43,10 +42,9 @@ Other trees:
 
 | Path | What it is |
 |---|---|
-| `assets/rml/`, `assets/hui/`, `assets/fonts/`, `assets/icons/` | UI documents, kit fonts and sounds, fonts, icons. Embedded into the binary at package time by `tools/bundle_rml_assets.py` |
+| `assets/hui/`, `assets/fonts/`, `assets/icons/`, `assets/wallpaper/`, `assets/web/`, `assets/plugins/` | Kit fonts and sounds, complex-script fonts, icons, wallpapers, the log viewer page, built-in plugins. Embedded into the binary at package time by `tools/gen_assets.py` |
 | `shaders/agc/` | `.pipe` shader sources and the generated `*_pipe.h` headers ([hardware/shader-compilation.md](../hardware/shader-compilation.md)) |
 | `sce_sys/` | `param.json` and the title art |
-| `../../assets/providers/` | provider UI bundles that are **served, not embedded** ([providers/architecture.md](../providers/architecture.md)) |
 | `../../tools/native-app/` | the link tail, FSELF signing and the clean-room `libc.prx` ([app-module.md](app-module.md)) |
 | `../../tests/` | host unit tests ([build/validation.md](../build/validation.md)) |
 
@@ -72,7 +70,7 @@ file / network ─► demux (FFmpeg) ─► packets ─► decoder ─► NV12 /
 audio packets ─► FFmpeg decode ─► resample ─► AudioOut (PCM 2ch or 8ch,       │
                                   or IEC 61937 passthrough)                   │
                                                                               ▼
-screens (kit / RmlUi) ─ draw lists ─► evo_agc_runtime.c ─ one sceAgc command buffer
+screens (kit)         ─ draw lists ─► evo_agc_runtime.c ─ one sceAgc command buffer
                                       per frame: video pipeline (YUV→RGB, upscale,
                                       interpolation), then UI and OSD ─► sceVideoOut flip
 ```
@@ -118,7 +116,6 @@ EVO Player/
 │   ├── evoplayer/  the player (this document)
 │   ├── common/     shared SCE declarations and make fragments
 │   └── sandbox_probe/  the sandbox probe used to map the app sandbox
-├── assets/providers/   served provider UI bundles
 ├── themes/         sample .theme files
 ├── third_party/    git-ignored reference clones and submodules (FFmpeg sources, the UI kit, ...)
 ├── output/         build products, logs, screenshots, cycle evidence (git-ignored)

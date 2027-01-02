@@ -13,9 +13,9 @@ spatial "orb" sound source that can be moved around them.
 | Test-tone port (8ch S16) + one-shot PCM playback | `core/src/services/SurroundTestService.cpp` |
 | Mic calibration run + analysis | `core/src/services/SpeakerCalibrationService.cpp` |
 | Calibration profile: persist + apply to playback | `media/src/evo_speaker_cal.c` (hooked in `audio_queue_push`) |
-| Drawing | `ui_kit/src/evo_hui_surround.cpp` (the kit); `assets/rml/surround.{rml,rcss}` is the RmlUi fallback, filled by `EvoRmlApp::UpdateSurroundState` |
+| Drawing | `ui_kit/src/evo_hui_surround.cpp` (the kit) |
 | Listener / speaker icons | `tools/gen_surround_icons.py` → `assets/icons/icon_{speaker_body,speaker_cone,listener,armchair}.png` (Lucide, ISC) |
-| Host fixtures | `tools/hui_preview/` (kit) and `tools/uiview_playback_rml.cpp` → `rml_surround`, `rml_surround_orb`, `rml_surround_calibration` |
+| Host fixtures | `tools/hui_preview/` |
 
 Channel indices everywhere are the AudioOut interleave, hardware-verified in
 `evo_audio_resample.c`: **FL FR FC LFE BL BR SL SR**. In 5.1, channels 4/5 are

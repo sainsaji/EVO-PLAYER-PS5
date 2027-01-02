@@ -33,7 +33,7 @@ list). The dependency-ordered narrative still lives in
    |---|---|---|
    | `Status` | issue state | `Todo` (open) · `Done` (closed) |
    | `Priority` | `priority: <x>` label | `Critical` · `High` · `Medium` · `Low` |
-   | `Area` | most specific domain label | `native-decode` › `rmlui` › `gpu` › `subtitles` › `audio` › `playback` › `memory` › `performance` › `addons` › `network` › `ci` › `ui` › `docs` |
+   | `Area` | most specific domain label | `native-decode` › `gpu` › `subtitles` › `audio` › `playback` › `memory` › `performance` › `addons` › `network` › `ci` › `ui` › `docs` |
 
    The script is **idempotent** — re-run it any time (after re-labelling, after
    filing new issues) to resync the fields.

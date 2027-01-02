@@ -182,7 +182,7 @@ jobs:
               [ "$(stat -c %s "$APPDIR/sce_module/libc.prx")" -gt 0 ] || { echo "libc.prx is empty"; exit 1; }
 
               # Guards against an empty asset bundle - both the loose folder
-              # copy AND #60s embedded evo_rmlui_bundle_data.cpp landing empty
+              # copy AND #60s embedded core/gen/evo_assets.bin landing empty
               # would otherwise ship a UI-less player with everything else
               # green.
               ASSET_BYTES="$(du -sb "$APPDIR/assets" | cut -f1)"

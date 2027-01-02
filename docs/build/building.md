@@ -64,7 +64,7 @@ console is in [../console/hardware-cycle.md](../console/hardware-cycle.md).
 | Ubuntu | 24.04 LTS | ships clang-18 and lld-18 in its own archive |
 | LLVM / Clang / LLD | 18 | the only configuration the SDK's CI builds; libc++ is built from 18.1.8 sources, so a newer host compiler risks C++ ABI skew |
 | PS5 Payload SDK | v0.42 | includes 12.70 offsets; installed from the release zip (`BUILD_SDK_FROM_SOURCE=1` builds from git) |
-| pacbrew-repo | v0.39 | the prebuilt library sysroot: SDL2, OpenSSL, libass, freetype, harfbuzz, fribidi, RmlUi |
+| pacbrew-repo | v0.39 | the prebuilt library sysroot: SDL2, OpenSSL, libass, freetype, harfbuzz, fribidi (it also carries RmlUi, which EVO no longer links) |
 | CMake / Ninja | 3.31.6 / 1.12.1 | checksummed upstream tarballs; not CMake 4.x, which breaks several ports |
 | Python | 3.12.3 | distro |
 | static zlib | 1.3.2 | for the host-side module converter |

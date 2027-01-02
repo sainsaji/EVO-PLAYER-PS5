@@ -85,19 +85,18 @@ the USB copy is stale. The reader takes whichever copy has the newer `t_ms`.
 | Field | Content |
 |---|---|
 | `screen` | the `ScreenId` number and name |
-| `docs` | every visible RmlUi document |
+| `docs` | the kit screen's name (`hui_home`, ...), then `hui_keyboard` / `hui_dialog` when one is up |
 | `focused` | `id`, `tag`, `class`, `text`, `doc`, `index`/`total`, `rect` (UI pixels, 3840×2160 on a 4K output) and `focusable`, the other items of the same list; icon-only items read as `[icon_home]` |
-| `also_highlighted` | other highlighted elements, such as a remembered selection in a pane without the cursor |
+| `also_highlighted` | always empty (kept for older readers) |
 | `modal` | `{kind: keyboard\|dialog, text}` or null; the keyboard wins over a dialog, a dialog over the rail |
 | `toast` | its text or null |
 | `native_player` | player screen only: `osd_visible`, `paused`, `active_overlay` (`scrub`, `stats`) |
 
-Focus is found (`ui_rml/src/evo_rmlui_devstate.cpp`) from RmlUi's own focus
-(provider screens), or from an element carrying a `focused`, `*-focused` or
-`*-cursor` class (every native screen). **A new screen that highlights with inline
-properties only is invisible to this**: give the highlighted element a `*-focused`
-class even with no RCSS rule. Use `ui` and `key` to navigate and test; keep `key l3`
-plus `tools/shot.sh grab` for pixels.
+Focus comes from the kit (`evo_hui_dev_focus_json`, built into the JSON by
+`evo_ui_dev_ui_json` in `ui_kit/src/evo_ui_bridge.cpp`): each kit screen reports its
+cursor through `focus(FocusInfo*)`. **A new kit screen without `focus()` is invisible
+to this.** Use `ui` and `key` to navigate and test; keep `key l3` plus
+`tools/shot.sh grab` for pixels.
 
 ## `go`, `set`, `focus`
 

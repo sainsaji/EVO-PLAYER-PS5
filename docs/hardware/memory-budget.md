@@ -57,7 +57,7 @@ mem budget [boot] direct_total=12288MB direct_largest_free=11000MB
 | Pool | Size | Free | What uses it | EVO's share |
 |---|---|---|---|---|
 | **Direct memory** | **12288 MB** | 11000 MB largest contiguous run | GPU / sceAgc / VideoOut, anything explicitly allocated + mapped | a **64 MiB** pool, peak 17 MB — **0.5%** |
-| **Flexible memory** | **448 MB** | 268 MB at boot, 144–192 MB during playback | `malloc`, and therefore FFmpeg, dav1d, RmlUi, everything ordinary | ~50 MB live, 93–102 MB peak |
+| **Flexible memory** | **448 MB** | 268 MB at boot, 144–192 MB during playback | `malloc`, and therefore FFmpeg, dav1d, the UI kit, everything ordinary | ~50 MB live, 93–102 MB peak |
 | **Hardware decoder** | internal to `sceVideodec2` | — | native AVC / HEVC / VP9 | 4K real time, no constraint found |
 
 The AGC runtime's own carve (scanouts, transient ring, layers, ...) is a

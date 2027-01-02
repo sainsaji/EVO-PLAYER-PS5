@@ -52,8 +52,7 @@ bounded hardware cycle are in [../console/hardware-cycle.md](../console/hardware
 | `--agc` | accepted and redundant: bare-metal `sceAgc` is the only render path. `--gl`, `--no-gl`, `--gl-smoke` and `--gl-hdr-probe` were removed with the OpenGL path and fail with that explanation |
 
 What the script does, in order: validate `param.json` (`titleId` and the version
-format); build the native-app converter against static zlib; compile EVO; patch a
-build-local copy of `librmlui.a`; build the PRX import stubs from
+format); build the native-app converter against static zlib; compile EVO; build the PRX import stubs from
 `tools/native-app/stubs/prx/*.syms` (refusing dead entries); link; convert the
 PIE into a PS5 module; sign it to `eboot.bin` (FSELF); assemble the app folder; and,
 with `--ffpfsc`, pack it. The embedded UI assets are regenerated from `assets/`

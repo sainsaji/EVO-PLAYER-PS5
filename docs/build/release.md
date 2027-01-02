@@ -35,7 +35,7 @@ Everything that carries the version string, as changed by the v0.12.5 commit
    `core/src/Application.cpp`, `core/src/screens/SettingsScreen.cpp`,
    `core/src/services/MediaMetadataService.cpp`, `addons/src/evo_net.c`,
    `addons/src/evo_http_avio.c`, `addons/src/evo_updater.c`, and the
-   `version` comment in `ui_rml/include/evo_rmlui_bridge.h`. The updater compares
+   `version` comment in `include/evo_ui_bridge.h`. The updater compares
    against this define, so a missed one makes EVO offer its own version as an
    update.
 4. `projects/evoplayer/include/evo_changelog.h` (the in-app Changelog screen;

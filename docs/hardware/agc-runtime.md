@@ -18,7 +18,7 @@ Two earlier routes were tried and removed. A hand-assembled `sceAgc` present pat
 worked (4K H.264 at 982 microseconds a frame) but every *textured* pixel shader
 failed `sceAgcCreateShader` validation (`0x8a6c001f`), because Sony's compiler
 emits an `sl00` resource-metadata trailer that cannot be hand-authored. A Mesa
-OpenGL stack (`ps5-opengl`) proved shaders were obtainable, but RmlUi through its
+OpenGL stack (`ps5-opengl`) proved shaders were obtainable, but the UI through its
 GL3 path ran at about 1.2 s per frame, since that driver's render-to-texture is
 synchronous with a full CPU surface copy. The answer kept the shader lesson and
 dropped the driver: `.pipe` sources through amdllpc, fed to command buffers built by
@@ -30,7 +30,6 @@ gone.
 | Subsystem | Path |
 |---|---|
 | Kit screens (everything EVO draws itself) | `ui_kit/src/hui_agc_batch.cpp`: the kit's draw lists through the SDF pipeline (`ui_sdf.pipe`) |
-| RmlUi screens (provider documents, fallbacks) | `EvoRenderInterfaceAGC` (`ui_rml/src/evo_rmlui_render_agc.cpp`) |
 | Video decode | `sceVideodec2` resident decoders (a dedicated block) |
 | Video present | YUV to RGB in AGC pixel shaders: NV12, planar, P010 SDR/PQ/HLG, Dolby Vision, and PQ-output twins for an HDR10 scanout |
 | Upscaler, Deep Blacks | FSR1 EASU + RCAS, Anime4K S/M/UL convolution passes ([upscaler.md](upscaler.md)) |
@@ -40,8 +39,6 @@ gone.
 The pipeline enum in `evo_agc_runtime.h` has 80 entries (`EVO_AGC_PIPE_COUNT`). Only
 the UI pipeline is mandatory at init: a video pipeline that fails to compile
 disables that path and logs it rather than aborting the runtime.
-CPU rasterisation (`evo_rmlui_render.cpp`) still exists for the host preview; the
-device never uses it.
 
 ---
 
@@ -59,7 +56,7 @@ round-trips. Recorded because the failure signatures are not obvious from code.
 | Some glyph atlases garbled, others perfect | textures were 64-byte aligned; a GFX10 image descriptor stores `address >> 8` and needs **256** | over-allocate and align; `build_tsharp_2d_internal` now *rejects* a misaligned base |
 | Whole UI colour-swapped (blue theme -> gold) | the scanout is BGRA-ordered; the CB was storing RGBA | `COMP_SWAP = ALT` in `CB_COLOR0_INFO` |
 | Black band creeping down the picture while loading | `sceVideoOutSubmitFlip` is async and was never waited on; with 2 buffers the CPU clear wiped the **live** framebuffer | poll `sceVideoOutGetFlipStatus` until `status[3] == flip_arg` |
-| Square corners on rounded containers; masked overlays in the wrong place | `EnableClipMask`/`RenderToClipMask` were never implemented, so RmlUi's non-rectangular clipping hit base-class no-ops (rectangular clipping still worked - that goes through the scissor) | stencil buffer + the two overrides |
+| Square corners on rounded containers; masked overlays in the wrong place | `EnableClipMask`/`RenderToClipMask` were never implemented, so the UI's non-rectangular clipping hit base-class no-ops (rectangular clipping still worked - that goes through the scissor) | stencil buffer + the two overrides |
 | UI flashing, alternating with blank | frames with no draws were still cleared and flipped | skip present when `frame_has_draws == 0` |
 
 Two pieces that were always required and simply missing:
@@ -110,31 +107,15 @@ it before theorising about channel order.
 
 ---
 
-## Clip masks
+## Clip masks, layer surfaces, backdrop blur (no caller)
 
-RmlUi clips to non-rectangular shapes - rounded containers, masked overlays -
-through `EnableClipMask()` / `RenderToClipMask()`, backed here by an 8 MB S8
-stencil surface. Depth is deliberately left disabled (`DB_Z_INFO` format 0):
-nothing needs a Z test, so no depth buffer is allocated at all. The DB register
-layout follows ps5-opengl's `append_depth_target_state()`.
-
-`RenderToClipMask` mirrors RmlUi's own GL3 backend - stencil to write mode with
-`CB_TARGET_MASK = 0` so the mask cannot touch colour, draw the geometry through
-the normal path, then switch to testing against it.
-
-**One deliberate divergence.** RmlUi's reference clears the stencil buffer before
-every `Set`. Here that would be a multi-megabyte fill per mask, many times a
-frame. Instead the buffer is zeroed once per frame with a CP-synced DMA fill and
-each `Set` claims the next unused value (1, 2, 3...), with the test comparing
-against it; an untouched texel is always 0 and so can never collide with a live
-mask. `Intersect` still increments, so only texels already carrying the previous
-value reach `ref + 1`. `SetInverse` stamps the same way but tests NOTEQUAL.
-
-This is the one piece with no reference implementation to copy the state machine
-from - the registers come from ps5-opengl, the mask-value scheme does not. If
-corners come back square the DB binding did not take (`agc stencil base=...
-s_info=0x20000181` in the log says whether it did); if clipping is inverted or
-content vanishes entirely, the compare function or the `ref` bookkeeping is wrong.
+The runtime still carries what the old UI renderer (removed in #403) used for
+non-rectangular clipping and `backdrop-filter`: an S8 stencil surface with a
+per-frame clear where each mask claims the next value (`evo_agc_runtime_set_clip_mask`,
+`_clip_mask_begin/_end`), four 32 MB RGBA8 layer surfaces (`evo_agc_layer_acquire`,
+`evo_agc_set_layer_target`) and the `ui_backdrop_blur` pipe. Nothing calls them now;
+the kit clips with its SDF shader. They are candidates for removal, which would give
+back the layers' 128 MB and the stencil's 16 MB of direct memory.
 
 ## Notes
 

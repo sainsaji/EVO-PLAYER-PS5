@@ -65,7 +65,7 @@ Exit codes: 0 answer, 3 ambiguous name (candidates listed), 4 no match.
 - `third_party/`, `build/`, `output/`, local server data and media samples
 - vendored libraries: QuickJS, cJSON, `stb_*.h`
 - generated files: `shaders/agc/*_pipe.h` blobs, `evo_ytjs_blob.c`,
-  `evo_rmlui_bundle_data.cpp`, `SDL_ps5tilemap.inc`
+  `core/gen/` (the embedded asset index), `SDL_ps5tilemap.inc`
 - `main.c.legacy`
 
 About 30 headers parse with errors (PS5 SDK macros tree-sitter cannot expand), so a

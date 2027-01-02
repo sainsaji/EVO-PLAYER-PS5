@@ -2,19 +2,17 @@
 
 EVO's own screens are drawn with the **ps5-homebrew-ui** kit
 (`third_party/ps5-homebrew-ui`, a git submodule, GPL-3.0-or-later like EVO; its changes
-are separate commits from EVO's). RmlUi is still linked ([rmlui.md](rmlui.md)), but only
-for the data binding and focus of **provider screens**, for provider UI bundles that are
-fetched from the network at run time ([../providers/architecture.md](../providers/architecture.md)),
-and as the fallback for any screen the kit cannot draw.
+are separate commits from EVO's). It is EVO's only UI layer: every screen, provider
+screens included (`ui_kit/src/evo_provider_host.cpp`).
 
 ## How it fits
 
 ```
-core/screens/*.cpp  ──►  evo_rmlui_update_<screen>(params)      (unchanged callers)
-                         evo_rmlui_render_<screen>(...)
+core/screens/*.cpp  ──►  evo_ui_update_<screen>(params)      (unchanged callers)
+                         evo_ui_render_<screen>(...)
                               │
-        ui_rml/src/evo_rmlui_bridge.cpp   tries the kit first
-                              │  evo_hui_render_<screen>() == 1  → kit drew it
+        ui_kit/src/evo_ui_bridge.cpp      hands every call to the kit, runs the
+                              │            frame gate, builds the `ui` focus JSON
                               ▼
         ui_kit/src/evo_hui_app.cpp        owns fonts, the AGC batch, screen objects
                               │ hui::gfx::DrawList
@@ -32,11 +30,21 @@ core/screens/*.cpp  ──►  evo_rmlui_update_<screen>(params)      (unchanged
   in by `agc_hdr_remap` while the scanout is HDR10.
 - The kit compiles as C++20 under `ui_kit/obj/hui/` (its GL, platform and music
   files are left out). Fonts are the kit's baked SDF fonts in `assets/hui/fonts`
-  (embedded by `tools/bundle_rml_assets.py`).
-- **Fallback:** `evo_hui_render_*` returns 0 and the RmlUi screen draws if the
-  kit failed to start, if `/mnt/usb0/evo_no_hui` exists, or (OSD only) if a
-  caption holds a character the kit's fonts lack. Subtitles in other scripts
-  still show, through RmlUi's Noto fonts.
+  (embedded by `tools/gen_assets.py`).
+- **If the kit cannot start** (fonts missing, `ui_sdf.pipe` missing, or
+  `/mnt/usb0/evo_no_hui` exists), Application draws a plain error screen
+  instead of any screen (`ui/src/evo_fail_screen.c`: an 8x8 bitmap font written
+  into the UI buffer, no kit) and logs `FATAL ui: the interface did
+  not start: <reason>`. Buttons do nothing behind it; the PS button and
+  `evo-remote.sh quit` still close EVO. `evo_hui_start()` decides this once, at
+  the first UI frame; `evo_hui_fail_reason()` has the words.
+- **Captions in any script:** the kit fonts fall back to the Noto fallback font and
+  the complex-script faces; a character none of them has draws as `?`.
+- **The frame gate** (`evo_ui_needs_frame` / `evo_ui_set_active` /
+  `evo_ui_consume_drew` / `evo_ui_end_frame`): the device loop draws and presents
+  only when a kit screen is still animating, a toast is up, or something outside a
+  render marked the frame dirty (artwork landing, the keyboard opening or closing,
+  a theme change). Render calls draw nothing on an inactive frame.
 
 ## Screens on the kit
 
@@ -50,7 +58,6 @@ Surround Studio, and every provider screen (shelves, details and cast, skeleton 
 while loading). The navigation rail is drawn over every menu screen. The virtual
 keyboard draws its keys with the kit `Keyboard` component, in the native layout with
 Shift and Caps Lock state and a clear button; EVO keeps focus and text (#157, #138).
-Still RmlUi: downloaded provider bundles and the fallback skin.
 
 Screens only *draw*: focus and input stay in `core/`. Each screen animates
 towards the state in its params (springs, staggered entrances) and reports its
@@ -108,8 +115,8 @@ Hardware loop: [../console/hardware-cycle.md](../console/hardware-cycle.md).
    `draw(list, ctx) const`, `focus(FocusInfo*) const` (copy the strings in
    `set()`; the caller's pointers die).
 2. `evo_hui_update_<x>` / `evo_hui_render_<x>` in `evo_hui_app.cpp` and `evo_hui.h`.
-3. Call them first in the matching `evo_rmlui_update_/render_<x>` in
-   `evo_rmlui_bridge.cpp` (see `evo_rmlui_render_launch`).
+3. Call them from the matching `evo_ui_update_/render_<x>` in
+   `ui_kit/src/evo_ui_bridge.cpp` (most screens go through its `EVO_UI_SCREEN` macro).
 4. Add the source to `UI_KIT_SRCS` in the Makefile and `tools/hui_preview.sh`.
 
 ## Text in every script (#128)

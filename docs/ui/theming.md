@@ -5,8 +5,7 @@ Every colour and spacing value the UI draws with lives in one struct
 Screens ask for tokens by meaning — `surface`, `accent`, `text_secondary` —
 never for a literal colour, so swapping the theme restyles the whole player
 without touching drawing code. The kit screens take their palette from it
-(`evo_hui_set_theme` → `Palette::from`) and the RmlUi documents get it pushed per
-element (`evo_rmlui_set_theme`).
+(`evo_ui_set_theme` → `evo_hui_set_theme` → `Palette::from`).
 
 There are two ways to get a theme in:
 
@@ -121,8 +120,6 @@ name falls back to the default.
 
 - Colours are `0xAABBGGRR` in framebuffers to match the scanout. A raw `0xFF00D7FF` is
   **yellow** here, not cyan — build colours with `EVO_RGBA(r,g,b,a)`.
-- RmlUi colours written as `rgba()` take an alpha of 0 to 255, not 0 to 1; use
-  `#rrggbbaa`.
 - Never hardcode a colour in a screen. If a token is missing for what you need, add it
   to `evo_theme` and to all four built-ins, and map it in the kit's `Palette`.
 - A theme can be light (`themes/paper.theme`); check text contrast on every built-in

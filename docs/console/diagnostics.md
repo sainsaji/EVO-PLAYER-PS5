@@ -157,7 +157,7 @@ per use, where noted) and need no rebuild.
 
 | File | Effect |
 |---|---|
-| `/mnt/usb0/evo_no_hui` | keep every screen on RmlUi, kit off |
+| `/mnt/usb0/evo_no_hui` | keep the kit off: EVO shows its "could not start its interface" error screen (tests that path) |
 | `/mnt/usb0/evo_no_sw_4k` | refuse software decode above 1080p (the default allows it since #95) |
 | `/mnt/usb0/evo_dm_probe` | at boot, allocate, write and verify direct memory in 256 MB steps up to a ceiling in MB (default 8192), log a `dm probe:` line per step, release it. Delete the file to skip |
 | `/mnt/usb0/evo_agc_no_nt` | put copies back on `memcpy` plus a cache flush instead of non-temporal stores |

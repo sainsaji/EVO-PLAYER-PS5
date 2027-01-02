@@ -1,7 +1,7 @@
 # EVO Player
 
 Native media player for jailbroken PS5 (FW 13.60): PS5 Payload SDK, shipped as an
-app module (`.ffpfsc`, title `PPSA99039`). UI is RmlUi on bare-metal `sceAgc`;
+app module (`.ffpfsc`, title `PPSA99039`). UI is the ps5-homebrew-ui kit on bare-metal `sceAgc`;
 decode is `sceVideodec2` with an FFmpeg fallback. Full docs:
 [docs/README.md](docs/README.md); read the linked doc before working deep in an area.
 
@@ -33,8 +33,7 @@ me to test what you can test, but never close a game I have running (`launch`
 refuses on a foreign title; don't work around it). → [hardware-cycle.md](docs/console/hardware-cycle.md)
 
 **Code rules** (iostream, libc imports, framebuffer colour order, `contentVersion`)
-are in [projects/evoplayer/CLAUDE.md](projects/evoplayer/CLAUDE.md); RmlUi traps in
-[ui_rml/CLAUDE.md](projects/evoplayer/ui_rml/CLAUDE.md).
+are in [projects/evoplayer/CLAUDE.md](projects/evoplayer/CLAUDE.md).
 
 **Use agy first.** Before editing code for an issue, ask: is it mostly mechanical
 (settings row, screen from a worked example, boilerplate, host tests, reading big
@@ -55,7 +54,7 @@ on a PS5 and which AI tool wrote it.
 - **One hardware path: the `.ffpfsc` app module.** `package-app.sh --ffpfsc` →
   `deploy-app.sh --ffpfsc` → `evo-remote.sh launch` (ShadowMount+ v1.7 does not
   auto-launch an update). Never push an EVO ELF. Layout questions go to the host
-  renderer (`hui_preview.sh` kit, `uiview.sh` RmlUi), not the console.
+  renderer (`hui_preview.sh`), not the console.
 - **Lifecycle truth is `/data/shadowmount/debug.log`** (`[GAME] started` /
   `runtime layers released`), not an exit code. One cycle at a time, stop at the
   first anomaly, never auto-retry.
@@ -93,7 +92,6 @@ docker compose run --rm ps5-dev ./scripts/build-evoplayer.sh       # compile che
 ./tools/evo-remote.sh cycle --secs 60   # whole loop -> output/cycles/
 ./tools/shot.sh grab                    # -> output/screenshots/latest.png
 ./tools/hui_preview.sh                  # kit screens -> output/uiview/hui_*.png
-./tools/uiview.sh --all                 # RmlUi screens -> output/uiview/rml_*.png
 ```
 
 Everything else (evo-dash.py, provider-server.sh on the HOST, env vars): [tooling.md](docs/build/tooling.md).
@@ -117,8 +115,8 @@ Everything else (evo-dash.py, provider-server.sh on the HOST, env vars): [toolin
   graph's callers injected by a hook: read those first). Not committed: build with
   `graphify extract . --code-only`; hooks keep it fresh. Skip the skill's doc/image
   pass. → [graph.md](docs/build/graph.md)
-- **Read narrow**: `evo_rmlui_app.cpp`, `uiview_playback_rml.cpp`,
-  `core/src/Application.cpp` are big. Don't re-read a file you just edited.
+- **Read narrow**: `evo_agc_runtime.c`, `ProviderHostScreen.cpp`,
+  `evo_hui_settings_preview.cpp`, `core/src/Application.cpp` are big. Don't re-read a file you just edited.
 - **Keep shell output small** (a hook blocks big dumps): Read with a range,
   `--stat` then one file, `tail`/`grep` build logs, `gh --jq`.
 - **Fewer calls**: chain related reads and console steps in one command; batch
@@ -130,9 +128,9 @@ Everything else (evo-dash.py, provider-server.sh on the HOST, env vars): [toolin
 `projects/evoplayer/`: `main.cpp` (entry, crash handlers) · `core/` (Application.cpp
 frame loop + soft close, screens/, services/) · `media/` (decode, audio,
 evo_agc_runtime.c) · `pp/` (pace, clock, seek) · `ui/` (nav/focus/input) ·
-`ui_kit/` (screens on ps5-homebrew-ui) · `ui_rml/` (RmlUi + provider screens) ·
-`addons/` (evo_net, provider seam, providers) · `assets/rml/` (embedded) · `src/`
-(evo_usb_remote.c). Top level: `scripts/`, `tools/`, `assets/providers/` (served).
+`ui_kit/` (every screen on ps5-homebrew-ui, the UI bridge, the provider host) ·
+`addons/` (evo_net, provider seam, providers) · `assets/` (embedded) · `src/`
+(evo_usb_remote.c). Top level: `scripts/`, `tools/`.
 Boundaries: [architecture.md](docs/architecture/architecture.md).
 
 ## Key docs

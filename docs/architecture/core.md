@@ -90,8 +90,8 @@ reached from two places returns to the right one. Screens look each other up wit
 the dialog, for example).
 
 Screens do not draw anything themselves. They fill a parameter struct and call
-`evo_rmlui_update_<screen>()` / `evo_rmlui_render_<screen>()`, which
-`ui_rml/src/evo_rmlui_bridge.cpp` routes to the kit first and RmlUi second
+`evo_ui_update_<screen>()` / `evo_ui_render_<screen>()`, which
+`ui_kit/src/evo_ui_bridge.cpp` hands to the kit
 ([ui/hui-kit.md](../ui/hui-kit.md)).
 
 `ScreenId` (in `Common.hpp`; `evo-remote.sh go <number>` takes these):
@@ -163,7 +163,6 @@ Settings → Playback → **Skip intros & credits** (`SkipSegments`, settings li
   resumed into (any jump of the playhead, or arriving more than 3 s after the stretch started).
 
 Credits with a known next episode (media servers only) start that episode instead of seeking.
-The RmlUi fallback OSD has no button; Triangle still works there.
 
 ## Network Storage & SMB Streaming
 
@@ -173,7 +172,7 @@ EVO supports browsing and streaming from remote network storage, including Windo
 - **`SmbClient` (`libsmb2`)**: Connects to Windows and Samba shares (`smb://host/Share` or `user:pass@host/Share`) for directory enumeration and file metadata.
 - **Direct AVIO Streaming (`evo_smb_io`)**: Playback streams directly over SMB via custom FFmpeg `AVIOContext` callbacks (`evo_smb_io_open`, `evo_smb_io_read`, `evo_smb_io_seek`, `evo_smb_io_close`). No local disk copy or download is required; seeking is handled over the SMB connection, scaling with the user's configured network buffer.
 - **Add Server flow (#226)**: `BrowserScreen` runs address, Guest or Account (user, masked password), then `NetworkStorageService::testConnection` on a worker. The test returns the stage that failed (`Address`, `Login`, `Share`, `Folder`) with a plain message shown on the next prompt. It uses its own SMB/FTP client, so it never touches the browse state. An SMB address without a share ends in a share picker (the action menu with a kit switch per row via `action_menu_items[].toggle`: at most 6 shares on screen plus Done; Edit Server on a server root re-runs the test and reopens it with the saved ticks) fed by `NetworkTestResult::shares`; the ticked names go to `NetworkShare::chosenShares` (JSON `shares`, omitted when empty). Empty means show all, and all-ticked is stored as empty. `listEntries` applies `filterChosenShares` at the server root. A prompt is never opened from another prompt's callback: the callback sets a pending flag and `update()` opens it.
-- **Status chips (#226)**: each server card shows Online (ms), Offline or Checking. One TCP probe at a time on a worker (`probeReachable`, 2.5 s), cached for the session, Offline re-checked after 30 s. It does not take the listing slot. Not yet in the RmlUi fallback.
+- **Status chips (#226)**: each server card shows Online (ms), Offline or Checking. One TCP probe at a time on a worker (`probeReachable`, 2.5 s), cached for the session, Offline re-checked after 30 s. It does not take the listing slot.
 - **Server Management**: Pressing **OPTIONS** on a network share opens the Server Options menu (**Open**, **Edit Server**, **Remove Server**). Selecting **Edit Server** re-opens the on-screen keyboard with existing details pre-filled. Shortcut **TRIANGLE** opens the remove confirmation dialog directly.
 
 ## Rules for code in the core

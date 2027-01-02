@@ -2,7 +2,7 @@
 
 EVO Player is a native media player for a jailbroken PS5 (FW 13.60), built against the
 PS5 Payload SDK and shipped as an app module (`.ffpfsc`, title `PPSA99039`). The UI is
-the ps5-homebrew-ui kit and RmlUi on bare-metal `sceAgc`; video decodes on
+the ps5-homebrew-ui kit on bare-metal `sceAgc`; video decodes on
 `sceVideodec2` with an FFmpeg fallback.
 
 Grouped by what you are trying to do. If you are picking up a GitHub issue, start at
@@ -65,7 +65,6 @@ ones expensive to relearn on real hardware) are in the root [CLAUDE.md](../CLAUD
 | | |
 |---|---|
 | [hui-kit.md](ui/hui-kit.md) | EVO's screens on ps5-homebrew-ui: how they reach `sceAgc`, how to add one, text in every script |
-| [rmlui.md](ui/rmlui.md) | What RmlUi still does, where it lives, and the rules that cost hardware cycles |
 | [settings.md](ui/settings.md) | Every setting, the config file format, how to add a setting |
 | [recordings.md](ui/recordings.md) | Browse → Recordings: the PS5's own video captures from every game and app |
 | [theming.md](ui/theming.md) | Themes and the `.theme` format |

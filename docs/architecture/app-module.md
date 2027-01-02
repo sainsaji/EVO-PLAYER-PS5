@@ -53,9 +53,7 @@ too, so vendoring adds no obligation):
 | `stubs/libc_ext.c` | `_setjmp`/`_longjmp`, `dladdr` and `recvmmsg` stubs |
 | `stubs/evo_dns.c` | `getaddrinfo` and friends on the console's own resolver (`libSceNet`); FW 12.70 exports them only as NULL stubs. Host test: `tools/dns_host.sh` |
 
-The link also patches `librmlui.a` on a build-local copy (a finer corner
-tessellation, `ui_rml/src/rmlui_patch/`), and `package-app.sh` refuses any `.syms`
-symbol that no object imports.
+`package-app.sh` refuses any `.syms` symbol that no object imports.
 
 ### System PRX imports
 

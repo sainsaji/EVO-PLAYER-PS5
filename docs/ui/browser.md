@@ -630,8 +630,7 @@ after it a one-file change should rebuild in a few minutes. See its README.
 **Not yet:** playback from pages (Phase 3), downloads, more than one tab,
 site favicons on the speed dial (they are emoji now, which the kit fonts show
 as `?`), start page and About text still Prospero Browser's ("Native WebKit
-Engine"), a restart after the engine dies, the RmlUi fallback rail (it has no
-Web entry).
+Engine"), a restart after the engine dies.
 
 **Spike trigger.** With `/mnt/usb0/prosperoweb.elf` present, the spike spawns
 the engine host instead of the frame test. Line 2 of

@@ -50,7 +50,7 @@ Logs, screenshots, the dashboard and the debug switches:
 | `evo-dash.py`, `evo-panel.py`, `dash/` | The health dashboard (`evo-dash` honours `PS5_LOG_PORT`, default 9780) and the Tkinter control panel |
 | `wipe-evo.py` | The EVO-only console wipe behind `deploy-app.sh --fresh` |
 | `chiaki.ps1` | Launcher for the PC Remote Play client ([../console/remote-play.md](../console/remote-play.md)) |
-| `provider-server.sh`, `gen_provider_manifest.py` | Serve and regenerate provider UI bundles ([../providers/architecture.md](../providers/architecture.md)) |
+| `provider-server.sh` | Serve a test IPTV playlist, its guide and the web probe page to the console |
 | `test-addon/`, `mock_xtream_server.py`, `mydebrid/`, `laptop_ftp_server.py`, `testdata/` | Test servers and fixtures that run on the host: a Stremio addon, an Xtream server, a personal debrid, a read-only FTP share, a playlist and guide |
 | `checks/` | Per-feature hardware checks run by `evo-remote.sh verify` ([../build/validation.md](validation.md#hardware-checks)) |
 | `sweep_run.py`, `sweep_report.py`, `combined_sweep_report.py`, `make_sweep_clips.sh`, `push_sweep_clips.sh` | The codec sweep |
@@ -64,7 +64,6 @@ Logs, screenshots, the dashboard and the debug switches:
 |---|---|
 | `hui_preview.sh` (+ `hui_preview/`) | Render every kit screen to PNG ([../ui/hui-kit.md](../ui/hui-kit.md)) |
 | `logview_preview.py` | Serve the phone/PC log viewer (`assets/web/log.html`) on the host from a real `evo.log`, with fake `/stats` and `/stream`; `--demo` adds a buffering 4K film, `--shots` lets headless Edge screenshot it (add `?noscroll` to the URL) ([../console/diagnostics.md](../console/diagnostics.md)) |
-| `uiview.sh`, `uiview_playback_rml.sh/.cpp`, `uiplay.sh`, `prof_rmlui.sh/.cpp` | The RmlUi preview, its contact sheet and its profiler |
 | `*_host.sh` / `*_host.c` (`subsync`, `dualsub`, `dns`, `streamopts`, `hls`, `netconnect`, `iptv_epg`) | Host harnesses for single source files ([validation.md](validation.md#host-harnesses)) |
 | `host-ffmpeg-probe.sh` | Probe a media file with a host build of the same FFmpeg and flags, **before** spending a console cycle on a file that crashes the app. Needs `MSYS_NO_PATHCONV=1` |
 | `rag/` | `evo_search`: search code, docs, issues, memory notes and the `third_party/` repos and their commit messages. Reindex after changing docs (`python tools/rag/evo_rag.py index`) |
@@ -81,7 +80,7 @@ Everything generated is checked in, and each generator says how to re-run it.
 | Tool | Produces |
 |---|---|
 | `build_agc_pipes.py`, `gen_video_pipes.py`, `gen_upscale_pipes.py`, `gen_interp_pipes.py`, `gen_hdr_ui_pipe.py`, `patches/llpc-add-gfx1013.py` | GPU shaders: `.pipe` sources and the compile step, in the amdllpc image ([../hardware/shader-compilation.md](../hardware/shader-compilation.md)) |
-| `bundle_rml_assets.py` | The embedded UI asset bundle, run by `package-app.sh` (`ui_rml/src/evo_rmlui_bundle_data.cpp` is tracked and changes hugely each time) |
+| `gen_assets.py` | The embedded UI asset bundle, run by `package-app.sh` (`core/gen/evo_assets.bin` is tracked and changes hugely each time) |
 | `gen_charset_tables.py` | Code-page tables for subtitle decoding (`media/src/evo_charset_tables.inc`) |
 | `gen_app_icon.py`, `gen_app_pics.py`, `gen_app_icon_variants.py`, `gen_power_icon.py`, `ttf_text.py`, `preview-art/` | The title art |
 | `lucide_icon.sh`, `gen_settings_icons.sh`, `gen_surround_icons.py`, `preview_icons.py` | UI icons from Lucide SVGs into `assets/icons/` |
