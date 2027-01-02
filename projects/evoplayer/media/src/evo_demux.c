@@ -383,6 +383,17 @@ static int prospero_process_seek_request(void) {
         }
         const int64_t seek_t0 = av_gettime_relative();
 
+        /* An MP3 with no Xing TOC seeks through the generic index: FFmpeg
+         * reads every frame from the last indexed one up to the target, over
+         * the network for a podcast (10 MB for 10 min, 18 s on hardware
+         * 2027-01-02). Fast seek jumps by byte position from the bitrate
+         * instead - exact for the constant bitrate most podcasts use, a
+         * little off for VBR, where the audio discard gate absorbs landing
+         * early. MP3 only: other demuxers read the flag their own way. */
+        if (play_fmt->iformat && play_fmt->iformat->name &&
+            strcmp(play_fmt->iformat->name, "mp3") == 0)
+            play_fmt->flags |= AVFMT_FLAG_FAST_SEEK;
+
         result =
             av_seek_frame(
                 play_fmt,
@@ -415,8 +426,13 @@ static int prospero_process_seek_request(void) {
              * flush restarted at 0: every frame then read as before the target
              * and the whole seek was decoded and thrown away in the dark (#94,
              * Chimera: a jump to 118 s discarded 1005 frames and never played).
+             * Raw elementary streams seeked through the generic index (MP3,
+             * ADTS AAC: AVFMT_GENERIC_INDEX) are the same: their packets carry
+             * no timestamps either, so after the flush a podcast seek to 600 s
+             * restarted at 0, the audio discard gate dropped 2000 packets (52 s
+             * of MP3) and the position froze at 600 (hardware 2027-01-02).
              */
-            if (!(play_fmt->iformat->flags & AVFMT_NOTIMESTAMPS))
+            if (!(play_fmt->iformat->flags & (AVFMT_NOTIMESTAMPS | AVFMT_GENERIC_INDEX)))
                 avformat_flush(play_fmt);
 
             evo_vdec_flush(g_vdec);   /* video codec + scratch frame/packet (A6) */
@@ -523,6 +539,13 @@ static int prospero_process_seek_request(void) {
         0,
         0
     );
+    /* The seek gate (seek_discarding) is lifted by the first video frame at
+     * the target. An audio-only source (music, radio, podcasts) has none, so
+     * the audio output waited on it for ever: every seek went silent with the
+     * position frozen (hardware 2027-01-02). Audio is already gated to the
+     * target by audio_seek_discard_until; lift the video gate here. */
+    if (result >= 0 && video_stream_index < 0)
+        g_pp_pb.seek_discarding = 0;
     /* notify_seek_begin() paused the clock. Always lift that if we were
      * playing — on a FAILED seek notify_seek_end() only clears seek_discarding
      * and leaves the clock paused, which drops every frame -> frozen picture. */
