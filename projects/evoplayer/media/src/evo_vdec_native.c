@@ -989,7 +989,6 @@ struct evo_vdec_native {
     int      first_pic_err_logged;
     int      color_space;
     int      chroma_loc;
-    int      field_order;      /* 0 progressive, 1 top field first, 2 bottom */
     int      drained;          /* the end-of-stream flush returned everything */
     int      color_trc;     /* AVColorTransferCharacteristic from demuxer */
 
@@ -1150,10 +1149,8 @@ static void ro_harvest(evo_vdec_native *n, const SceVideodec2OutputInfo *out)
         is_10bit = (n->desc->idx == NAT_HEVC10 || n->desc->idx == NAT_VP92);
     s->is_10bit = is_10bit;
 
-    /* A picture made of two fields, or a stream whose headers say so
-     * (MBAFF comes out as one frame). Parity comes from the headers. */
-    s->interlaced = out->picture_count == 2 || n->field_order
-                        ? (n->field_order ? n->field_order : 1) : 0;
+    /* A picture made of two fields. The console gives no parity. */
+    s->interlaced = out->picture_count == 2;
 
     uint32_t cw = out->pitch_bytes ? out->pitch_bytes : out->pitch;
     if (is_10bit && cw < out->pitch * 2u)
@@ -1597,6 +1594,13 @@ evo_vdec_native *evo_vdec_native_open(const evo_vdec_open_params *p)
         return NULL;
     }
 
+    /* Interlaced AVC: every access unit is refused with 0x811d0303 (MBAFF, FW
+     * 13.60, 2027-01-02). The FFmpeg path decodes it and deinterlaces. */
+    if (par->codec_id == AV_CODEC_ID_H264 && par->field_order > AV_FIELD_PROGRESSIVE) {
+        note("EVO vdec native: interlaced AVC -> FFmpeg");
+        return NULL;
+    }
+
     struct dec_slot *slot = &g_dec[d->idx];
     if (slot->owned) {
         note("EVO vdec native: %s slot already in use -> FFmpeg", d->tag);
@@ -1680,11 +1684,6 @@ evo_vdec_native *evo_vdec_native_open(const evo_vdec_open_params *p)
     n->disp_h     = par->height > 0 ? (uint32_t)par->height : 0;
     n->color_space = (int)par->color_space;
     n->chroma_loc = (int)par->chroma_location;
-    /* The first letter is the field coded first, which is also shown first.
-     * FFmpeg and most muxers write "tb" for interleaved top field first. */
-    n->field_order = par->codec_id != AV_CODEC_ID_H264 ? 0
-                   : par->field_order == AV_FIELD_TT || par->field_order == AV_FIELD_TB ? 1
-                   : par->field_order == AV_FIELD_BB || par->field_order == AV_FIELD_BT ? 2 : 0;
     n->color_trc  = (int)par->color_trc;
     /* Dolby Vision Profile 5: no HDR10 base layer, so the picture is only
      * right through the RPU. Its output is BT.2020 PQ, so the rest of EVO

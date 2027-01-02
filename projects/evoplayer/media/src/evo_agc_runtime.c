@@ -3681,6 +3681,14 @@ static void up_viewport_scissor(int x, int y, int w, int h, int lim_w, int lim_h
     g_agc_dev.scissor_h = b - t;
 }
 
+/* CB_COLOR0_INFO for an RGBA16F target: FORMAT = COLOR_16_16_16_16 (12),
+ * NUMBER_TYPE = FLOAT (7), ROUND_MODE = 1 and no BLEND_CLAMP, as Mesa programs
+ * a float target. setup_color_target wrote the 8_8_8_8 UNORM encoding. */
+static uint32_t up_fp16_color_info(uint32_t info)
+{
+    return (info & ~(0x7cu | 0x700u | 0x8000u)) | (12u << 2) | (7u << 8) | 0x40000u;
+}
+
 /* Point MRT0 at `t` and the viewport at (x, y, w, h) inside it. A scratch
  * target's registers are built per call into the transient ring, because its
  * size follows the source; the scanout reuses its prebuilt block. */
@@ -3707,14 +3715,6 @@ static int agc_up_bind_target(const agc_up_surface_t *t, int x, int y, int w, in
     g_agc_dev.current_layer_target = &s_up_target_sentinel;
     up_viewport_scissor(x, y, w, h, (int)t->width, (int)t->height);
     return 0;
-}
-
-/* CB_COLOR0_INFO for an RGBA16F target: FORMAT = COLOR_16_16_16_16 (12),
- * NUMBER_TYPE = FLOAT (7), ROUND_MODE = 1 and no BLEND_CLAMP, as Mesa programs
- * a float target. setup_color_target wrote the 8_8_8_8 UNORM encoding. */
-static uint32_t up_fp16_color_info(uint32_t info)
-{
-    return (info & ~(0x7cu | 0x700u | 0x8000u)) | (12u << 2) | (7u << 8) | 0x40000u;
 }
 
 /* Bind `t` as MRT1..n, next to the MRT0 agc_up_bind_target set, and open the

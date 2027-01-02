@@ -110,7 +110,6 @@ static void note_vdec_result(int fatal)
 #ifdef EVO_APP_MODULE
     pp_stage_bc("P8_VDEC_FATAL", "decode failed repeatedly - ending playback");
 #endif
-    toast("PLAYBACK", "Video decode failed - can't play this file");
 }
 
 volatile int video_thread_running = 0;
@@ -366,7 +365,10 @@ int decode_next_video_frame(void)
             return 1;
         pp_frame pf;
         int recv_ret = evo_vdec_receive(g_vdec, &pf);   /* job 1 — pure decode */
-        note_vdec_result(recv_ret < 0);
+        /* "No picture yet" says nothing about the decoder's health: it must not
+         * clear a streak of refused packets. */
+        if (recv_ret != 0)
+            note_vdec_result(recv_ret < 0);
         if (g_pb_decode_fatal)
             return 0;
         if (recv_ret >= 1) {

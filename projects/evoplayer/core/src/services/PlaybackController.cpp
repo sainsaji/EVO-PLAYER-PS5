@@ -2501,7 +2501,22 @@ int PlaybackController::getActiveAudioStream() const {
 bool PlaybackController::switchAudioTrack(int streamIndex) {
     if (m_currentFilePath.empty() || streamIndex < 0) return false;
     if (streamIndex == audio_stream_index) return true;
+    return reopenHere(streamIndex);
+}
 
+bool PlaybackController::retryInSoftware() {
+    if (m_currentFilePath.empty() || evo_vdec_native_hung() ||
+        evo_vdec_active(g_vdec) != EVO_VDEC_BACKEND_NATIVE)
+        return false;
+    evo_boot_log("playback: the hardware decoder refused this video, reopening in software");
+    g_vdec_force_ffmpeg = 1;
+    const bool ok = reopenHere(audio_stream_index);
+    g_vdec_force_ffmpeg = 0;
+    return ok;
+}
+
+/* Open the current media again at the current position. */
+bool PlaybackController::reopenHere(int streamIndex) {
     /*
      * Resume where the picture is, not where the file started: getPositionSeconds()
      * already folds in the resume base, and startPlayback() seeks to whatever it

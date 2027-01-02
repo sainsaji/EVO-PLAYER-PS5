@@ -1530,12 +1530,15 @@ void PlayerScreen::update(double deltaMs) {
 
     /*
      * The decoder gave up (repeated failures, or a hardware call that stopped
-     * returning - #39). The engine has already raised its error toast; without
-     * this the player sat on a frozen picture with the controls up and nothing
-     * to say why. Leave through the same path as STOP so the toast lands on the
-     * screen the user returns to.
+     * returning - #39). A stream the hardware refuses goes on in software from
+     * the same position. Otherwise leave through the same path as STOP, so the
+     * toast lands on the screen the user returns to.
      */
     if (evo_pb_decode_fatal()) {
+        if (playback->retryInSoftware())
+            return;
+        if (!evo_vdec_native_hung())   /* the watchdog raised its own */
+            toast("PLAYBACK", "Video decode failed - can't play this file");
         playback->stopPlayback();
         if (auto sm = Application::getInstance().getScreenManager())
             sm->returnFromPlayback();

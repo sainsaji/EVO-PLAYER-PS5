@@ -159,6 +159,9 @@ public:
      * running session, which is also why this is a picker and not a cycle.
      */
     virtual bool switchAudioTrack(int streamIndex) = 0;
+    /* After the hardware decoder gave up: reopen at the same position on the
+     * software one. False when that is not the case, or it cannot be opened. */
+    virtual bool retryInSoftware() = 0;
 
     /* --- video quality ------------------------------------------------ */
     /*
