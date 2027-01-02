@@ -1680,9 +1680,11 @@ evo_vdec_native *evo_vdec_native_open(const evo_vdec_open_params *p)
     n->disp_h     = par->height > 0 ? (uint32_t)par->height : 0;
     n->color_space = (int)par->color_space;
     n->chroma_loc = (int)par->chroma_location;
+    /* The first letter is the field coded first, which is also shown first.
+     * FFmpeg and most muxers write "tb" for interleaved top field first. */
     n->field_order = par->codec_id != AV_CODEC_ID_H264 ? 0
-                   : par->field_order == AV_FIELD_TT || par->field_order == AV_FIELD_BT ? 1
-                   : par->field_order == AV_FIELD_BB || par->field_order == AV_FIELD_TB ? 2 : 0;
+                   : par->field_order == AV_FIELD_TT || par->field_order == AV_FIELD_TB ? 1
+                   : par->field_order == AV_FIELD_BB || par->field_order == AV_FIELD_BT ? 2 : 0;
     n->color_trc  = (int)par->color_trc;
     /* Dolby Vision Profile 5: no HDR10 base layer, so the picture is only
      * right through the RPU. Its output is BT.2020 PQ, so the rest of EVO

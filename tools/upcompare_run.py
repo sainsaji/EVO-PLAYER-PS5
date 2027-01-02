@@ -6,9 +6,9 @@ Invoked by `tools/evo-remote.sh upcompare` (needs PS5_HOST / FTP_PORT). With a
 video playing on a --usb-remote build it:
 
   1. sends `upcompare`: EVO pauses, then redraws the SAME held frame with the
-     upscaler Off, Sharp, AI Standard / Large / Maximum and Live action
-     (FSRCNNX, #123) (OSD suppressed), saving the scanout after each to
-     /mnt/usb0/evo_up_{off,sharp,ai,ai_large,ai_max,ai_live}.bmp, and restores Settings/pause state;
+     upscaler Off, Sharp, AI Standard / Large / Maximum, Live action
+     (FSRCNNX 8, #123) and the automatic choice (FSRCNNX 16) (OSD suppressed), saving the scanout after each to
+     /mnt/usb0/evo_up_{off,sharp,ai,ai_large,ai_max,ai_live,ai_best}.bmp, and restores Settings/pause state;
   2. waits for the last capture's line in evo.log;
   3. pulls the three BMPs into output/upcompare/ and, where Pillow is
      available, writes PNGs, a side-by-side 1:1 crop (compare.png) and
@@ -32,7 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output" / "upcompare"
-MODES = ("off", "sharp", "ai", "ai_large", "ai_max", "ai_live")
+MODES = ("off", "sharp", "ai", "ai_large", "ai_max", "ai_live", "ai_best")
 LOG = "/mnt/usb0/evo.log"
 
 
