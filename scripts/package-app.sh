@@ -13,6 +13,7 @@
 #   ./scripts/package-app.sh --pkg            also emit a fake-signed PS5
 #                                             package (.pkg) with ps5-pkgkit,
 #                                             like ProsperoLight
+#   ./scripts/package-app.sh --diag-zero-pcm  dev only, silence first 480000 PCM frames
 #   ./scripts/package-app.sh --usb-remote     + the scriptable FTP dev remote
 #                                             (/mnt/usb0/evo_cmd + evo_status +
 #                                             verbose vdec log) — off in release
@@ -54,6 +55,7 @@ FFPFSC=0
 ZIP=0
 PKG=0
 USB_REMOTE=0
+DIAG_ZERO_PCM=0
 NO_PRO_MEMORY=0
 BREADCRUMBS=0
 VIRTUAL_KB=0
@@ -76,6 +78,7 @@ while (( $# )); do
         --ffpfsc)       FFPFSC=1 ;;
         --zip)          ZIP=1 ;;
         --pkg)          PKG=1 ;;
+        --diag-zero-pcm) DIAG_ZERO_PCM=1 ;;
         --usb-remote)   USB_REMOTE=1 ;;   # dev: /mnt/usb0/evo_cmd + evo_status + verbose vdec log
         --pro-memory)   ;;                # #143: bit 22 is in param.json for every build now; kept for old scripts
         --no-pro-memory) NO_PRO_MEMORY=1 ;;  # clear attribute3 bit 22 in the packaged param.json (a base PS5 rollback)
@@ -107,6 +110,7 @@ if ! in_container; then
     (( FFPFSC ))       && FWD+=(--ffpfsc)
     (( ZIP ))          && FWD+=(--zip)
     (( PKG ))          && FWD+=(--pkg)
+    (( DIAG_ZERO_PCM )) && FWD+=(--diag-zero-pcm)
     (( USB_REMOTE ))   && FWD+=(--usb-remote)
     (( NO_PRO_MEMORY )) && FWD+=(--no-pro-memory)
     (( BREADCRUMBS ))  && FWD+=(--breadcrumbs)
@@ -339,6 +343,7 @@ else
     # /mnt/usb0/evo_status snapshot + the evo_cmd command channel. Off by
     # default so a release eboot never touches the user's USB stick per frame.
     # The diagnostic log (/mnt/usb0/evo.log) is written by every build.
+    (( DIAG_ZERO_PCM )) && APP_DEFS+=" -DEVO_DIAG_ZERO_PCM=1"
     (( USB_REMOTE )) && APP_DEFS+=" -DEVO_USB_REMOTE=1"
     # --breadcrumbs (#51): bring back the on-screen boot-trace notification
     # popups (evo_bt / evo_boot_log). Off by default - klog

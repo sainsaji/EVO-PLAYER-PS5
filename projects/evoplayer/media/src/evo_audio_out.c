@@ -315,12 +315,14 @@ static int submit_audio(const void *data)
     return result;
 }
 
+static const int16_t emergency_pcm[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
+
 void *audio_output_thread(void *arg) {
-    static int16_t silence[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
     static int16_t ducked[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
     output_failures = pcm_underruns = 0;
 #ifdef EVO_DIAG_ZERO_PCM
     unsigned zero_left = 480000;
+    uint64_t nonzero_before = 0, nonzero_after = 0;
 #endif
     while (__atomic_load_n(&audio_thread_running, __ATOMIC_ACQUIRE)) {
         /* Keep the queue intact until video reaches the seek target. */
@@ -396,7 +398,12 @@ void *audio_output_thread(void *arg) {
                 if (!accepted)
                     continue;
 #ifdef EVO_DIAG_ZERO_PCM
-                zero_left -= zero_left < accepted ? zero_left : accepted;
+                unsigned checked = zero_left < accepted ? zero_left : accepted;
+                for (unsigned i = 0; i < checked * ch; ++i) {
+                    nonzero_before += block->data[i] != 0;
+                    nonzero_after += data[i] != 0;
+                }
+                zero_left -= checked;
                 evo_controller_speaker_feed(data, accepted, ch, audio_clock_seconds);
 #else
                 evo_controller_speaker_feed(block->data, accepted, ch, audio_clock_seconds);
@@ -407,7 +414,7 @@ void *audio_output_thread(void *arg) {
                 publish_position(start, (int64_t)(audio_clock_seconds * 1000000.0 + 0.5), accepted);
                 evo_audio_queue_state_commit_pop(&g_audio_q, AUDIO_QUEUE_BLOCKS);
             } else {
-                if (submit_audio(silence) >= 0)
+                if (submit_audio(emergency_pcm) >= 0)
                     ++pcm_underruns;
             }
         } else {
@@ -416,6 +423,11 @@ void *audio_output_thread(void *arg) {
         }
     }
     evo_audio_park_set_parked(&audio_output_parked, 1);
+#ifdef EVO_DIAG_ZERO_PCM
+    evo_boot_log("PCM diagnostic frames=%u input_nonzero=%llu output_nonzero=%llu",
+                 480000 - zero_left, (unsigned long long)nonzero_before,
+                 (unsigned long long)nonzero_after);
+#endif
     evo_boot_log("AudioOut: rejected=%u empty PCM submissions=%u", output_failures, pcm_underruns);
     return NULL;
 }

@@ -42,7 +42,7 @@ int evo_controller_speaker_is_phone_active(void) { return 0; }
 int sceAudioOutOutput(int handle, const void *ptr)
 {
     size_t bytes = sizeof(int16_t) * evo_audio_channels * AUDIO_BLOCK_SAMPLES;
-    if (ptr != audio_queue[evo_audio_queue_state_read_index(&g_audio_q)].data) {
+    if (ptr == emergency_pcm) {
         usleep(100);
         return 0;
     }

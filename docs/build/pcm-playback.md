@@ -43,8 +43,8 @@ The mock rejects three submissions and checks the retry, reopen count,
 tail padding and media count. The test drives FFmpeg directly, leaving
 console demux, controller, native decoder and physical output untested.
 
-For a development-only silence check, add `-DEVO_DIAG_ZERO_PCM` to
-`EXTRA_CFLAGS` when packaging. This replaces the first 480000 accepted
+For a development-only silence check, pass `--diag-zero-pcm` to
+`scripts/package-app.sh`. This replaces the first 480000 accepted
 PCM frames with zeros while retaining the same open port and timeline.
 Compare with the ordinary build on the same input and route. Do not use
 the diagnostic package for distribution.
