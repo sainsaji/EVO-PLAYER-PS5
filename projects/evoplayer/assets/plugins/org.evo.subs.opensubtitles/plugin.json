@@ -1,0 +1,11 @@
+{
+  "id": "org.evo.subs.opensubtitles",
+  "name": "OpenSubtitles",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "EVO Player",
+  "description": "Subtitles from opensubtitles.com in SEARCH ONLINE, matched by file hash when it can. Needs your API key and account in Settings; the plugin never sees them.",
+  "kinds": ["subtitles"],
+  "permissions": ["network:api.opensubtitles.com", "network:*.opensubtitles.com", "network:*.opensubtitles.org"],
+  "license": "GPL-3.0-or-later"
+}

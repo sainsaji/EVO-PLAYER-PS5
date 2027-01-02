@@ -1,5 +1,6 @@
 #include "evo/screens/ProviderHostScreen.hpp"
 #include "evo/HomePrefs.hpp"
+#include "evo_plugin.h"   /* #401 native plugin switches */
 #include "evo_provider.h"
 #include "evo/screens/LaunchScreen.hpp"
 #include "evo_features.h"
@@ -65,7 +66,8 @@ void rebuildLibrary() {
         } else if (shortcut == kShortcutAbout) {
             add(about);
         } else if (const auto* target = homeShortcutProvider(shortcut)) {
-            if (evo_provider_find(target->provider) && evo_provider_is_enabled(target->provider))
+            if (evo_provider_find(target->provider) && evo_provider_is_enabled(target->provider) &&
+                evo_plugins_native_on(target->provider))
                 add({target->label, target->detail, target->icon, LIB_PROVIDER, target->provider});
         }
     }

@@ -1031,7 +1031,9 @@ int buildPluginDefs(SettingDef* d) {
             std::snprintf(s_pluginDetail[i], sizeof s_pluginDetail[i], "%s%s", why, p.error);
         else
             std::snprintf(s_pluginDetail[i], sizeof s_pluginDetail[i], "v%s%s%s%s", p.version,
-                          p.builtin ? "  -  BUILT-IN" : "", p.author[0] ? "  -  " : "", p.author);
+                          p.native ? "  -  BUILT-IN, NATIVE" : p.updated ? "  -  BUILT-IN, UPDATED"
+                          : p.builtin ? "  -  BUILT-IN" : "",
+                          p.author[0] ? "  -  " : "", p.author);
         SettingDef e{};
         e.key = static_cast<SettingKey>(static_cast<int>(SettingKey::PluginFirst) + i);
         e.title = p.name;

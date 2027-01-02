@@ -103,6 +103,7 @@ UI_SRCS := \
     ui/src/qrcodegen.c
 
 MEDIA_SRCS := \
+    media/src/evo_audio_dsp.c \
     media/src/evo_anime_detect.c \
     media/src/prospero_thumbnail.c \
     media/src/evo_textreader.c \
@@ -207,6 +208,8 @@ ADDON_SRCS := \
     addons/src/evo_plugin_playback.c \
     addons/src/evo_plugin_market.c \
     addons/src/evo_plugin_meta.c \
+    addons/src/evo_plugin_theme.c \
+    addons/src/evo_plugin_audio.c \
     $(LUA_SRCS)
 
 # QuickJS-NG v0.17.0 amalgamation (MIT), unchanged: third-party code, so no

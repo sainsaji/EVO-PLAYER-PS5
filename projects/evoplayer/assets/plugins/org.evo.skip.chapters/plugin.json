@@ -1,0 +1,11 @@
+{
+  "id": "org.evo.skip.chapters",
+  "name": "Skip From Chapters",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "EVO Player",
+  "description": "Skip intro and credits in any file whose chapters are named Intro, Opening, OP, Recap, Credits, Ending, ED or Outro.",
+  "kinds": ["skip"],
+  "permissions": [],
+  "license": "GPL-3.0-or-later"
+}

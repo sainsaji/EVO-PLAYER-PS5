@@ -1,0 +1,11 @@
+{
+  "id": "org.evo.subs.podnapisi",
+  "name": "Podnapisi",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "EVO Player",
+  "description": "Subtitles from podnapisi.net in SEARCH ONLINE. No account or key needed.",
+  "kinds": ["subtitles"],
+  "permissions": ["network:www.podnapisi.net", "network:podnapisi.net"],
+  "license": "GPL-3.0-or-later"
+}

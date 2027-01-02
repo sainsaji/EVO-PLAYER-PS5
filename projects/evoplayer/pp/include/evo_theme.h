@@ -113,6 +113,25 @@ void evo_theme_init(void);
  */
 void evo_theme_reset(void);
 
+/* #399 theme plugins (addons/src/evo_plugin_theme.c).
+ * apply_kv: one theme.json / .theme key onto t: 1 applied, 0 a bad value (the
+ * old one stays), -1 not a theme key. default: MIDNIGHT, the base. */
+int  evo_theme_apply_kv(evo_theme *t, const char *key, const char *val);
+void evo_theme_default(evo_theme *out);
+/* Replaces the plugin themes (ids[i] = the plugin's id). The list is rebuilt:
+ * MIDNIGHT, plugin themes, .theme files. Returns 1 when the active theme went
+ * away and MIDNIGHT took over. */
+int  evo_theme_set_plugin_themes(const evo_theme *themes, const char (*ids)[96], int n);
+/* The plugin id of entry `index`, NULL for MIDNIGHT or a .theme file. */
+const char *evo_theme_plugin_id(int index);
+/* The active entry, writable (a theme plugin's Lua adjusting colours); call
+ * evo_theme_touch() after changing it. */
+evo_theme *evo_theme_current_mut(void);
+void evo_theme_touch(void);
+/* Bumped whenever the active theme's values may have changed: the UI re-pushes
+ * colours (and the kit reloads icons a theme plugin replaces). */
+unsigned evo_theme_revision(void);
+
 #ifdef __cplusplus
 }
 #endif

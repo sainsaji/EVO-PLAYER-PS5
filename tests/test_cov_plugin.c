@@ -6,6 +6,10 @@
 #include "evo_plugin.h"
 #include "evo_plugin_source.h"
 #include "evo_plugin_market.h"
+#include "cJSON.h"
+#include "evo_theme.h"
+#include "evo_audio_dsp.h"
+#include <math.h>
 
 #include <zlib.h>
 
@@ -64,7 +68,7 @@ static void fake_toast(const char *title, const char *msg)
     snprintf(g_last_toast, sizeof g_last_toast, "%s|%s", title, msg);
 }
 
-static const evo_plugin_ops_t kOps = {fake_http, fake_log, fake_toast, "0.14.0"};
+static const evo_plugin_ops_t kOps = {fake_http, fake_log, fake_toast, "0.14.0", NULL};
 
 static const char *kGoodManifest =
     "{\"id\":\"org.evo.hello\",\"name\":\"Hello\",\"version\":\"1.2.3\",\"api\":1,"
@@ -729,6 +733,7 @@ static void t_skip_watcher(void)
                 strstr(g_sk_args, "\"path\":\"evo://jellyfin/abc\"") && strstr(g_sk_args, "\"duration\":1500"),
                 g_sk_args);
     TEST_ASSERT(evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, &gen0) == 0, "no marks before an answer");
+    TEST_ASSERT(strcmp(evo_plugin_skip_owner(), "evo://jellyfin/abc") == 0, "owner = the media path");
 
     /* two plugins answer; one has nothing */
     g_sk_cb(1, "[{\"kind\":\"intro\",\"start\":60,\"stop\":150}]", NULL, g_sk_user);
@@ -754,6 +759,7 @@ static void t_skip_watcher(void)
     TEST_ASSERT(evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, &gen) == 0, "late answer for an old file kept");
     g_sk_cb(1, "[{\"kind\":\"credits\",\"start\":-60}]", NULL, g_sk_user);
     TEST_ASSERT(evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, &gen) == 1 && m[0].start_sec == 1440.0, "current answer");
+    TEST_ASSERT(strcmp(evo_plugin_skip_owner(), "evo://jellyfin/ghi") == 0, "owner follows the file");
 
     /* live streams are never asked; stopping clears */
     pb.active = 0;
@@ -1295,6 +1301,584 @@ static void t_metadata(void)
     TEST_PASS();
 }
 
+/* ---- #402 audio DSP and the audio kind ---- */
+
+/* sine of `hz` at amplitude amp (0..1) on channel ch of an interleaved block */
+static void sine(int16_t *b, int frames, int chans, int ch, float hz, float amp)
+{
+    for (int f = 0; f < frames; ++f)
+        b[f * chans + ch] = (int16_t)(amp * 32767.0f * sinf(2.0f * 3.14159265f * hz * (float)f / 48000.0f));
+}
+static int peak_of(const int16_t *b, int frames, int chans, int ch, int from)
+{
+    int p = 0;
+    for (int f = from; f < frames; ++f) { int a = b[f * chans + ch]; if (a < 0) a = -a; if (a > p) p = a; }
+    return p;
+}
+
+static void t_audio_dsp(void)
+{
+    TEST_START("audio: DSP bypass, dialogue, EQ, night mode, limiter");
+    enum { N = 9600 };
+    static int16_t a[N * 8], b[N * 8];
+    evo_audio_dsp_set(NULL);
+    evo_audio_dsp_reset();
+    for (int i = 0; i < N * 8; ++i) a[i] = (int16_t)((i * 7919) % 60000 - 30000);
+    memcpy(b, a, sizeof a);
+    evo_audio_dsp_process(b, N, 8, 48000);
+    TEST_ASSERT(memcmp(a, b, sizeof a) == 0 && !evo_audio_dsp_active(), "off = bit-identical");
+    evo_audio_dsp_params_t z = {0, 0, 0, 0, 0};
+    evo_audio_dsp_set(&z);
+    memcpy(b, a, sizeof a);
+    evo_audio_dsp_process(b, N, 8, 48000);
+    TEST_ASSERT(memcmp(a, b, sizeof a) == 0, "all-neutral = bit-identical");
+
+    /* dialogue +6 dB on 7.1: the centre doubles, the fronts stay */
+    memset(a, 0, sizeof a);
+    sine(a, N, 8, 0, 440, 0.1f);
+    sine(a, N, 8, 2, 440, 0.1f);
+    evo_audio_dsp_params_t d = {0, 6.0f, 0, 0, 0};
+    evo_audio_dsp_set(&d);
+    TEST_ASSERT(evo_audio_dsp_active(), "active");
+    evo_audio_dsp_process(a, N, 8, 48000);
+    const int pc = peak_of(a, N, 8, 2, 0), pl = peak_of(a, N, 8, 0, 0);
+    TEST_ASSERT(pc > 6200 && pc < 6800 && pl > 3200 && pl < 3350, "centre +6 dB, left unchanged");
+
+    /* stereo dialogue: speech band up, 60 Hz hum nearly unchanged */
+    evo_audio_dsp_reset();
+    static int16_t s[N * 2], h[N * 2];
+    memset(s, 0, sizeof s); memset(h, 0, sizeof h);
+    sine(s, N, 2, 0, 1500, 0.1f); sine(s, N, 2, 1, 1500, 0.1f);
+    sine(h, N, 2, 0, 60, 0.1f);   sine(h, N, 2, 1, 60, 0.1f);
+    evo_audio_dsp_process(s, N, 2, 48000);
+    evo_audio_dsp_reset();
+    evo_audio_dsp_process(h, N, 2, 48000);
+    TEST_ASSERT(peak_of(s, N, 2, 0, N / 2) > 5500 && peak_of(h, N, 2, 0, N / 2) < 3700, "speech band lifted, hum not");
+
+    /* EQ bass +6: 50 Hz up ~2x, 5 kHz unchanged */
+    evo_audio_dsp_params_t e = {0, 0, 6.0f, 0, 0};
+    evo_audio_dsp_set(&e);
+    evo_audio_dsp_reset();
+    memset(s, 0, sizeof s); memset(h, 0, sizeof h);
+    sine(s, N, 2, 0, 50, 0.1f);
+    sine(h, N, 2, 0, 5000, 0.1f);
+    evo_audio_dsp_process(s, N, 2, 48000);
+    evo_audio_dsp_reset();
+    evo_audio_dsp_process(h, N, 2, 48000);
+    TEST_ASSERT(peak_of(s, N, 2, 0, N / 2) > 5600 && peak_of(h, N, 2, 0, N / 2) < 3500, "bass shelf");
+
+    /* night mode: a loud passage is pulled down more than a quiet one */
+    evo_audio_dsp_params_t nm = {100, 0, 0, 0, 0};
+    evo_audio_dsp_set(&nm);
+    evo_audio_dsp_reset();
+    memset(s, 0, sizeof s); memset(h, 0, sizeof h);
+    sine(s, N, 2, 0, 440, 0.9f);    /* loud */
+    sine(h, N, 2, 0, 440, 0.02f);   /* quiet */
+    evo_audio_dsp_process(s, N, 2, 48000);
+    evo_audio_dsp_reset();
+    evo_audio_dsp_process(h, N, 2, 48000);
+    const double loud = peak_of(s, N, 2, 0, N / 2) / (0.9 * 32767.0), quiet = peak_of(h, N, 2, 0, N / 2) / (0.02 * 32767.0);
+    TEST_ASSERT(loud < 0.5 && quiet > 1.5, "compressed: loud down, quiet up (makeup)");
+
+    /* a full-scale signal plus +12 dB never wraps */
+    evo_audio_dsp_params_t hot = {0, 12.0f, 12.0f, 12.0f, 12.0f};
+    evo_audio_dsp_set(&hot);
+    evo_audio_dsp_reset();
+    for (int i = 0; i < N * 2; ++i) s[i] = (i & 1) ? 32767 : -32768;
+    evo_audio_dsp_process(s, N, 2, 48000);
+    int wrapped = 0;
+    for (int i = 2; i < N * 2; i += 2) wrapped |= (s[i] > 0);   /* left stays negative */
+    TEST_ASSERT(!wrapped, "no wraparound");
+    evo_audio_dsp_params_t big = {500, 40.0f, -40.0f, 0, 99.0f}, got;
+    evo_audio_dsp_set(&big);
+    evo_audio_dsp_get(&got);
+    TEST_ASSERT(got.night == 100 && got.dialogue_db == 12.0f && got.bass_db == -12.0f && got.treble_db == 12.0f, "clamped");
+    evo_audio_dsp_set(NULL);
+    TEST_PASS();
+}
+
+static int cond_audio_up(void) { return state_of("org.x.snd") == EVO_PLUGIN_STATE_RUNNING; }
+
+static void t_audio_kind(void)
+{
+    TEST_START("audio: presets parse, pick, restore, plugin off");
+    evo_plugin_audio_preset_t p[8];
+    int n = evo_plugin_audio_parse("[{\"id\":\"n\",\"label\":\"Night\",\"night\":70,\"dialogue\":4},"
+                                   "{\"label\":\"no id\"},{\"id\":\"b\",\"label\":\"Bass\",\"bass\":6,\"detail\":\"d\"},5]", p, 8);
+    TEST_ASSERT(n == 2 && p[0].night == 70 && p[0].dialogue_db == 4.0f && p[1].bass_db == 6.0f &&
+                strcmp(p[1].detail, "d") == 0, "parse");
+    TEST_ASSERT(evo_plugin_audio_parse("nope", p, 8) == 0 && evo_plugin_audio_parse("{}", p, 8) == 0, "junk");
+
+    system("rm -rf " ROOT);
+    mkdir(ROOT, 0777);
+    make_plugin("org.x.snd", "{\"id\":\"org.x.snd\",\"name\":\"Snd\",\"version\":\"1.0.0\",\"api\":1,\"kinds\":[\"audio\"]}",
+                "function presets(m) return {{id='v', label='Voices', dialogue=8}} end");
+    evo_plugin_audio_reset_for_test();
+    evo_plugins_set_root_for_test(ROOT, "0.14.5");
+    evo_plugins_init(&kOps);
+    TEST_ASSERT(wait_for(cond_audio_up, 3000), "running");
+    evo_plugin_audio_tick();
+    TEST_ASSERT(!evo_audio_dsp_active(), "nothing picked: off");
+
+    evo_plugin_audio_preset_t v = {"v", "Voices", "", 0, 8.0f, 0, 0, 0};
+    evo_plugin_audio_choose("org.x.snd", &v);
+    char pl[96], ps[64];
+    TEST_ASSERT(evo_audio_dsp_active() && evo_plugin_audio_current(pl, sizeof pl, ps, sizeof ps) &&
+                strcmp(pl, "org.x.snd") == 0 && strcmp(ps, "v") == 0, "picked");
+    FILE *f = fopen(ROOT "/.audio", "rb");
+    TEST_ASSERT(f != NULL, ".audio saved");
+    if (f) fclose(f);
+
+    /* a new session: the pick is applied again once the plugin runs */
+    evo_plugins_shutdown();
+    evo_plugin_audio_reset_for_test();
+    evo_plugins_init(&kOps);
+    TEST_ASSERT(wait_for(cond_audio_up, 3000), "running again");
+    for (int t = 0; t < 600 && !evo_audio_dsp_active(); ++t) { evo_plugin_audio_tick(); evo_plugins_poll(); usleep(5000); }
+    evo_audio_dsp_params_t cur;
+    evo_audio_dsp_get(&cur);
+    TEST_ASSERT(evo_audio_dsp_active() && cur.dialogue_db == 8.0f, "restored from presets()");
+
+    /* switched off: the effect goes */
+    TEST_ASSERT(evo_plugins_set_enabled("org.x.snd", 0) == 0, "off");
+    evo_plugin_audio_tick();
+    TEST_ASSERT(!evo_audio_dsp_active(), "effect gone with the plugin");
+    evo_plugins_set_enabled("org.x.snd", 1);
+    evo_plugin_audio_choose(NULL, NULL);
+    TEST_ASSERT(!evo_audio_dsp_active() && !evo_plugin_audio_current(NULL, 0, NULL, 0), "effects off");
+    f = fopen(ROOT "/.audio", "rb");
+    TEST_ASSERT(f == NULL, ".audio removed");
+    evo_plugins_shutdown();
+    usleep(50000);
+    evo_plugin_audio_reset_for_test();
+    TEST_PASS();
+}
+
+/* ---- #399 theme plugins ---- */
+
+static int cond_nomain_failed(void) { return state_of("org.x.nomain") == EVO_PLUGIN_STATE_FAILED; }
+
+static int cond_themes_up(void)
+{
+    return state_of("org.evo.theme.ember") == EVO_PLUGIN_STATE_RUNNING &&
+           state_of("org.x.lit") == EVO_PLUGIN_STATE_RUNNING;
+}
+
+static void t_themes(void)
+{
+    TEST_START("plugin: theme plugins fill the theme list, live");
+    system("rm -rf " ROOT);
+    mkdir(ROOT, 0777);
+    /* the real built-in Ember, as an installed copy */
+    char root[600], cmd[1400];
+    snprintf(root, sizeof root, "%s", __FILE__);
+    char *cut = strstr(root, "/tests/test_cov_plugin.c");
+    TEST_ASSERT(cut, "repo root");
+    *cut = 0;
+    snprintf(cmd, sizeof cmd, "cp -r '%s/projects/evoplayer/assets/plugins/org.evo.theme.ember' " ROOT "/", root);
+    TEST_ASSERT(system(cmd) == 0, "copy ember");
+    /* a theme with Lua and its own icon; a broken one; a non-theme without main.lua */
+    make_plugin("org.x.lit", "{\"id\":\"org.x.lit\",\"name\":\"Lit\",\"version\":\"1.0.0\",\"api\":1,\"kinds\":[\"theme\"]}",
+                "function theme(ctx) if ctx.hour ~= nil then return {accent = '#FF0000', name = 'HIJACK'} end end");
+    write_file(ROOT "/org.x.lit/theme.json", "{\"accent\":\"#00FF00\",\"radius\":20}");
+    mkdir(ROOT "/org.x.lit/icons", 0777);
+    write_file(ROOT "/org.x.lit/icons/icon_home.png", "PNGDATA");
+    make_plugin("org.x.broken", "{\"id\":\"org.x.broken\",\"name\":\"Broken\",\"version\":\"1.0.0\",\"api\":1,\"kinds\":[\"theme\"]}", NULL);
+    write_file(ROOT "/org.x.broken/theme.json", "not json");
+    make_plugin("org.x.nomain", "{\"id\":\"org.x.nomain\",\"name\":\"NoMain\",\"version\":\"1.0.0\",\"api\":1,\"kinds\":[\"events\"]}", NULL);
+
+    evo_theme_reset();
+    evo_plugins_set_root_for_test(ROOT, "0.14.5");
+    evo_plugins_init(&kOps);
+    TEST_ASSERT(wait_for(cond_themes_up, 3000), "themes running");
+    TEST_ASSERT(state_of("org.x.broken") == EVO_PLUGIN_STATE_RUNNING, "a data-only theme runs with no worker");
+    TEST_ASSERT(wait_for(cond_nomain_failed, 3000), "a non-theme without main.lua fails");
+    char *buf = NULL;
+    size_t len = 0;
+    TEST_ASSERT(evo_plugins_read_file("org.x.lit", "theme.json", &buf, &len, 4096) == 0 && len > 10, "read_file");
+    free(buf);
+    TEST_ASSERT(evo_plugins_read_file("org.x.lit", "../org.x.broken/theme.json", &buf, &len, 4096) != 0 &&
+                evo_plugins_read_file("org.x.lit", "/etc/passwd", &buf, &len, 4096) != 0, "no way out of the folder");
+
+    evo_plugin_theme_tick(1000);
+    TEST_ASSERT(evo_theme_count() == 3, "MIDNIGHT, EMBER, LIT; the broken one left out");
+    TEST_ASSERT(evo_theme_set_by_name("EMBER") == 1 && evo_theme_current()->accent == EVO_RGBA(0xFF, 0xA5, 0x28, 255) &&
+                evo_theme_current()->radius == 14, "Ember's values");
+    TEST_ASSERT(!evo_plugin_theme_asset("icons/icon_home.png", &buf, &len), "Ember replaces no icon");
+
+    /* the Lua theme: theme.json first, then theme(ctx) recolours it (the name stays) */
+    TEST_ASSERT(evo_theme_set_by_name("LIT") == 2 && evo_theme_current()->accent == EVO_RGBA(0, 0xFF, 0, 255) &&
+                evo_theme_current()->radius == 20, "theme.json");
+    TEST_ASSERT(evo_plugin_theme_asset("icons/icon_home.png", &buf, &len) && len == 7 && memcmp(buf, "PNGDATA", 7) == 0,
+                "its own icon");
+    free(buf);
+    const unsigned rev = evo_theme_revision();
+    evo_plugin_theme_tick(2000);                      /* asks theme(ctx) */
+    for (int t = 0; t < 600 && evo_theme_revision() == rev; ++t) { evo_plugins_poll(); usleep(5000); }
+    TEST_ASSERT(evo_theme_current()->accent == EVO_RGBA(0xFF, 0, 0, 255), "theme(ctx) colours");
+    TEST_ASSERT(strcmp(evo_theme_current()->name, "LIT") == 0, "the name cannot be changed");
+
+    /* switched off while active: MIDNIGHT; on again: back */
+    TEST_ASSERT(evo_plugins_set_enabled("org.x.lit", 0) == 0, "off");
+    evo_plugin_theme_tick(3000);
+    TEST_ASSERT(evo_theme_index() == 0 && evo_theme_count() == 2, "fell back to MIDNIGHT");
+    TEST_ASSERT(evo_plugins_set_enabled("org.x.lit", 1) == 0, "on");
+    TEST_ASSERT(wait_for(cond_themes_up, 3000), "running again");
+    evo_plugin_theme_tick(4000);
+    TEST_ASSERT(strcmp(evo_theme_current()->name, "LIT") == 0, "the choice comes back");
+    evo_plugins_shutdown();
+    usleep(50000);
+    evo_theme_reset();
+    TEST_PASS();
+}
+
+/* ---- #401 native built-ins: C providers listed with a switch ---- */
+
+static void t_native(void)
+{
+    TEST_START("plugin: native built-in lists and switches a provider");
+    evo_plugins_shutdown();             /* clean start even if a test before failed mid-way */
+    system("rm -rf " ROOT);
+    mkdir(ROOT, 0777);
+    TEST_ASSERT(evo_plugins_add_native("xtream", "Xtream", "Xtream support", "../icons/icon_tv.png") == 0, "add");
+    TEST_ASSERT(evo_plugins_add_native("xtream", "Xtream", "", NULL) != 0, "twice");
+    TEST_ASSERT(evo_plugins_native_on("xtream") == 1, "before init: on");
+    evo_plugins_set_root_for_test(ROOT, "0.14.5");
+    evo_plugins_init(&kOps);
+    evo_plugin_info_t info;
+    int found = 0;
+    for (int i = 0; i < evo_plugins_count(); ++i)
+        if (evo_plugins_info(i, &info) == 0 && strcmp(info.id, "org.evo.provider.xtream") == 0) { found = 1; break; }
+    TEST_ASSERT(found && info.native && info.builtin && info.enabled, "listed, on");
+    TEST_ASSERT(info.state == EVO_PLUGIN_STATE_RUNNING && strcmp(info.version, "0.14.5") == 0, "running, EVO's version");
+    TEST_ASSERT(strcmp(info.icon_path, "../icons/icon_tv.png") == 0, "icon");
+    TEST_ASSERT(evo_plugins_call("org.evo.provider.xtream", "x", NULL, on_result, NULL) != 0, "no calls to a native");
+    TEST_ASSERT(evo_plugins_native_on("xtream") && evo_plugins_native_on("plex"), "on; unlisted counts as on");
+    TEST_ASSERT(evo_plugins_set_enabled("org.evo.provider.xtream", 0) == 0 && !evo_plugins_native_on("xtream"), "off");
+    TEST_ASSERT(state_of("org.evo.provider.xtream") == EVO_PLUGIN_STATE_OFF, "off state");
+    evo_plugins_shutdown();
+    evo_plugins_init(&kOps);
+    TEST_ASSERT(!evo_plugins_native_on("xtream"), "off after restart");
+    TEST_ASSERT(evo_plugins_set_enabled("org.evo.provider.xtream", 1) == 0 && evo_plugins_native_on("xtream") &&
+                state_of("org.evo.provider.xtream") == EVO_PLUGIN_STATE_RUNNING, "back on");
+    TEST_ASSERT(evo_plugins_forget("org.evo.provider.xtream") != 0 && state_of("org.evo.provider.xtream") >= 0, "a native cannot be forgotten");
+    evo_plugins_shutdown();
+    usleep(50000);
+    TEST_PASS();
+}
+
+/* ---- #401 built-in plugins' own rules, run from assets/plugins/ ---- */
+
+/* Loads projects/evoplayer/assets/plugins/<id>/ (manifest + main.lua) into a VM. */
+static evo_plugin_vm_t *builtin_vm(const char *id, char *err)
+{
+    char root[600], path[800];
+    snprintf(root, sizeof root, "%s", __FILE__);                 /* <repo>/tests/test_cov_plugin.c */
+    char *cut = strstr(root, "/tests/test_cov_plugin.c");
+    if (!cut) { snprintf(err, 192, "no repo root"); return NULL; }
+    *cut = 0;
+    char *files[2] = {NULL, NULL};
+    const char *names[2] = {"plugin.json", "main.lua"};
+    for (int i = 0; i < 2; ++i) {
+        snprintf(path, sizeof path, "%s/projects/evoplayer/assets/plugins/%s/%s", root, id, names[i]);
+        FILE *f = fopen(path, "rb");
+        if (!f) { snprintf(err, 192, "missing %s", path); free(files[0]); return NULL; }
+        files[i] = (char *)calloc(1, 256 * 1024);
+        fread(files[i], 1, 256 * 1024 - 1, f);
+        fclose(f);
+    }
+    evo_plugin_manifest_t m;
+    evo_plugin_vm_t *vm = NULL;
+    if (evo_plugin_manifest_parse(files[0], "0.14.5", &m, err, 160) == 0) {
+        vm = evo_plugin_vm_new(&m, NULL, NULL, NULL, &kOps);
+        if (vm && evo_plugin_vm_load(vm, files[1], strlen(files[1]), err, 192) != EVO_PLUGIN_OK) {
+            evo_plugin_vm_free(vm);
+            vm = NULL;
+        }
+    }
+    free(files[0]);
+    free(files[1]);
+    return vm;
+}
+
+static void t_builtin_episodes(void)
+{
+    TEST_START("plugin: built-in Episode Names reads names");
+    char err[192] = "";
+    evo_plugin_vm_t *vm = builtin_vm("org.evo.playback.episodes", err);
+    TEST_ASSERT(vm, err);
+    char *out = NULL;
+    int rc = evo_plugin_vm_call(vm, "episodes",
+        "[[\"Show.S01E02.mkv\",\"Show S01.E03 x264.mkv\",\"Show.S01E01E02.mkv\",\"Show.S01E01-E02.mkv\","
+        "\"Show 1x02.mkv\",\"Movie.1920x1080.mkv\",\"Show.x264.mkv\",\"The Show Season 1 Episode 12.mkv\","
+        "\"Operation.2019.mkv\",\"show.s2e5.avi\",\"Show.S12345E01.mkv\",\"Show 1x2.mkv\"]]",
+        &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out, err);
+    const char *want =
+        "[{\"season\":1,\"episode\":2,\"show\":\"show\"},{\"season\":1,\"episode\":3,\"show\":\"show\"},"
+        "{\"season\":1,\"episode\":2,\"show\":\"show\"},{\"season\":1,\"episode\":2,\"show\":\"show\"},"
+        "{\"season\":1,\"episode\":2,\"show\":\"show\"},false,false,"
+        "{\"season\":1,\"episode\":12,\"show\":\"theshow\"},false,"
+        "{\"season\":2,\"episode\":5,\"show\":\"show\"},false,false]";
+    /* key order in a Lua table is not fixed: compare entry by entry */
+    cJSON *got = cJSON_Parse(out), *exp = cJSON_Parse(want);
+    int same = got && exp && cJSON_GetArraySize(got) == cJSON_GetArraySize(exp);
+    for (int i = 0; same && i < cJSON_GetArraySize(exp); ++i) {
+        cJSON *g = cJSON_GetArrayItem(got, i), *e = cJSON_GetArrayItem(exp, i);
+        if (cJSON_IsFalse(e)) { same = cJSON_IsFalse(g); continue; }
+        same = cJSON_IsObject(g) &&
+               cJSON_GetObjectItem(g, "season")->valueint == cJSON_GetObjectItem(e, "season")->valueint &&
+               cJSON_GetObjectItem(g, "episode")->valueint == cJSON_GetObjectItem(e, "episode")->valueint &&
+               strcmp(cJSON_GetObjectItem(g, "show")->valuestring, cJSON_GetObjectItem(e, "show")->valuestring) == 0;
+    }
+    cJSON_Delete(got);
+    cJSON_Delete(exp);
+    TEST_ASSERT(same, out);
+    free(out);
+    rc = evo_plugin_vm_call(vm, "season_folders",
+        "[[\"Season 02\",\"Series 2\",\"S2\",\"Season02\",\"Specials\",\"S2E1\",\"Show\",\"season_10\"]]",
+        &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strcmp(out, "[2,2,2,2,false,false,false,10]") == 0, out ? out : err);
+    free(out);
+    evo_plugin_vm_free(vm);
+    TEST_PASS();
+}
+
+static void t_builtin_chapters(void)
+{
+    TEST_START("plugin: built-in Skip From Chapters marks");
+    char err[192] = "";
+    evo_plugin_vm_t *vm = builtin_vm("org.evo.skip.chapters", err);
+    TEST_ASSERT(vm, err);
+    char *out = NULL;
+    int rc = evo_plugin_vm_call(vm, "markers",
+        "[{\"duration\":1500,\"chapters\":[{\"title\":\"Recap\",\"start\":0},{\"title\":\"OP\",\"start\":60},"
+        "{\"title\":\"Operation Part A\",\"start\":150},{\"title\":\"Opening\",\"start\":300},"
+        "{\"title\":\"Scene\",\"start\":1000},{\"title\":\"Ending Credits\",\"start\":1400},"
+        "{\"title\":\"Preview\",\"start\":1498}]}]",
+        &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out, err);
+    evo_plugin_skip_mark_t mk[8];
+    const int n = evo_plugin_skip_parse(out, 1500, mk, 8);
+    /* Recap 0-60 and OP 60-150 are intros; "Operation" is not a word match;
+     * "Opening" 300-1000 is 700 s: a scene; credits 1400-1498; Preview too short? no: not a keyword */
+    TEST_ASSERT(n == 3, out);
+    TEST_ASSERT(mk[0].kind == 1 && mk[0].start_sec == 0 && mk[0].end_sec == 60, "recap");
+    TEST_ASSERT(mk[1].kind == 1 && mk[1].start_sec == 60 && mk[1].end_sec == 150, "op");
+    TEST_ASSERT(mk[2].kind == 2 && mk[2].start_sec == 1400 && mk[2].end_sec == 1498, "credits");
+    free(out);
+    rc = evo_plugin_vm_call(vm, "markers", "[{\"duration\":100}]", &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strcmp(out, "{}") == 0, out ? out : err);
+    free(out);
+    evo_plugin_vm_free(vm);
+    TEST_PASS();
+}
+
+/* ---- #401 evo.secret: placeholders, fixed hosts, scrubbed replies ---- */
+
+static char g_sec_req[1024];
+static int  g_sec_401s, g_sec_refreshes, g_sec_token_n;
+
+/* Echoes the request (URL and headers) back as the body, like a site that
+ * repeats what it was sent; 401 while g_sec_401s > 0 for Bearer requests. */
+static int sec_http(const char *method, const char *url, const char *body, const char **headers,
+                    int nh, char **out, size_t *out_len, int *status)
+{
+    (void)method;
+    snprintf(g_sec_req, sizeof g_sec_req, "%s|%s", url, body ? body : "");
+    int bearer = 0;
+    for (int i = 0; i < nh; ++i) {
+        strncat(g_sec_req, "|", sizeof g_sec_req - strlen(g_sec_req) - 1);
+        strncat(g_sec_req, headers[i], sizeof g_sec_req - strlen(g_sec_req) - 1);
+        bearer |= strncmp(headers[i], "Authorization: Bearer", 21) == 0;
+    }
+    *status = 200;
+    if (bearer && g_sec_401s > 0) { --g_sec_401s; *status = 401; }
+    *out = strdup(g_sec_req);
+    *out_len = strlen(g_sec_req);
+    return 0;
+}
+
+static int sec_secret(const char *name, int mode, char *out, size_t cap)
+{
+    const char *v = NULL;
+    if (strcmp(name, "subdl.api_key") == 0) v = "SDKEY123";
+    if (strcmp(name, "opensubtitles.api_key") == 0) v = "OSKEY456";
+    if (strcmp(name, "opensubtitles.token") == 0) {
+        if (mode == EVO_SECRET_REFRESH) { ++g_sec_refreshes; ++g_sec_token_n; }
+        v = g_sec_token_n ? "TOKEN-B" : "TOKEN-A";
+    }
+    if (!v) return -1;
+    if (mode != EVO_SECRET_CHECK) snprintf(out, cap, "%s", v);
+    return 0;
+}
+
+static void t_secrets(void)
+{
+    TEST_START("plugin: evo.secret never shows a key to the plugin");
+    const char *man =
+        "{\"id\":\"org.evo.sec\",\"name\":\"Sec\",\"version\":\"1.0.0\",\"api\":1,"
+        "\"permissions\":[\"network:api.subdl.com\",\"network:api.opensubtitles.com\",\"network:evil.example\"]}";
+    evo_plugin_manifest_t m;
+    char err[192] = "";
+    TEST_ASSERT(evo_plugin_manifest_parse(man, "0.14.0", &m, err, sizeof err) == 0, err);
+    const evo_plugin_ops_t ops = {sec_http, fake_log, fake_toast, "0.14.0", sec_secret};
+    evo_plugin_vm_t *vm = evo_plugin_vm_new(&m, NULL, NULL, NULL, &ops);
+    TEST_ASSERT(vm, "vm");
+    const char *code =
+        "function get(u, name, hdr)\n"
+        "  local s = evo.secret(name)\n"
+        "  if not s then return 'NIL' end\n"
+        "  local h = hdr and {[hdr] = s} or nil\n"
+        "  local r, e = evo.http.get(u .. (hdr and '' or s), h)\n"
+        "  if not r then return 'ERR ' .. e end\n"
+        "  return s .. ' ' .. r.status .. ' ' .. r.body\n"
+        "end\n"
+        "function token(u)\n"
+        "  local r, e = evo.http.post(u, '{}', {Authorization = 'Bearer ' .. evo.secret('opensubtitles.token')})\n"
+        "  if not r then return 'ERR ' .. e end\n"
+        "  return r.status .. ' ' .. r.body\n"
+        "end\n";
+    int rc = evo_plugin_vm_load(vm, code, strlen(code), err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK, err);
+    char *out = NULL;
+
+    /* the key reaches the site, the plugin sees only the placeholder */
+    rc = evo_plugin_vm_call(vm, "get", "[\"https://api.subdl.com/x?api_key=\",\"subdl.api_key\"]", &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out, err);
+    TEST_ASSERT(strstr(g_sec_req, "api_key=SDKEY123"), g_sec_req);
+    TEST_ASSERT(!strstr(out, "SDKEY123") && strstr(out, "api_key={{evo.secret:subdl.api_key}}"), out);
+    free(out);
+
+    /* in a header, with a host in another case */
+    rc = evo_plugin_vm_call(vm, "get", "[\"https://API.OpenSubtitles.com/s\",\"opensubtitles.api_key\",\"Api-Key\"]",
+                            &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strstr(g_sec_req, "Api-Key: OSKEY456") && !strstr(out, "OSKEY456"), out ? out : err);
+    free(out);
+
+    /* another host, plain http, a look-alike host, user@host: refused before the network */
+    const char *bad[] = {
+        "[\"https://evil.example/?k=\",\"subdl.api_key\"]",
+        "[\"http://api.subdl.com/?k=\",\"subdl.api_key\"]",
+        "[\"https://api.subdl.com.evil.example/?k=\",\"subdl.api_key\"]",
+        "[\"https://api.opensubtitles.com/?k=\",\"subdl.api_key\"]",
+    };
+    for (int i = 0; i < 4; ++i) {
+        g_sec_req[0] = 0;
+        rc = evo_plugin_vm_call(vm, "get", bad[i], &out, err, sizeof err);
+        TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strstr(out, "ERR ") && !g_sec_req[0], out ? out : err);
+        free(out);
+    }
+
+    /* unknown names are nil; a hand-written placeholder for one is refused */
+    rc = evo_plugin_vm_call(vm, "get", "[\"https://api.subdl.com/\",\"trakt.token\"]", &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strcmp(out, "\"NIL\"") == 0, out ? out : err);
+    free(out);
+    TEST_ASSERT(evo_plugin_secret_host("subdl.api_key") && !evo_plugin_secret_host("nope"), "host table");
+
+    /* the token: an expired one (401) is refreshed once and retried */
+    g_sec_401s = 1;
+    rc = evo_plugin_vm_call(vm, "token", "[\"https://api.opensubtitles.com/api/v1/download\"]", &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strncmp(out, "\"200 ", 5) == 0 && g_sec_refreshes == 1, out ? out : err);
+    TEST_ASSERT(strstr(g_sec_req, "Bearer TOKEN-B") && !strstr(out, "TOKEN-"), out);
+    free(out);
+    g_sec_401s = 5;                                  /* still 401 after the refresh: the plugin sees it */
+    rc = evo_plugin_vm_call(vm, "token", "[\"https://api.opensubtitles.com/api/v1/download\"]", &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strncmp(out, "\"401 ", 5) == 0 && g_sec_refreshes == 2, out ? out : err);
+    free(out);
+    g_sec_401s = 0;
+
+    /* no secret source at all: evo.secret is nil */
+    evo_plugin_vm_free(vm);
+    vm = evo_plugin_vm_new(&m, NULL, NULL, NULL, &kOps);
+    rc = evo_plugin_vm_load(vm, code, strlen(code), err, sizeof err);
+    rc = evo_plugin_vm_call(vm, "get", "[\"https://api.subdl.com/\",\"subdl.api_key\"]", &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strcmp(out, "\"NIL\"") == 0, out ? out : err);
+    free(out);
+    evo_plugin_vm_free(vm);
+    TEST_PASS();
+}
+
+/* ---- #401 built-in plugins: a newer installed copy wins, removing it falls back ---- */
+
+static int builtin_info(evo_plugin_info_t *out)
+{
+    for (int i = 0; i < evo_plugins_count(); ++i)
+        if (evo_plugins_info(i, out) == 0 && strcmp(out->id, "org.evo.builtin") == 0) return 1;
+    return 0;
+}
+
+static int call_ping(const char *want)
+{
+    g_cb_count = 0;
+    if (evo_plugins_call("org.evo.builtin", "ping", NULL, on_result, NULL) != 0) return 0;
+    return wait_for(cond_one_cb, 3000) && strcmp(g_cb_json, want) == 0;
+}
+
+static void t_builtin_override(void)
+{
+    TEST_START("plugin: built-in overridden by newer copy, falls back");
+    system("rm -rf " ROOT);
+    mkdir(ROOT, 0777);
+    evo_plugin_info_t info;
+
+    /* an older (same-version) installed copy is ignored */
+    make_plugin("org.evo.builtin",
+                "{\"id\":\"org.evo.builtin\",\"name\":\"Built\",\"version\":\"1.0.0\",\"api\":1}",
+                "function ping() return 'old' end");
+    evo_plugins_set_root_for_test(ROOT, "0.14.0");
+    evo_plugins_init(&kOps);
+    TEST_ASSERT(builtin_info(&info) && info.builtin && !info.updated, "same version kept the built-in");
+    TEST_ASSERT(wait_for(cond_builtin_running, 3000) && call_ping("\"pong\""), "built-in runs");
+    evo_plugins_shutdown();
+
+    /* a newer one replaces it at start, keeping the built-in icon */
+    make_plugin("org.evo.builtin",
+                "{\"id\":\"org.evo.builtin\",\"name\":\"Built\",\"version\":\"1.1.0\",\"api\":1}",
+                "function ping() return 'new' end");
+    write_file(ROOT "/org.evo.builtin/settings.json", "{\"a\":1}");
+    evo_plugins_init(&kOps);
+    TEST_ASSERT(evo_plugins_count() >= 1 && builtin_info(&info), "listed once");
+    int seen = 0;
+    evo_plugin_info_t any;
+    for (int i = 0; i < evo_plugins_count(); ++i)
+        if (evo_plugins_info(i, &any) == 0 && strcmp(any.id, "org.evo.builtin") == 0) ++seen;
+    TEST_ASSERT(seen == 1, "two rows for one id");
+    TEST_ASSERT(info.builtin && info.updated && strcmp(info.version, "1.1.0") == 0, "not updated");
+    TEST_ASSERT(strcmp(info.icon_path, "../icons/icon_sparkles.png") == 0, info.icon_path);
+    TEST_ASSERT(wait_for(cond_builtin_running, 3000) && call_ping("\"new\""), "installed copy runs");
+
+    /* the Marketplace reinstalling the built-in's own version is refused */
+    make_plugin("org.evo.builtin",
+                "{\"id\":\"org.evo.builtin\",\"name\":\"Built\",\"version\":\"1.0.0\",\"api\":1}",
+                "function ping() return 'old' end");
+    char err[160] = "";
+    TEST_ASSERT(evo_plugins_reload("org.evo.builtin", err, sizeof err) != 0 && strstr(err, "built-in"), err);
+
+    /* removing the copy: back to the built-in, settings.json survives */
+    TEST_ASSERT(evo_plugins_forget("org.evo.builtin") == 0, "forget");
+    TEST_ASSERT(evo_market_remove_code(ROOT, "org.evo.builtin") == 0, "remove code");
+    TEST_ASSERT(builtin_info(&info) && info.builtin && !info.updated && strcmp(info.version, "1.0.0") == 0, "not back");
+    TEST_ASSERT(wait_for(cond_builtin_running, 3000) && call_ping("\"pong\""), "built-in after remove");
+    FILE *f = fopen(ROOT "/org.evo.builtin/settings.json", "rb");
+    TEST_ASSERT(f != NULL, "settings.json removed");
+    if (f) fclose(f);
+    f = fopen(ROOT "/org.evo.builtin/plugin.json", "rb");
+    TEST_ASSERT(f == NULL, "plugin.json left");
+    if (f) fclose(f);
+    TEST_ASSERT(evo_plugins_forget("org.evo.builtin") != 0, "a plain built-in cannot be forgotten");
+
+    /* a newer Marketplace install over the running built-in */
+    make_plugin("org.evo.builtin",
+                "{\"id\":\"org.evo.builtin\",\"name\":\"Built\",\"version\":\"2.0.0\",\"api\":1}",
+                "function ping() return 'two' end");
+    TEST_ASSERT(evo_plugins_reload("org.evo.builtin", err, sizeof err) == 0, err);
+    TEST_ASSERT(builtin_info(&info) && info.updated && wait_for(cond_builtin_running, 3000) && call_ping("\"two\""), "reload");
+    evo_plugins_shutdown();
+    usleep(50000);
+    TEST_PASS();
+}
+
 void test_cov_plugin(void)
 {
     printf("\n--- Plugins (#397) ---\n");
@@ -1306,9 +1890,13 @@ void test_cov_plugin(void)
     t_instruction_limit();
     t_memory_limit();
     t_http_permission();
+    t_secrets();
+    t_builtin_episodes();
+    t_builtin_chapters();
     t_json_and_log();
     t_settings_and_require();
     t_registry();
+    t_builtin_override();
     t_events_watcher();
     t_notify_kinds();
     t_skip_parse();
@@ -1322,4 +1910,8 @@ void test_cov_plugin(void)
     t_market_index();
     t_market_install();
     t_metadata();
+    t_audio_dsp();
+    t_audio_kind();
+    t_themes();
+    t_native();             /* last: natives stay registered */
 }

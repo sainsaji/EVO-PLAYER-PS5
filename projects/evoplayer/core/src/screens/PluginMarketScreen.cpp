@@ -205,12 +205,13 @@ void* installWorker(void* arg)
     return nullptr;
 }
 
-struct RemoveJob { std::string id, name; };
+struct RemoveJob { std::string id, name; bool builtin; };
 
 void* removeWorker(void* arg)
 {
     auto* job = static_cast<RemoveJob*>(arg);
-    const bool ok = evo_market_remove(root().c_str(), job->id.c_str()) == 0;
+    const bool ok = (job->builtin ? evo_market_remove_code(root().c_str(), job->id.c_str())
+                                  : evo_market_remove(root().c_str(), job->id.c_str())) == 0;
     evo_boot_log("market: remove %s: %s", job->id.c_str(), ok ? "ok" : "failed");
     pthread_mutex_lock(&g_mu);
     g_jobDone = true;
@@ -235,8 +236,8 @@ bool spawn(void* (*fn)(void*), void* arg)
     return ok;
 }
 
-/* Theme plugins arrive with #399; until then a theme-only plugin cannot run. */
-bool unsupported(const evo_market_entry_t& e) { return std::strcmp(e.kinds, "theme") == 0; }
+/* Every kind installs since #399 (themes). */
+bool unsupported(const evo_market_entry_t& e) { (void)e; return false; }
 
 /* The installed version of id, "" when it is not installed. */
 std::string installedVersion(const char* id)
@@ -245,6 +246,19 @@ std::string installedVersion(const char* id)
     for (int i = 0; i < evo_plugins_count(); ++i)
         if (evo_plugins_info(i, &info) == 0 && std::strcmp(info.id, id) == 0) return info.version;
     return "";
+}
+
+/* #401: 1 when id has a Marketplace copy that Triangle can remove (a plain
+ * built-in has none); *builtin says whether a built-in copy stays behind. */
+bool removable(const char* id, bool* builtin)
+{
+    evo_plugin_info_t info;
+    for (int i = 0; i < evo_plugins_count(); ++i)
+        if (evo_plugins_info(i, &info) == 0 && std::strcmp(info.id, id) == 0) {
+            if (builtin) *builtin = info.builtin != 0;
+            return !info.builtin || info.updated;
+        }
+    return false;
 }
 
 int countUpdates(const std::vector<evo_market_entry_t>& list)
@@ -451,7 +465,12 @@ bool PluginMarketScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t r
     }
     if (pressed & PadButtons::Triangle) {
         evo_boot_log("market: Triangle on %s (installed '%s', busy %d)", cur.id, inst.c_str(), busy ? 1 : 0);
-        if (inst.empty() || busy) { evo_feedback(EVO_FB_BOUNDARY); return true; }
+        bool builtin = false;
+        if (!removable(cur.id, &builtin) || busy) {
+            if (!inst.empty() && !busy) toast(cur.name, "Built into EVO: switch it off in Plugins instead");
+            evo_feedback(EVO_FB_BOUNDARY);
+            return true;
+        }
         const uint64_t now = nowMs();
         if (m_removeArmedIndex != m_selectedIndex || now - m_removeArmedMs > 3000) {
             m_removeArmedIndex = m_selectedIndex;
@@ -465,7 +484,7 @@ bool PluginMarketScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t r
         pthread_mutex_lock(&g_mu);
         g_jobId = cur.id;
         pthread_mutex_unlock(&g_mu);
-        auto* job = new RemoveJob{cur.id, cur.name};
+        auto* job = new RemoveJob{cur.id, cur.name, builtin};
         if (!spawn(removeWorker, job)) {
             delete job;
             pthread_mutex_lock(&g_mu);
@@ -546,7 +565,7 @@ void PluginMarketScreen::render(uint32_t* framebuffer, int width, int height) {
         params.hints[h].glyph_path = "../icons/btn_cross.png";
         params.hints[h++].label = update ? "UPDATE" : "INSTALL";
     }
-    if (total && !curInst.empty()) {
+    if (total && !curInst.empty() && removable(entries[m_selectedIndex].id, nullptr)) {
         params.hints[h].glyph_path = "../icons/btn_triangle.png";
         params.hints[h++].label = "REMOVE";
     }

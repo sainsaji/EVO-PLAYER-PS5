@@ -22,6 +22,8 @@
 #ifndef EVO_WEBSUB_H
 #define EVO_WEBSUB_H
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -35,7 +37,7 @@ typedef struct evo_websub_result {
     char label[EVO_WEBSUB_LABEL];     /* release / file name shown on the row */
     char detail[96];                  /* "PODNAPISI · eng · 1234 downloads" */
     char lang_tag[16];                /* the site's language tag */
-    char site[16];                    /* "PODNAPISI" / "SUBDL" / "OPENSUBS" */
+    char site[32];                    /* the plugin's name in capitals: "SUBDL", "STREMIO SUBTITLES" */
     char url[EVO_WEBSUB_URL];         /* the download URL (zip/gz/srt) */
 } evo_websub_result_t;
 
@@ -107,6 +109,11 @@ void evo_websub_get_os_user(char *out_user, int ucap, char *out_pass, int pcap);
 /* SubDL API key, persisted at evo_data_path("subdl.json"). */
 void evo_websub_set_subdl_key(const char *key);
 void evo_websub_get_subdl_key(char *out, int cap);
+
+/* #401: the plugin host's secret source (evo_plugin_ops_t.secret): the keys
+ * above, and "opensubtitles.token" from a login with the saved account (mode
+ * 2 logs in again). Plugins only see placeholders. 0, or -1 when not set. */
+int  evo_websub_secret(const char *name, int mode, char *out, size_t cap);
 
 #ifdef __cplusplus
 }

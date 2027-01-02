@@ -1,8 +1,10 @@
 /*
  * tests/test_cov_websub.c - web subtitles (addons/src/evo_websub.c): file-name
- * parsing, the Podnapisi / SubDL / OpenSubtitles searches and their ranking,
- * downloads (plain, gzip, zip), the OpenSubtitles login and token refresh,
- * the download record, saved keys and the sidecar list.
+ * parsing, searches through the built-in Podnapisi / SubDL / OpenSubtitles
+ * plugins (#401: the real assets/plugins/ Lua, run by the plugin host) and
+ * their ranking, downloads (plain, gzip, zip), the OpenSubtitles login and
+ * token refresh behind evo.secret, the download record, saved keys and the
+ * sidecar list.
  *
  * The sites are fixed https hosts, so the two synchronous HTTP calls are
  * replaced in this file by an in-process table of canned replies (the shim
@@ -51,6 +53,10 @@ typedef struct {
     size_t len;           /* 0 = strlen(body) */
     int fail_first;       /* answer rc -1 / status 401 this many times first */
     int hits;
+    char last_url[1024];  /* the plugins search in parallel: capture per route */
+    char last_body[256];
+    char last_hdrs[6][600];
+    int  last_nh;
 } ws_route_t;
 
 #define WS_MAX_ROUTES 16
@@ -102,6 +108,10 @@ static int ws_answer(const char *url, const char **headers, int header_count,
         if (strncmp(url, r->prefix, strlen(r->prefix)) != 0)
             continue;
         r->hits++;
+        snprintf(r->last_url, sizeof r->last_url, "%s", url);
+        r->last_nh = header_count < 6 ? header_count : 6;
+        for (int k = 0; k < r->last_nh; k++)
+            snprintf(r->last_hdrs[k], sizeof r->last_hdrs[k], "%s", headers[k]);
         if (r->fail_first > 0) {
             r->fail_first--;
             if (out_status) *out_status = 401;
@@ -134,13 +144,84 @@ static int ws_post(const char *url, const char *post_data, const char **headers,
 {
     snprintf(ws_last_post, sizeof ws_last_post, "%s", url);
     snprintf(ws_last_post_body, sizeof ws_last_post_body, "%s", post_data ? post_data : "");
-    return ws_answer(url, headers, header_count, out_body, out_len, out_status);
+    const int rc = ws_answer(url, headers, header_count, out_body, out_len, out_status);
+    pthread_mutex_lock(&ws_mu);
+    for (int i = 0; i < ws_nroutes; i++)
+        if (strncmp(url, ws_routes[i].prefix, strlen(ws_routes[i].prefix)) == 0) {
+            snprintf(ws_routes[i].last_body, sizeof ws_routes[i].last_body, "%s", post_data ? post_data : "");
+            break;
+        }
+    pthread_mutex_unlock(&ws_mu);
+    return rc;
+}
+
+/* 1 when the route's last request carried header h. */
+static int ws_has_hdr(const ws_route_t *r, const char *h)
+{
+    for (int i = 0; i < r->last_nh; i++)
+        if (!strcmp(r->last_hdrs[i], h)) return 1;
+    return 0;
+}
+
+/* ---- the plugin host, with the real built-in subtitle plugins ---- */
+#define WS_PLUG "/tmp/evo_cov_ws_plugins"
+static char ws_toast[192];
+
+/* Like evo_plugin_glue.c: an HTTP error status reaches the plugin as an answer. */
+static int ws_plug_http(const char *method, const char *url, const char *body,
+                        const char **headers, int header_count,
+                        char **out_body, size_t *out_len, int *out_status)
+{
+    int rc = strcmp(method, "POST") == 0
+                 ? ws_post(url, body, headers, header_count, out_body, out_len, out_status)
+                 : ws_get(url, headers, header_count, out_body, out_len, out_status);
+    if (rc != 0 && out_status && *out_status >= 400) rc = 0;
+    return rc;
+}
+static void ws_plug_log(const char *id, int level, const char *msg) { (void)id; (void)level; (void)msg; }
+static void ws_plug_toast(const char *title, const char *msg)
+{
+    snprintf(ws_toast, sizeof ws_toast, "%s: %s", title ? title : "", msg ? msg : "");
+}
+
+static int ws_plug_running(const char *id)
+{
+    evo_plugin_info_t info;
+    for (int i = 0; i < evo_plugins_count(); i++)
+        if (evo_plugins_info(i, &info) == 0 && !strcmp(info.id, id)) return info.state == EVO_PLUGIN_STATE_RUNNING;
+    return 0;
+}
+
+/* Copies assets/plugins/org.evo.subs.* into a plugins folder and starts them. */
+static int ws_plugins_start(void)
+{
+    char src[600], cmd[1400];
+    snprintf(src, sizeof src, "%s", __FILE__);                 /* <repo>/tests/test_cov_websub.c */
+    char *cut = strstr(src, "/tests/test_cov_websub.c");
+    if (!cut) return 0;
+    *cut = 0;
+    snprintf(cmd, sizeof cmd, "rm -rf " WS_PLUG " && mkdir -p " WS_PLUG
+             " && cp -r '%s'/projects/evoplayer/assets/plugins/org.evo.subs.* " WS_PLUG "/", src);
+    if (system(cmd) != 0) return 0;
+    static const evo_plugin_ops_t ops = {ws_plug_http, ws_plug_log, ws_plug_toast, "0.14.5", evo_websub_secret};
+    evo_plugins_shutdown();             /* a clean registry whatever ran before */
+    evo_plugins_set_root_for_test(WS_PLUG, "0.14.5");
+    evo_plugins_init(&ops);
+    for (int t = 0; t < 600; t++) {
+        evo_plugins_poll();
+        if (ws_plug_running("org.evo.subs.podnapisi") && ws_plug_running("org.evo.subs.subdl") &&
+            ws_plug_running("org.evo.subs.opensubtitles"))
+            return 1;
+        usleep(5000);
+    }
+    return 0;
 }
 
 /* ---- helpers ---- */
 static int ws_wait_search(void)
 {
-    for (int i = 0; i < 500; i++) {
+    for (int i = 0; i < 1000; i++) {
+        evo_plugins_poll();                 /* plugin answers arrive on this thread */
         int s = evo_websub_status();
         if (s != 1) return s;
         usleep(10 * 1000);
@@ -150,7 +231,8 @@ static int ws_wait_search(void)
 
 static int ws_wait_fetch(char *path, int cap, char *label, int lcap)
 {
-    for (int i = 0; i < 500; i++) {
+    for (int i = 0; i < 1000; i++) {
+        evo_plugins_poll();
         int v = evo_websub_take_ready(path, cap, label, lcap);
         if (v != 0) return v;
         usleep(10 * 1000);
@@ -423,16 +505,25 @@ static const char *WS_OS =
     "{\"attributes\":{\"files\":[{\"file_id\":556}],\"language\":{\"language_code\":\"es\"}}},"
     "{\"attributes\":{\"files\":[]}},{\"x\":1}]}";
 
+/* The row with site `site` among rows [from, to), or -1. */
+static int ws_find_site(int from, int to, const char *site)
+{
+    evo_websub_result_t r;
+    for (int i = from; i < to; i++)
+        if (evo_websub_results_get(i, &r) && !strcmp(r.site, site)) return i;
+    return -1;
+}
+
 static void ws_search(void)
 {
-    TEST_START("Web subs: search three sites, rank the rows");
+    TEST_START("Web subs: search three plugin sites, rank the rows");
     ws_setup_dirs();
     ws_clear_routes();
     evo_websub_set_os_key("OSKEY");
     evo_websub_set_subdl_key("SDKEY");
-    ws_route("https://www.podnapisi.net/subtitles/search/", 0, 200, WS_PN, 0);
-    ws_route("https://api.subdl.com/", 0, 200, WS_SD, 0);
-    ws_route("https://api.opensubtitles.com/api/v1/subtitles/", 0, 200, WS_OS, 0);
+    ws_route_t *pn = ws_route("https://www.podnapisi.net/subtitles/search/", 0, 200, WS_PN, 0);
+    ws_route_t *sd = ws_route("https://api.subdl.com/", 0, 200, WS_SD, 0);
+    ws_route_t *os = ws_route("https://api.opensubtitles.com/api/v1/subtitles/", 0, 200, WS_OS, 0);
 
     /* 16 bytes: two little-endian words 1 and 2 -> 16 + 2 * (1 + 2) = 22 */
     const char *media = WS_DIR "/Movie.2019.1080p.BluRay.x264.mkv";
@@ -445,22 +536,20 @@ static void ws_search(void)
     TEST_ASSERT(evo_websub_begin_search(NULL) == -1, "no path");
     TEST_ASSERT(evo_websub_begin_search(media) == 0, "started");
     TEST_ASSERT(ws_wait_search() == 2, "done");
-    TEST_ASSERT(!strcmp(evo_websub_stage(), "6 FOUND") && evo_websub_results_count() == 6, "six rows");
+    TEST_ASSERT(!strcmp(evo_websub_stage(), "6 FOUND") && evo_websub_results_count() == 6, evo_websub_stage());
     TEST_ASSERT(!strcmp(evo_websub_owner(), media), "owner");
-    TEST_ASSERT(strstr(ws_last_get, "subdl") && strstr(ws_last_get, "film_name=Movie") &&
-                strstr(ws_last_get, "api_key=SDKEY"), "SubDL asked last");
+    TEST_ASSERT(strstr(sd->last_url, "film_name=Movie") && strstr(sd->last_url, "api_key=SDKEY"),
+                "SubDL got the real key from the placeholder");
+    TEST_ASSERT(strstr(os->last_url, "moviehash=22") && ws_has_hdr(os, "Api-Key: OSKEY"), "OS hash search + key header");
+    TEST_ASSERT(strstr(pn->last_url, "keywords=Movie") && strstr(pn->last_url, "year=2019"), "Podnapisi query");
 
+    /* English + title + year first (one per site, in any order), then English
+     * without the title, French with the title, Spanish without. */
     evo_websub_result_t r;
-    const char *want_site[6] = {"PODNAPISI", "OPENSUBS", "SUBDL", "PODNAPISI", "PODNAPISI", "OPENSUBS"};
-    const char *want_url[6] = {
-        "https://www.podnapisi.net/subtitles/101/download", "os-file://555",
-        "https://dl.subdl.com/subtitle/1.zip", "https://www.podnapisi.net/subtitles/103/download",
-        "https://www.podnapisi.net/subtitles/102/download", "os-file://556",
-    };
+    TEST_ASSERT(ws_find_site(0, 3, "PODNAPISI") >= 0 && ws_find_site(0, 3, "SUBDL") >= 0 &&
+                ws_find_site(0, 3, "OPENSUBTITLES") >= 0, "the three best rows, one per site");
     for (int i = 0; i < 6; i++) {
-        TEST_ASSERT(evo_websub_results_get(i, &r), "row");
-        TEST_ASSERT(!strcmp(r.site, want_site[i]) && !strcmp(r.url, want_url[i]),
-                    "English and title matches first, ties in arrival order");
+        TEST_ASSERT(evo_websub_results_get(i, &r) && !strncmp(r.url, "plugin:", 7), "plugin rows");
     }
     evo_websub_results_get(3, &r);
     TEST_ASSERT(!strcmp(r.label, "PODNAPISI SUBTITLE \xC2\xB7 en") && !strcmp(r.detail, "PODNAPISI \xC2\xB7 en"),
@@ -468,35 +557,35 @@ static void ws_search(void)
     evo_websub_results_get(4, &r);
     TEST_ASSERT(!strcmp(r.label, "Movie") && !strcmp(r.lang_tag, "fr"), "movie title when no release");
     evo_websub_results_get(5, &r);
-    TEST_ASSERT(!strcmp(r.lang_tag, "es"), "OpenSubtitles language object");
+    TEST_ASSERT(!strcmp(r.lang_tag, "es") && !strcmp(r.site, "OPENSUBTITLES"), "OpenSubtitles language object");
     TEST_ASSERT(!evo_websub_results_get(6, &r) && !evo_websub_results_get(-1, &r) &&
                 !evo_websub_results_get(0, NULL), "out of range");
 
-    /* The OpenSubtitles request used the hash and the key header. */
+    /* No SubDL key: SubDL is not asked (its search answers nil). */
     ws_clear_routes();
-    ws_route("https://api.opensubtitles.com/", 0, 200, WS_OS, 0);
+    os = ws_route("https://api.opensubtitles.com/", 0, 200, WS_OS, 0);
+    sd = ws_route("https://api.subdl.com/", 0, 200, WS_SD, 0);
     remove(evo_data_path("subdl.json"));
     TEST_ASSERT(evo_websub_begin_search(media) == 0 && ws_wait_search() == 2, "OS only");
-    TEST_ASSERT(strstr(ws_last_get, "moviehash=22") && !strcmp(ws_last_hdrs[0], "Api-Key: OSKEY"), "hash search");
-    TEST_ASSERT(evo_websub_results_count() == 2, "two OS rows");
+    TEST_ASSERT(evo_websub_results_count() == 2 && sd->hits == 0, "two OS rows, SubDL not asked");
 
     /* A typed query replaces the parsed name and the hash. */
     TEST_ASSERT(evo_websub_search_query(NULL) == -1 && evo_websub_search_query("") == -1, "empty query");
     TEST_ASSERT(evo_websub_search_query("Some Query") == 0 && ws_wait_search() == 2, "query");
-    TEST_ASSERT(strstr(ws_last_get, "query=Some+Query"), "OS keyword search");
+    TEST_ASSERT(strstr(os->last_url, "query=Some%20Query") && !strstr(os->last_url, "moviehash"), "OS keyword search");
 
     /* Episodes. */
     ws_clear_routes();
     ws_route("https://www.podnapisi.net/", 0, 200, "{\"data\":[]}", 0);
-    ws_route("https://api.opensubtitles.com/", 0, 200, "{\"data\":[]}", 0);
+    os = ws_route("https://api.opensubtitles.com/", 0, 200, "{\"data\":[]}", 0);
     TEST_ASSERT(evo_websub_begin_search("/mnt/usb0/Show.S02E05.mkv") == 0 && ws_wait_search() == 3, "nothing found");
-    TEST_ASSERT(!strcmp(evo_websub_stage(), "NOTHING FOR THIS NAME"), "nothing for this name");
-    TEST_ASSERT(strstr(ws_last_get, "query=Show") && strstr(ws_last_get, "season_number=2&episode_number=5"),
+    TEST_ASSERT(!strcmp(evo_websub_stage(), "NOTHING FOR THIS NAME"), evo_websub_stage());
+    TEST_ASSERT(strstr(os->last_url, "query=Show") && strstr(os->last_url, "season_number=2&episode_number=5"),
                 "OS episode search (file is not there: no hash)");
     evo_websub_set_subdl_key("SDKEY");
-    ws_route("https://api.subdl.com/", 0, 200, "{\"subtitles\":[]}", 0);
+    sd = ws_route("https://api.subdl.com/", 0, 200, "{\"subtitles\":[]}", 0);
     TEST_ASSERT(evo_websub_begin_search("/mnt/usb0/Show.S02E05.mkv") == 0 && ws_wait_search() == 3, "again");
-    TEST_ASSERT(strstr(ws_last_get, "season_number=2&episode_number=5&type=tv"), "SubDL episode search");
+    TEST_ASSERT(strstr(sd->last_url, "season_number=2&episode_number=5&type=tv"), "SubDL episode search");
     TEST_PASS();
 }
 
@@ -508,7 +597,7 @@ static void ws_search_fail(void)
     remove(evo_data_path("opensubtitles.json"));
     remove(evo_data_path("subdl.json"));
     TEST_ASSERT(evo_websub_begin_search("/mnt/usb0/Film.mkv") == 0 && ws_wait_search() == 3, "no answer");
-    TEST_ASSERT(!strcmp(evo_websub_stage(), "ADD A SUBDL OR OPENSUBTITLES KEY IN SETTINGS"), "keyless site failed");
+    TEST_ASSERT(!strcmp(evo_websub_stage(), "SITES DID NOT ANSWER - CHECK THE INTERNET"), "keyless site down");
 
     evo_websub_set_os_key("OSKEY");
     evo_websub_set_subdl_key("SDKEY");
@@ -520,15 +609,28 @@ static void ws_search_fail(void)
     ws_route("https://api.opensubtitles.com/", 0, 200, "nope", 0);
     TEST_ASSERT(evo_websub_begin_search("/mnt/usb0/Film.mkv") == 0 && ws_wait_search() == 3, "junk replies");
     TEST_ASSERT(!strcmp(evo_websub_stage(), "SITES DID NOT ANSWER - CHECK THE INTERNET"), "junk counts as down");
+    TEST_ASSERT(ws_plug_running("org.evo.subs.podnapisi") && ws_plug_running("org.evo.subs.subdl") &&
+                ws_plug_running("org.evo.subs.opensubtitles"), "a site being down never stops its plugin");
 
     TEST_ASSERT(evo_websub_begin_search("/mnt/usb0/.mkv") == 0 && ws_wait_search() == 3, "no title to search");
 
-    /* While a search runs: the stage shows the site and the time; a second
+    /* Podnapisi switched off and no keys: nothing to ask. */
+    remove(evo_data_path("opensubtitles.json"));
+    remove(evo_data_path("subdl.json"));
+    TEST_ASSERT(evo_plugins_set_enabled("org.evo.subs.podnapisi", 0) == 0, "switch off");
+    TEST_ASSERT(evo_websub_begin_search("/mnt/usb0/Film.mkv") == 0 && ws_wait_search() == 3, "nothing to ask");
+    TEST_ASSERT(!strcmp(evo_websub_stage(), "ADD A SUBDL OR OPENSUBTITLES KEY IN SETTINGS"), evo_websub_stage());
+    TEST_ASSERT(evo_plugins_set_enabled("org.evo.subs.podnapisi", 1) == 0, "switch on");
+    for (int t = 0; t < 600 && !ws_plug_running("org.evo.subs.podnapisi"); t++) { evo_plugins_poll(); usleep(5000); }
+    evo_websub_set_os_key("OSKEY");
+    evo_websub_set_subdl_key("SDKEY");
+
+    /* While a search runs: the stage shows a site and the time; a second
      * search waits about 3 s, then gives up. */
     ws_block = 1;
     TEST_ASSERT(evo_websub_begin_search("/mnt/usb0/Film.mkv") == 0, "started");
     usleep(50 * 1000);
-    TEST_ASSERT(evo_websub_status() == 1 && strstr(evo_websub_stage(), "PODNAPISI... \xC2\xB7 0s"), "live stage");
+    TEST_ASSERT(evo_websub_status() == 1 && strstr(evo_websub_stage(), "... \xC2\xB7 0s"), evo_websub_stage());
     TEST_ASSERT(evo_websub_begin_search("/mnt/usb0/Film.mkv") == -1, "busy");
     ws_block = 0;
     TEST_ASSERT(ws_wait_search() == 3, "finished");
@@ -576,7 +678,7 @@ static void ws_download(void)
     TEST_ASSERT(ws_file_is(path, WS_SRT) && !evo_websub_take_was_cached(), "content, fresh download");
     TEST_ASSERT(evo_websub_is_downloaded(0) && evo_websub_is_our_file(path), "recorded");
     TEST_ASSERT(!evo_websub_is_our_file(WS_DIR "/dl/other.srt") && !evo_websub_is_our_file(NULL), "not ours");
-    TEST_ASSERT(!strcmp(ws_last_hdrs[0], "Accept: */*"), "accept header");
+    TEST_ASSERT(ws_has_hdr(dl, "Accept: */*"), "accept header");
 
     TEST_ASSERT(evo_websub_fetch_async(0) == 0 && ws_wait_fetch(path, sizeof path, label, sizeof label) == 1,
                 "again");
@@ -623,28 +725,31 @@ static void ws_opensubs(void)
     ws_setup_dirs();
     remove(evo_data_path("websub_downloads.json"));
     remove(evo_data_path("opensubtitles.json"));
+    remove(evo_data_path("subdl.json"));
     ws_clear_routes();
     ws_route("https://api.opensubtitles.com/api/v1/subtitles/", 0, 200,
              "{\"data\":[{\"attributes\":{\"files\":[{\"file_id\":555}],\"release\":\"Movie\",\"language\":\"en\"}},"
              "{\"attributes\":{\"files\":[{\"file_id\":556}],\"release\":\"Movie\",\"language\":\"en\"}}]}", 0);
+    ws_route("https://www.podnapisi.net/", 0, 200, "{\"data\":[]}", 0);
     evo_websub_set_os_key("OSKEY");
     TEST_ASSERT(evo_websub_begin_search("/mnt/usb0/Movie.mkv") == 0 && ws_wait_search() == 2 &&
                 evo_websub_results_count() == 2, "two OS rows");
     char path[768], label[96];
 
     evo_websub_set_os_key("");
+    ws_toast[0] = 0;
     TEST_ASSERT(evo_websub_fetch_async(0) == 0 && ws_wait_fetch(path, sizeof path, label, sizeof label) == -1, "no key");
     evo_websub_set_os_key("OSKEY");
     TEST_ASSERT(evo_websub_fetch_async(0) == 0 && ws_wait_fetch(path, sizeof path, label, sizeof label) == -1, "no account");
-    TEST_ASSERT(!strcmp(evo_websub_stage(), "ADD YOUR OPENSUBTITLES ACCOUNT IN SETTINGS"), "told to add one");
+    TEST_ASSERT(strstr(ws_toast, "account in Settings"), ws_toast);
 
     evo_websub_set_os_user("me", "pw");
+    ws_toast[0] = 0;
     TEST_ASSERT(evo_websub_fetch_async(0) == 0 && ws_wait_fetch(path, sizeof path, label, sizeof label) == -1, "login down");
-    TEST_ASSERT(!strcmp(evo_websub_stage(), "OPENSUBTITLES LOGIN FAILED - CHECK USER AND PASSWORD"), "login failed");
+    TEST_ASSERT(strstr(ws_toast, "Login failed"), ws_toast);
     ws_route_t *login = ws_route("https://api.opensubtitles.com/api/v1/login", 0, 200, "{\"message\":\"bad\"}", 0);
     TEST_ASSERT(evo_websub_fetch_async(0) == 0 && ws_wait_fetch(path, sizeof path, label, sizeof label) == -1, "refused");
-    TEST_ASSERT(!strcmp(evo_websub_stage(), "OPENSUBTITLES LOGIN REFUSED - CHECK USER AND PASSWORD") &&
-                strstr(ws_last_post_body, "\"username\":\"me\""), "login refused");
+    TEST_ASSERT(strstr(login->last_body, "\"username\":\"me\"") && ws_has_hdr(login, "Api-Key: OSKEY"), "login refused");
 
     login->body = (const unsigned char *)"{\"token\":\"T1\"}";
     login->len = strlen((const char *)login->body);
@@ -653,8 +758,8 @@ static void ws_opensubs(void)
     ws_route("https://dl.opensubtitles.com/", 0, 200, WS_SRT, 0);
     TEST_ASSERT(evo_websub_fetch_async(0) == 0 && ws_wait_fetch(path, sizeof path, label, sizeof label) == 1, "downloaded");
     TEST_ASSERT(!strcmp(path, evo_data_path("websub_pick.srt")) && ws_file_is(path, WS_SRT), "saved");
-    TEST_ASSERT(!strcmp(ws_last_post_body, "{\"file_id\": 555}") &&
-                !strcmp(ws_last_hdrs[2], "Authorization: Bearer T1") && login->hits == 2, "token used");
+    TEST_ASSERT(!strcmp(down->last_body, "{\"file_id\":555}") && ws_has_hdr(down, "Authorization: Bearer T1") &&
+                ws_has_hdr(down, "Api-Key: OSKEY") && login->hits == 2, "token used");
 
     /* Expired token: one 401, a fresh login, the retry works. */
     down->fail_first = 1;
@@ -669,10 +774,10 @@ static void ws_opensubs(void)
     down->status = 406;
     remove(evo_data_path("websub_downloads.json"));
     TEST_ASSERT(evo_websub_fetch_async(1) == 0 && ws_wait_fetch(path, sizeof path, label, sizeof label) == -1, "limit");
-    TEST_ASSERT(!strcmp(evo_websub_stage(), "OPENSUBTITLES DAILY DOWNLOAD LIMIT REACHED"), "daily limit");
+    TEST_ASSERT(strstr(ws_toast, "Daily download limit"), ws_toast);
     down->status = 500;
     TEST_ASSERT(evo_websub_fetch_async(1) == 0 && ws_wait_fetch(path, sizeof path, label, sizeof label) == -1, "500");
-    TEST_ASSERT(!strcmp(evo_websub_stage(), "OPENSUBTITLES DOWNLOAD FAILED"), "failed");
+    TEST_ASSERT(strstr(ws_toast, "HTTP 500"), ws_toast);
     down->rc = 0;
     down->status = 200;
     down->body = (const unsigned char *)"not json";
@@ -681,6 +786,7 @@ static void ws_opensubs(void)
     down->body = (const unsigned char *)"{\"remaining\":3}";
     down->len = strlen((const char *)down->body);
     TEST_ASSERT(evo_websub_fetch_async(1) == 0 && ws_wait_fetch(path, sizeof path, label, sizeof label) == -1, "no link");
+    TEST_ASSERT(ws_plug_running("org.evo.subs.opensubtitles"), "expected failures never stop the plugin");
     remove(evo_data_path("opensubtitles.json"));
     remove(evo_data_path("websub_downloads.json"));
     TEST_PASS();
@@ -756,9 +862,14 @@ void test_cov_websub(void)
     ws_names();
     ws_payloads();
     ws_keys();
+    TEST_START("Web subs: built-in subtitle plugins start");
+    if (!ws_plugins_start()) { TEST_FAIL("plugins did not start"); return; }
+    TEST_PASS();
     ws_search();
     ws_search_fail();
     ws_download();
     ws_opensubs();
+    evo_plugins_shutdown();
+    usleep(50000);
     ws_record_and_sidecars();
 }

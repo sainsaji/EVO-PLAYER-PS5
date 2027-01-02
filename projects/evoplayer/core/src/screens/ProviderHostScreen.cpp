@@ -12,6 +12,7 @@
 #include "evo_nav.h"        /* EVO_SECTION_EMBY - the rail slot the chooser lights */
 
 extern "C" {
+#include "evo_plugin.h"   /* #401 native plugin switches */
 #include "evo_provider.h"
 #include "addon_xtream.h"                           /* the XMLTV guide row (#149) */
 #include "provider_stremio.h"                     /* the Remove-addon rows */
@@ -65,6 +66,7 @@ const char* provider_icon(const ::evo_provider* p)
  * slot went straight to IPTV and Emby could never be reached). */
 bool is_pickable(const evo_provider_t* p)
 {
+    if (p && !evo_plugins_native_on(p->id)) return false;   /* #401: switched off in Settings -> Plugins */
     return p && (evo_provider_is_enabled(p->id) ||
                  (p->caps & EVO_PROVIDER_CAP_CONFIG) ||
                  (p->caps & EVO_PROVIDER_CAP_AUTH));

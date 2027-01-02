@@ -148,21 +148,30 @@ reloaded.
 
 For a local file the subtitle picker has a `SEARCH ONLINE...` row
 (`addons/src/evo_websub.c`). With no local path (a provider stream) the row
-opens the keyboard to type a name instead. A worker thread asks, one after
-another:
+opens the keyboard to type a name instead. Every site is a `subtitles` plugin
+(#401, [hooks.md](../plugins/hooks.md)); a worker thread asks all running ones
+at once. Built in (`projects/evoplayer/assets/plugins/org.evo.subs.*`), each
+with its own switch in Settings > Plugins:
 
 - **Podnapisi**: needs no key. Its domain stopped resolving in Dec 2026, so it
-  fails at the name lookup.
-- **OpenSubtitles.com**: only with an API key; hash search (moviehash) plus the
-  name. Downloads log the account in (`/api/v1/login`); the token stays in memory.
+  answers "site down" at the name lookup.
+- **OpenSubtitles.com**: only with an API key (otherwise it skips itself); hash
+  search (moviehash) plus the name. Downloads need the account: EVO logs in
+  (`/api/v1/login`) on the plugin's behalf and keeps the token in memory.
 - **SubDL**: only with an API key; name search.
+
+The plugins never see the keys or the token: they use `evo.secret()`
+placeholders that EVO fills in for the site's own host
+([format.md](../plugins/format.md#keys-evosecret)). Marketplace plugins such as
+Stremio Subtitles join the same list.
 
 The name is the file name with dots and underscores turned into spaces, and
 release tags (resolution, codec, source) cut at the first whole tag word after
 the first word. Season/episode (`SxxEyy`) and the year are passed on. The search
 stops after 45 s. Up to 20 rows, English first, then by how much of the title
 the release name echoes. The final row says `N FOUND`, `NOTHING FOR THIS NAME`,
-`ADD A SUBDL OR OPENSUBTITLES KEY IN SETTINGS` (no key and Podnapisi failed) or
+`ADD A SUBDL OR OPENSUBTITLES KEY IN SETTINGS` (every running plugin needs a key
+that is not set), `TURN ON A SUBTITLE PLUGIN IN SETTINGS` (none is on) or
 `SITES DID NOT ANSWER` (every site asked failed).
 
 Picking a row downloads off the UI thread and saves `<movie>.<lang>.srt` next to

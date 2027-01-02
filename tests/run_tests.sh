@@ -42,6 +42,7 @@ SRCS=(
     "${REPO_ROOT}/tests/test_persistence.c"
     "${CORE}/src/services/SettingsService.cpp"
     "${MEDIA}/src/evo_direct_mem.c"
+    "${MEDIA}/src/evo_audio_dsp.c"
     "${MEDIA}/src/evo_textreader.c"
     "${MEDIA}/src/evo_playlist_sniff.c"
     "${EVO}/src/evo_error.c"
@@ -170,6 +171,8 @@ SRCS=(
     "${ADDONS}/src/evo_plugin_playback.c"
     "${ADDONS}/src/evo_plugin_market.c"
     "${ADDONS}/src/evo_plugin_meta.c"
+    "${ADDONS}/src/evo_plugin_theme.c"
+    "${ADDONS}/src/evo_plugin_audio.c"
 )
 for f in lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes \
          lparser lstate lstring ltable ltm lundump lvm lzio lauxlib lbaselib \

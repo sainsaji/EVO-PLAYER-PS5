@@ -4,6 +4,7 @@
 #include "evo_feedback.h"
 #include "evo_plugin.h"
 #include "evo_boot_log.h"
+#include "evo_toast.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -21,6 +22,8 @@ struct Row {
     std::string label;
     std::string detail;
     std::string icon;        /* the plugin's icon.png, "" = the generic one */
+    int audio = 0;           /* #402: 1 an audio preset, 2 "effects off" */
+    evo_plugin_audio_preset_t preset{};
 };
 
 /* File scope: the answers come back in evo_plugins_poll() through C
@@ -28,6 +31,7 @@ struct Row {
 std::vector<Row> g_rows;
 unsigned g_gen = 0;
 int g_pending = 0;
+bool g_offRow = false;      /* #402: the "effects off" row is in */
 
 struct AskCtx {
     unsigned gen;
@@ -46,6 +50,34 @@ void on_actions(int ok, const char* json, const char* err, void* user)
                 g_rows.push_back({c->plugin, a[i].id, a[i].label, a[i].detail[0] ? a[i].detail : c->name, c->icon});
         } else if (err && std::strncmp(err, "no function", 11) != 0) {
             evo_boot_log("player menu: %s actions failed: %s", c->plugin.c_str(), err);
+        }
+    }
+    delete c;
+}
+
+/* #402: an audio plugin's presets: one row each, then one "off" row. */
+void on_presets(int ok, const char* json, const char* err, void* user)
+{
+    auto* c = static_cast<AskCtx*>(user);
+    if (c->gen == g_gen) {
+        --g_pending;
+        if (ok) {
+            evo_plugin_audio_preset_t p[16];
+            const int n = evo_plugin_audio_parse(json, p, 16);
+            for (int i = 0; i < n; ++i) {
+                Row r{c->plugin, p[i].id, p[i].label, p[i].detail[0] ? p[i].detail : c->name, c->icon};
+                r.audio = 1;
+                r.preset = p[i];
+                g_rows.push_back(r);
+            }
+            if (n > 0 && !g_offRow) {
+                g_offRow = true;
+                Row off{"", "", "Audio effects off", "EVO's own sound, untouched", ""};
+                off.audio = 2;
+                g_rows.push_back(off);
+            }
+        } else if (err && std::strncmp(err, "no function", 11) != 0) {
+            evo_boot_log("player menu: %s presets failed: %s", c->plugin.c_str(), err);
         }
     }
     delete c;
@@ -82,6 +114,7 @@ void PlayerMenuScreen::onEnter() {
     ++g_gen;
     g_rows.clear();
     g_pending = 0;
+    g_offRow = false;
     m_selectedIndex = 0;
     m_scrollOffset = 0;
 
@@ -95,6 +128,17 @@ void PlayerMenuScreen::onEnter() {
             if (evo_plugins_info(k, &info) == 0 && std::strcmp(info.id, ids[i]) == 0) icon = info.icon_path;
         auto* c = new AskCtx{g_gen, ids[i], names[i], icon};
         if (evo_plugins_call(ids[i], "actions", args.c_str(), on_actions, c) == 0) ++g_pending;
+        else delete c;
+    }
+    /* #402: audio presets */
+    const int na = evo_plugins_list_kind("audio", ids, names, 8);
+    for (int i = 0; i < na; ++i) {
+        std::string icon;
+        evo_plugin_info_t info;
+        for (int k = 0; k < evo_plugins_count(); ++k)
+            if (evo_plugins_info(k, &info) == 0 && std::strcmp(info.id, ids[i]) == 0) icon = info.icon_path;
+        auto* c = new AskCtx{g_gen, ids[i], names[i], icon};
+        if (evo_plugins_call(ids[i], "presets", args.c_str(), on_presets, c) == 0) ++g_pending;
         else delete c;
     }
 }
@@ -130,6 +174,14 @@ bool PlayerMenuScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t rel
         if (m_selectedIndex >= 0 && m_selectedIndex < static_cast<int>(g_rows.size())) {
             evo_feedback(EVO_FB_CONFIRM);
             const Row& r = g_rows[m_selectedIndex];
+            if (r.audio) {
+                /* #402: EVO applies the preset itself; the plugin is not called */
+                if (r.audio == 1) evo_plugin_audio_choose(r.plugin.c_str(), &r.preset);
+                else evo_plugin_audio_choose(nullptr, nullptr);
+                toast("AUDIO", r.audio == 1 ? r.label.c_str() : "Effects off");
+                leave();
+                return true;
+            }
             /* [action_id, media]: the id is the plugin's own string, escaped as JSON */
             std::string q = "\"";
             for (char ch : r.action) {
@@ -164,13 +216,15 @@ void PlayerMenuScreen::render(uint32_t* framebuffer, int width, int height) {
 
     const int total = static_cast<int>(g_rows.size());
     if (m_selectedIndex >= total) m_selectedIndex = std::max(0, total - 1);
+    char curPlugin[EVO_PLUGIN_ID_MAX], curPreset[64];
+    const bool effectsOn = evo_plugin_audio_current(curPlugin, sizeof curPlugin, curPreset, sizeof curPreset);
     params.total_count = total;
     params.cursor_index = total ? m_selectedIndex : -1;
 
     if (total == 0) {
         params.is_empty = 1;
         params.empty_title = g_pending > 0 ? "Asking your plugins..." : "Nothing here yet";
-        params.empty_hint = g_pending > 0 ? "" : "Playback plugins add actions here, e.g. a sleep timer. See Settings > Plugins.";
+        params.empty_hint = g_pending > 0 ? "" : "Playback and audio plugins add rows here, e.g. a sleep timer or night mode. See Settings > Plugins.";
         params.empty_icon = "../icons/icon_folder.png";
     } else {
         const int rowsToDisplay = std::min(EVO_RMLUI_LIST_ROWS, std::max(0, total - m_scrollOffset));
@@ -179,8 +233,11 @@ void PlayerMenuScreen::render(uint32_t* framebuffer, int width, int height) {
             const int idx = m_scrollOffset + i;
             params.rows[i].title = g_rows[idx].label.c_str();
             params.rows[i].detail = g_rows[idx].detail.c_str();
-            params.rows[i].badge = "";
-            params.rows[i].icon_path = g_rows[idx].icon.empty() ? "../icons/icon_wand_sparkles.png"
+            const Row& rw = g_rows[idx];
+            const bool on = (rw.audio == 1 && effectsOn && rw.plugin == curPlugin && rw.action == curPreset) ||
+                            (rw.audio == 2 && !effectsOn);
+            params.rows[i].badge = on ? "ON" : "";
+            params.rows[i].icon_path = g_rows[idx].icon.empty() ? (rw.audio ? "../icons/icon_volume.png" : "../icons/icon_wand_sparkles.png")
                                                                 : g_rows[idx].icon.c_str();
             params.rows[i].progress = -1;
             params.rows[i].has_chevron = 0;

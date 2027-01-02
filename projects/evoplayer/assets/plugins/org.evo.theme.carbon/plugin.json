@@ -1,0 +1,13 @@
+{
+  "id": "org.evo.theme.carbon",
+  "name": "Carbon",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "EVO Player",
+  "description": "Neutral greys, near-monochrome, with an orange second accent. A built-in theme: data only, no Lua.",
+  "kinds": [
+    "theme"
+  ],
+  "permissions": [],
+  "license": "GPL-3.0-or-later"
+}

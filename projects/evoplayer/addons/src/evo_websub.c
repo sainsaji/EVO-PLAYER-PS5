@@ -2,11 +2,12 @@
  * evo_websub - subtitle search + download from subtitle websites.
  * See evo_websub.h and docs/providers/media-servers.md (web subtitles).
  *
- * Sites (v1): Podnapisi (no key, JSON /search/advanced, zip at /<pid>/download),
- * SubDL (free key, JSON /api/v1/subtitles, downloads under dl.subdl.com),
- * OpenSubtitles.com (free key, hash+query search, downloads via the
- * /api/v1/download endpoint - rows carry the file_id and the fetch worker
- * does the two-step when picked).
+ * The sites are `subtitles` plugins (#401): Podnapisi, SubDL and
+ * OpenSubtitles ship built in (assets/plugins/), more come from the
+ * Marketplace. This file runs their searches, ranks the rows, downloads the
+ * picked one (zip / gz / srt), keeps the download record, and holds the keys:
+ * evo_websub_secret() hands them to evo.http for the plugins, which only ever
+ * see placeholders (see evo_plugin_secret_host()).
  */
 #include "evo_websub.h"
 #include "evo_subtitle_sidecar.h"
@@ -191,6 +192,78 @@ void evo_websub_set_os_user(const char *user, const char *password)
     key_save("opensubtitles.json", "username", user);
     key_save("opensubtitles.json", "password", password);
     g_os_token[0] = 0;      /* force a fresh login with the new account */
+}
+
+#ifndef EVO_WEBSUB_UA_VERSION
+#define EVO_WEBSUB_UA_VERSION "0.14.5"
+#endif
+static pthread_mutex_t g_os_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* POST /api/v1/login with the saved account; fills g_os_token. 0 or -1.
+ * g_os_mu held. */
+static int os_login_locked(void)
+{
+    char key[128] = {0}, user[128], pass[128];
+    key_load("opensubtitles.json", "api_key", key, sizeof key);
+    evo_websub_get_os_user(user, (int)sizeof user, pass, (int)sizeof pass);
+    g_os_token[0] = 0;
+    if (!key[0] || !user[0] || !pass[0]) return -1;
+    cJSON *post = cJSON_CreateObject();
+    if (!post) return -1;
+    cJSON_AddStringToObject(post, "username", user);
+    cJSON_AddStringToObject(post, "password", pass);
+    char *pd = cJSON_PrintUnformatted(post);
+    cJSON_Delete(post);
+    if (!pd) return -1;
+    char keyhdr[256];
+    snprintf(keyhdr, sizeof keyhdr, "Api-Key: %s", key);
+    const char *hdrs[2] = { keyhdr, "User-Agent: EVOPlayer v" EVO_WEBSUB_UA_VERSION };
+    char *resp = NULL;
+    size_t rlen = 0;
+    int status = 0;
+    const int rc = evo_net_http_post_sync("https://api.opensubtitles.com/api/v1/login",
+                                          pd, hdrs, 2, &resp, &rlen, &status);
+    free(pd);
+    cJSON *j = (rc == 0 && resp) ? cJSON_Parse(resp) : NULL;
+    free(resp);
+    const cJSON *t = j ? cJSON_GetObjectItemCaseSensitive(j, "token") : NULL;
+    if (cJSON_IsString(t) && t->valuestring)
+        snprintf(g_os_token, sizeof g_os_token, "%s", t->valuestring);
+    cJSON_Delete(j);
+    if (!g_os_token[0]) {
+        PROV_WARN("websub: opensubtitles login failed rc=%d http=%d", rc, status);
+        return -1;
+    }
+    PROV_LOG("websub: opensubtitles login ok");
+    return 0;
+}
+
+int evo_websub_secret(const char *name, int mode, char *out, size_t cap)
+{
+    char v[600] = {0};
+    if (!name) return -1;
+    if (strcmp(name, "subdl.api_key") == 0) {
+        key_load("subdl.json", "api_key", v, sizeof v);
+    } else if (strcmp(name, "opensubtitles.api_key") == 0) {
+        key_load("opensubtitles.json", "api_key", v, sizeof v);
+    } else if (strcmp(name, "opensubtitles.token") == 0) {
+        char key[128] = {0}, user[128], pass[128];
+        key_load("opensubtitles.json", "api_key", key, sizeof key);
+        evo_websub_get_os_user(user, (int)sizeof user, pass, (int)sizeof pass);
+        if (!key[0] || !user[0] || !pass[0]) return -1;
+        if (mode == 0) return 0;               /* the login happens on first use */
+        pthread_mutex_lock(&g_os_mu);
+        int rc = 0;
+        if (mode == 2 || !g_os_token[0]) rc = os_login_locked();
+        if (rc == 0) snprintf(v, sizeof v, "%s", g_os_token);
+        pthread_mutex_unlock(&g_os_mu);
+        if (rc != 0) return -1;
+    } else {
+        return -1;
+    }
+    if (!v[0]) return -1;
+    if (mode != 0 && out && cap) snprintf(out, cap, "%s", v);
+    return 0;
 }
 
 void evo_websub_get_os_user(char *out_user, int ucap, char *out_pass, int pcap)
@@ -548,222 +621,6 @@ static void add_result_locked(const char *label, const char *lang,
 
 /* Each search_* returns how many rows it added; 0 is a valid answer, <0 a
  * request/parse failure (logged, so an empty picker is explainable). */
-static int search_podnapisi(void)
-{
-    const char *q = g_search_query[0] ? g_search_query : g_search_title;
-    if (!q[0]) return -1;
-    char qenc[256];
-    url_encode(q, qenc, sizeof qenc);
-    char url[1024];
-    snprintf(url, sizeof url,
-             "https://www.podnapisi.net/subtitles/search/advanced?keywords=%s",
-             qenc);
-    if (g_search_season >= 0 && g_search_episode >= 0) {
-        char extra[96];
-        snprintf(extra, sizeof extra, "&seasons=%d&episodes=%d",
-                 g_search_season, g_search_episode);
-        strcat(url, extra);
-    } else if (g_search_year > 0) {
-        char extra[32];
-        snprintf(extra, sizeof extra, "&year=%d", g_search_year);
-        strcat(url, extra);
-    }
-
-    char *body = NULL;
-    size_t len = 0;
-    int status = 0;
-    int rc = evo_net_http_get_sync(url, NULL, 0, &body, &len, &status);
-    if (rc != 0 || !body) {
-        PROV_WARN("websub: podnapisi request failed rc=%d", rc);
-        return -1;
-    }
-
-    cJSON *j = cJSON_Parse(body);
-    free(body);
-    if (!j) {
-        PROV_WARN("websub: podnapisi reply was not JSON (%d bytes)", (int)len);
-        return -1;
-    }
-    const cJSON *data = cJSON_GetObjectItemCaseSensitive(j, "data");
-    int added = 0;
-    cJSON *it = NULL;
-    cJSON_ArrayForEach(it, data) {
-        if (added >= 12) break;
-        const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
-        const cJSON *lang = cJSON_GetObjectItemCaseSensitive(it, "language");
-        const cJSON *rel = cJSON_GetObjectItemCaseSensitive(it, "releases");
-        char label[64] = {0};
-        if (cJSON_IsArray(rel)) {
-            const cJSON *r0 = cJSON_GetArrayItem(rel, 0);
-            if (cJSON_IsString(r0) && r0->valuestring)
-                snprintf(label, sizeof label, "%s", r0->valuestring);
-        }
-        if (!label[0]) {
-            const cJSON *mv = cJSON_GetObjectItemCaseSensitive(it, "movie");
-            const cJSON *mt = mv ? cJSON_GetObjectItemCaseSensitive(mv, "title") : NULL;
-            if (mt && cJSON_IsString(mt) && mt->valuestring)
-                snprintf(label, sizeof label, "%s", mt->valuestring);
-        }
-        if (cJSON_IsNumber(id)) {
-            char dl[256];
-            snprintf(dl, sizeof dl,
-                     "https://www.podnapisi.net/subtitles/%" PRIi64 "/download",
-                     (int64_t)id->valuedouble);
-            pthread_mutex_lock(&g_mu);
-            add_result_locked(label,
-                              cJSON_IsString(lang) && lang->valuestring ? lang->valuestring : "",
-                              "PODNAPISI", dl);
-            pthread_mutex_unlock(&g_mu);
-            ++added;
-        }
-    }
-    cJSON_Delete(j);
-    return added;
-}
-
-static int search_subdl(const char *api_key)
-{
-    if (!api_key || !api_key[0]) return 0;
-    const char *q = g_search_query[0] ? g_search_query : g_search_title;
-    if (!q[0]) return -1;
-    char qenc[256];
-    url_encode(q, qenc, sizeof qenc);
-    char url[1400];
-    snprintf(url, sizeof url,
-             "https://api.subdl.com/api/v1/subtitles?api_key=%s&film_name=%s&subs_per_page=10",
-             api_key, qenc);
-    if (g_search_season >= 0 && g_search_episode >= 0) {
-        char extra[96];
-        snprintf(extra, sizeof extra, "&season_number=%d&episode_number=%d&type=tv",
-                 g_search_season, g_search_episode);
-        strcat(url, extra);
-    }
-
-    char *body = NULL;
-    size_t len = 0;
-    int status = 0;
-    int rc = evo_net_http_get_sync(url, NULL, 0, &body, &len, &status);
-    if (rc != 0 || !body) {
-        PROV_WARN("websub: subdl request failed rc=%d", rc);
-        return -1;
-    }
-
-    cJSON *j = cJSON_Parse(body);
-    free(body);
-    if (!j) {
-        PROV_WARN("websub: subdl reply was not JSON (%d bytes)", (int)len);
-        return -1;
-    }
-    const cJSON *err = cJSON_GetObjectItemCaseSensitive(j, "error");
-    if (cJSON_IsString(err) && err->valuestring)
-        PROV_LOG("websub: subdl: %s", err->valuestring);
-    const cJSON *subs = cJSON_GetObjectItemCaseSensitive(j, "subtitles");
-    int added = 0;
-    cJSON *it = NULL;
-    cJSON_ArrayForEach(it, subs) {
-        if (added >= 10) break;
-        const cJSON *u = cJSON_GetObjectItemCaseSensitive(it, "url");
-        if (!cJSON_IsString(u) || !u->valuestring || !u->valuestring[0]) continue;
-        const cJSON *rn = cJSON_GetObjectItemCaseSensitive(it, "release_name");
-        const cJSON *lg = cJSON_GetObjectItemCaseSensitive(it, "language");
-        char dl[600];
-        snprintf(dl, sizeof dl, "https://dl.subdl.com%s", u->valuestring);
-        pthread_mutex_lock(&g_mu);
-        add_result_locked(cJSON_IsString(rn) && rn->valuestring ? rn->valuestring : "",
-                          cJSON_IsString(lg) && lg->valuestring ? lg->valuestring : "",
-                          "SUBDL", dl);
-        pthread_mutex_unlock(&g_mu);
-        ++added;
-    }
-    cJSON_Delete(j);
-    return added;
-}
-
-/* OS rows encode their file_id as "os-file://<id>"; the fetch worker
- * performs the /api/v1/download exchange when one is picked. */
-static int search_opensubtitles(const char *api_key)
-{
-    if (!api_key || !api_key[0]) return 0;
-    char hash[21] = {0};
-    int have_hash = (g_search_file[0] == '/') && os_hash_file(g_search_file, hash) == 0;
-
-    const char *q = g_search_query[0] ? g_search_query : g_search_title;
-    char qenc[256] = {0};
-    url_encode(q, qenc, sizeof qenc);
-    char url[1400];
-    if (have_hash && !g_search_query[0])
-        snprintf(url, sizeof url,
-                 "https://api.opensubtitles.com/api/v1/subtitles/?moviehash=%s&subs_per_page=10",
-                 hash);
-    else
-        snprintf(url, sizeof url,
-                 "https://api.opensubtitles.com/api/v1/subtitles/?query=%s&subs_per_page=10",
-                 qenc);
-    if (g_search_season >= 0 && g_search_episode >= 0) {
-        char extra[96];
-        snprintf(extra, sizeof extra, "&season_number=%d&episode_number=%d",
-                 g_search_season, g_search_episode);
-        strcat(url, extra);
-    }
-
-    const char *hdrs[2] = {
-        "Api-Key:",
-        "User-Agent: EVOPlayer v0.14.5",
-    };
-    char keyhdr[256];
-    snprintf(keyhdr, sizeof keyhdr, "Api-Key: %s", api_key);
-    hdrs[0] = keyhdr;
-
-    char *body = NULL;
-    size_t len = 0;
-    int status = 0;
-    int rc = evo_net_http_get_sync(url, hdrs, 2, &body, &len, &status);
-    if (rc != 0 || !body) {
-        PROV_WARN("websub: opensubtitles request failed rc=%d", rc);
-        return -1;
-    }
-
-    cJSON *j = cJSON_Parse(body);
-    free(body);
-    if (!j) {
-        PROV_WARN("websub: opensubtitles reply was not JSON (%d bytes)", (int)len);
-        return -1;
-    }
-    const cJSON *data = cJSON_GetObjectItemCaseSensitive(j, "data");
-    int added = 0;
-    cJSON *it = NULL;
-    cJSON_ArrayForEach(it, data) {
-        if (added >= 10) break;
-        const cJSON *attr = cJSON_GetObjectItemCaseSensitive(it, "attributes");
-        if (!attr) continue;
-        const cJSON *files = cJSON_GetObjectItemCaseSensitive(attr, "files");
-        const cJSON *f0 = cJSON_IsArray(files) ? cJSON_GetArrayItem(files, 0) : NULL;
-        const cJSON *fid = f0 ? cJSON_GetObjectItemCaseSensitive(f0, "file_id") : NULL;
-        if (!fid || !cJSON_IsNumber(fid)) continue;
-        const cJSON *rel = cJSON_GetObjectItemCaseSensitive(attr, "release");
-        const cJSON *lg = cJSON_GetObjectItemCaseSensitive(attr, "language");
-        char osurl[96];
-        snprintf(osurl, sizeof osurl, "os-file://%" PRIi64, (int64_t)fid->valuedouble);
-        char label[64] = {0};
-        if (cJSON_IsString(rel) && rel->valuestring)
-            snprintf(label, sizeof label, "%s", rel->valuestring);
-        char lang[16] = "";
-        if (cJSON_IsString(lg) && lg->valuestring) {
-            snprintf(lang, sizeof lang, "%s", lg->valuestring);   /* some rows: a plain string */
-        } else if (cJSON_IsObject(lg)) {
-            const cJSON *lc = cJSON_GetObjectItemCaseSensitive(lg, "language_code");
-            if (cJSON_IsString(lc) && lc->valuestring)
-                snprintf(lang, sizeof lang, "%s", lc->valuestring);
-        }
-        pthread_mutex_lock(&g_mu);
-        add_result_locked(label, lang, "OPENSUBS", osurl);
-        pthread_mutex_unlock(&g_mu);
-        ++added;
-    }
-    cJSON_Delete(j);
-    return added;
-}
-
 /* ------------------------------------------------------------------ */
 /* search worker                                                      */
 
@@ -801,6 +658,7 @@ static unsigned fnv1a(const char *a, const char *b)
 
 typedef struct {
     int n;
+    int skipped;                   /* answered nil: not set up */
     char ids[PLUG_MAX][EVO_PLUGIN_ID_MAX];
     char names[PLUG_MAX][64];
     evo_plugin_pending_t *calls[PLUG_MAX];
@@ -855,10 +713,28 @@ static int plug_search_end(plug_search_t *ps)
             ++failed;
             continue;
         }
+        /* #401: nil = not set up (no key): not asked. {error = "..."} = the
+         * site did not answer: not the plugin's fault, so no error() that
+         * would count towards stopping it. */
+        if (strcmp(json, "null") == 0) {
+            ++ps->skipped;
+            free(json);
+            continue;
+        }
+        cJSON *obj = cJSON_Parse(json);
+        const cJSON *why = cJSON_IsObject(obj) ? cJSON_GetObjectItemCaseSensitive(obj, "error") : NULL;
+        if (cJSON_IsString(why)) {
+            PROV_WARN("websub: plugin %s: %s", ps->ids[i], why->valuestring);
+            ++failed;
+            cJSON_Delete(obj);
+            free(json);
+            continue;
+        }
+        cJSON_Delete(obj);
         evo_plugin_sub_cand_t c[MAX_RESULTS];
         const int n = evo_plugin_subs_parse(json, c, MAX_RESULTS);
         free(json);
-        char site[16];
+        char site[32];
         snprintf(site, sizeof site, "%s", ps->names[i]);
         for (char *p = site; *p; ++p) *p = (char)toupper((unsigned char)*p);
         pthread_mutex_lock(&g_mu);
@@ -885,7 +761,7 @@ static int plug_search_end(plug_search_t *ps)
         pthread_mutex_unlock(&g_mu);
         PROV_LOG("websub: plugin %s -> %d rows", ps->ids[i], n);
     }
-    return ps->n > 0 && failed == ps->n ? -1 : added;
+    return ps->n > ps->skipped && failed == ps->n - ps->skipped ? -1 : added;
 }
 
 /* download(candidate) for a "plugin:<slot>:<hash>" row: subtitle text, or a
@@ -935,32 +811,10 @@ static int fetch_plugin(const char *url, char **body, size_t *len)
 static void *search_worker(void *arg)
 {
     (void)arg;
-    char subdl_key[128] = {0}, os_key[128] = {0};
-    key_load("subdl.json", "api_key", subdl_key, sizeof subdl_key);
-    key_load("opensubtitles.json", "api_key", os_key, sizeof os_key);
+    /* Every site is a subtitles plugin (#401); they search in parallel and
+     * plug_search_end shows which one is still being waited on. */
     plug_search_t ps;
     plug_search_begin(&ps);
-
-    /* Podnapisi needs no key - run it first so the picker always has a free
-     * source, then the keyed sites. Each stage updates g_stage so the picker
-     * can show which site is being asked. */
-    set_stage("PODNAPISI...");
-    int pn = search_podnapisi();
-    int hit_deadline = 0;
-    {
-        pthread_mutex_lock(&g_mu);
-        hit_deadline = (now_ms() - g_started_ms) > EVO_WEBSUB_DEADLINE_MS;
-        pthread_mutex_unlock(&g_mu);
-    }
-    int os = 0, sd = 0;
-    if (!hit_deadline && os_key[0]) {
-        set_stage("OPENSUBTITLES...");
-        os = search_opensubtitles(os_key);
-    }
-    if (!hit_deadline && subdl_key[0]) {
-        set_stage("SUBDL...");
-        sd = search_subdl(subdl_key);
-    }
     const int pl = plug_search_end(&ps);
 
     pthread_mutex_lock(&g_mu);
@@ -1042,12 +896,12 @@ static void *search_worker(void *arg)
     if (count > 0) {
         g_status = 2;
         snprintf(g_stage, sizeof g_stage, "%d FOUND", count);
-    } else if (!os_key[0] && !subdl_key[0] && pn < 0 && ps.n == 0) {
-        /* Podnapisi is the only keyless site and it failed: a key is the fix */
+    } else if (ps.n == ps.skipped) {
+        /* no plugin on, or only keyed ones without their key */
         g_status = 3;
-        snprintf(g_stage, sizeof g_stage, "ADD A SUBDL OR OPENSUBTITLES KEY IN SETTINGS");
-    } else if (hit_deadline ||
-               (pn < 0 && (!os_key[0] || os < 0) && (!subdl_key[0] || sd < 0) && (ps.n == 0 || pl < 0))) {
+        snprintf(g_stage, sizeof g_stage, "%s", ps.n ? "ADD A SUBDL OR OPENSUBTITLES KEY IN SETTINGS"
+                                                     : "TURN ON A SUBTITLE PLUGIN IN SETTINGS");
+    } else if (pl < 0 || now_ms() - g_started_ms > EVO_WEBSUB_DEADLINE_MS) {
         g_status = 3;
         snprintf(g_stage, sizeof g_stage, "SITES DID NOT ANSWER - CHECK THE INTERNET");
     } else {
@@ -1056,8 +910,7 @@ static void *search_worker(void *arg)
     }
     g_search_running = 0;
     pthread_mutex_unlock(&g_mu);
-    PROV_LOG("websub: search done in %" PRIu64 " ms: podnapisi=%d opensubtitles=%d subdl=%d plugins=%d -> %d results",
-             elapsed, pn, os, sd, pl, count);
+    PROV_LOG("websub: search done in %" PRIu64 " ms: %d plugins -> %d results", elapsed, ps.n, count);
     return NULL;
 }
 
@@ -1217,116 +1070,9 @@ int evo_websub_results_get(int i, evo_websub_result_t *out)
 
 static int fetch_to(const char *url, char **body, size_t *len)
 {
-    if (strncmp(url, "os-file://", 10) == 0)
-        return -2;                              /* handled by fetch_os */
     const char *hdrs[1] = { "Accept: */*" };
     int status = 0;
     return evo_net_http_get_sync(url, hdrs, 1, body, len, &status);
-}
-
-static int fetch_os(const char *file_id, char **body, size_t *len)
-{
-    char key[128] = {0};
-    key_load("opensubtitles.json", "api_key", key, sizeof key);
-    if (!key[0]) return -3;
-
-    char keyhdr[256];
-    snprintf(keyhdr, sizeof keyhdr, "Api-Key: %s", key);
-    const char *UA = "User-Agent: EVOPlayer v0.14.5";
-
-    /* /api/v1/download needs the account's user token; log in on first use
-     * and again when the ~24 h token has expired. */
-    char user[128], pass[128];
-    evo_websub_get_os_user(user, (int)sizeof user, pass, (int)sizeof pass);
-
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        if (!g_os_token[0]) {
-            if (!user[0] || !pass[0]) {
-                pthread_mutex_lock(&g_mu);
-                snprintf(g_stage, sizeof g_stage,
-                         "ADD YOUR OPENSUBTITLES ACCOUNT IN SETTINGS");
-                pthread_mutex_unlock(&g_mu);
-                return -7;
-            }
-            cJSON *post = cJSON_CreateObject();
-            cJSON_AddStringToObject(post, "username", user);
-            cJSON_AddStringToObject(post, "password", pass);
-            char *pd = cJSON_PrintUnformatted(post);
-            cJSON_Delete(post);
-            if (!pd) return -8;
-            const char *lhdrs[2] = { keyhdr, UA };
-            char *resp = NULL;
-            size_t rlen = 0;
-            int status = 0;
-            int rc = evo_net_http_post_sync(
-                "https://api.opensubtitles.com/api/v1/login",
-                pd, lhdrs, 2, &resp, &rlen, &status);
-            free(pd);
-            if (rc != 0 || !resp) {
-                PROV_WARN("websub: opensubtitles login failed rc=%d", rc);
-                pthread_mutex_lock(&g_mu);
-                snprintf(g_stage, sizeof g_stage,
-                         "OPENSUBTITLES LOGIN FAILED - CHECK USER AND PASSWORD");
-                pthread_mutex_unlock(&g_mu);
-                return -9;
-            }
-            cJSON *j = cJSON_Parse(resp);
-            free(resp);
-            const cJSON *t = j ? cJSON_GetObjectItemCaseSensitive(j, "token") : NULL;
-            if (t && cJSON_IsString(t) && t->valuestring)
-                snprintf(g_os_token, sizeof g_os_token, "%s", t->valuestring);
-            if (j) cJSON_Delete(j);
-            if (!g_os_token[0]) {
-                pthread_mutex_lock(&g_mu);
-                snprintf(g_stage, sizeof g_stage,
-                         "OPENSUBTITLES LOGIN REFUSED - CHECK USER AND PASSWORD");
-                pthread_mutex_unlock(&g_mu);
-                return -10;
-            }
-            PROV_LOG("websub: opensubtitles login ok");
-        }
-
-        char authhdr[600];
-        snprintf(authhdr, sizeof authhdr, "Authorization: Bearer %s", g_os_token);
-        const char *hdrs[3] = { keyhdr, UA, authhdr };
-        char post[128];
-        snprintf(post, sizeof post, "{\"file_id\": %s}", file_id);
-
-        char *resp = NULL;
-        size_t rlen = 0;
-        int status = 0;
-        int rc = evo_net_http_post_sync(
-            "https://api.opensubtitles.com/api/v1/download",
-            post, hdrs, 3, &resp, &rlen, &status);
-        if (rc != 0 || !resp) {
-            if (status == 401) {
-                g_os_token[0] = 0;      /* token expired: log in and retry */
-                continue;
-            }
-            PROV_WARN("websub: opensubtitles download request failed rc=%d http=%d", rc, status);
-            pthread_mutex_lock(&g_mu);
-            snprintf(g_stage, sizeof g_stage,
-                     status == 406 ? "OPENSUBTITLES DAILY DOWNLOAD LIMIT REACHED"
-                                   : "OPENSUBTITLES DOWNLOAD FAILED");
-            pthread_mutex_unlock(&g_mu);
-            return -11;
-        }
-        char *link = NULL;
-        cJSON *j = cJSON_Parse(resp);
-        free(resp);
-        if (!j) return -12;
-        const cJSON *l = cJSON_GetObjectItemCaseSensitive(j, "link");
-        if (cJSON_IsString(l) && l->valuestring)
-            link = strdup(l->valuestring);
-        cJSON_Delete(j);
-        if (!link) return -13;
-
-        const char *ghdrs[3] = { keyhdr, UA, authhdr };
-        rc = evo_net_http_get_sync(link, ghdrs, 3, body, len, &status);
-        free(link);
-        return rc;
-    }
-    return -14;
 }
 
 static void *fetch_worker(void *arg)
@@ -1335,7 +1081,7 @@ static void *fetch_worker(void *arg)
     char url[EVO_WEBSUB_URL] = {0};
     char label[96] = {0};
     char lang[16] = {0};
-    char site[16] = {0};
+    char site[32] = {0};
     pthread_mutex_lock(&g_mu);
     if (idx >= 0 && idx < g_result_count) {
         snprintf(url, sizeof url, "%s", g_results[idx].url);
@@ -1376,9 +1122,7 @@ static void *fetch_worker(void *arg)
     char *body = NULL;
     size_t blen = 0;
     int rc;
-    if (strncmp(url, "os-file://", 10) == 0)
-        rc = fetch_os(url + 10, &body, &blen);
-    else if (strncmp(url, "plugin:", 7) == 0)
+    if (strncmp(url, "plugin:", 7) == 0)
         rc = fetch_plugin(url, &body, &blen);
     else
         rc = fetch_to(url, &body, &blen);
@@ -1524,7 +1268,7 @@ int evo_websub_take_was_cached(void)
 
 int evo_websub_is_downloaded(int i)
 {
-    char url[EVO_WEBSUB_URL] = {0}, site[16] = {0}, cached[768];
+    char url[EVO_WEBSUB_URL] = {0}, site[32] = {0}, cached[768];
     pthread_mutex_lock(&g_mu);
     if (i >= 0 && i < g_result_count) {
         snprintf(url, sizeof url, "%s", g_results[i].url);

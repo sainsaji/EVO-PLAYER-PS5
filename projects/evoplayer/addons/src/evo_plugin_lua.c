@@ -12,6 +12,7 @@
  *   evo.http.get(url [, headers])     -> {ok, status, body} | nil, err
  *   evo.http.post(url, body [, headers])
  *   evo.json.decode(s) / encode(v), evo.json.null
+ *   evo.secret(name)                  a placeholder for a key EVO holds, or nil (#401)
  *   evo.settings.get(key [, default]) / set(key, value)   ("settings" permission)
  *   require(name)                     the plugin's own <name>.lua
  *
@@ -390,6 +391,162 @@ static void free_headers(void *p)
     free(h);
 }
 
+/* ------------------------------------------------------------------ */
+/* evo.secret (#401): placeholders that only EVO turns into keys        */
+
+#define SECRET_PRE   "{{evo.secret:"
+#define SECRET_POST  "}}"
+#define SECRET_USE_MAX 4
+#define SECRET_VAL_MAX 1024
+
+static const struct { const char *name, *host; } k_secrets[] = {
+    {"subdl.api_key", "api.subdl.com"},
+    {"opensubtitles.api_key", "api.opensubtitles.com"},
+    {"opensubtitles.token", "api.opensubtitles.com"},
+};
+
+const char *evo_plugin_secret_host(const char *name)
+{
+    if (!name) return NULL;
+    for (size_t i = 0; i < sizeof k_secrets / sizeof k_secrets[0]; ++i)
+        if (strcmp(k_secrets[i].name, name) == 0) return k_secrets[i].host;
+    return NULL;
+}
+
+static int l_secret(lua_State *L)
+{
+    evo_plugin_vm_t *vm = vm_of(L);
+    const char *name = luaL_checkstring(L, 1);
+    char none[1];
+    if (!evo_plugin_secret_host(name) || !vm->ops.secret ||
+        vm->ops.secret(name, EVO_SECRET_CHECK, none, sizeof none) != 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushfstring(L, SECRET_PRE "%s" SECRET_POST, name);
+    return 1;
+}
+
+typedef struct {
+    int  n;
+    char name[SECRET_USE_MAX][48];
+    char value[SECRET_USE_MAX][SECRET_VAL_MAX];
+} secret_use_t;
+
+/* "https://HOST[:port]/..." -> 1 when HOST is exactly `host` (any case). */
+static int url_host_is(const char *url, const char *host)
+{
+    if (strncmp(url, "https://", 8) != 0) return 0;
+    const char *h = url + 8;
+    size_t n = 0;
+    while (h[n] && h[n] != '/' && h[n] != ':' && h[n] != '?' && h[n] != '#') ++n;
+    if (n != strlen(host) || memchr(h, '@', n)) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        char c = h[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != host[i]) return 0;
+    }
+    return 1;
+}
+
+/* The value of secret `name` for this request (fetched once per request). */
+static const char *secret_value(evo_plugin_vm_t *vm, secret_use_t *su, const char *name,
+                                int refresh, char *err, size_t errcap)
+{
+    for (int i = 0; i < su->n; ++i)
+        if (strcmp(su->name[i], name) == 0) return su->value[i];
+    if (su->n >= SECRET_USE_MAX) { snprintf(err, errcap, "too many secrets"); return NULL; }
+    char *v = su->value[su->n];
+    const int mode = refresh && strcmp(name, "opensubtitles.token") == 0 ? EVO_SECRET_REFRESH : EVO_SECRET_GET;
+    if (!vm->ops.secret || vm->ops.secret(name, mode, v, SECRET_VAL_MAX) != 0 || !v[0]) {
+        snprintf(err, errcap, "%s is not set or was refused", name);
+        return NULL;
+    }
+    if (strpbrk(v, "\r\n")) { snprintf(err, errcap, "%s is not usable", name); return NULL; }
+    snprintf(su->name[su->n], sizeof su->name[su->n], "%s", name);
+    ++su->n;
+    return v;
+}
+
+/* A malloc'd copy of s with every placeholder replaced; NULL with err when a
+ * placeholder is unknown or not allowed for `url`. */
+static char *secret_subst(evo_plugin_vm_t *vm, secret_use_t *su, const char *url, const char *s,
+                          int refresh, char *err, size_t errcap)
+{
+    size_t cap = strlen(s) + 1, len = 0;
+    char *out = (char *)malloc(cap);
+    if (!out) { snprintf(err, errcap, "out of memory"); return NULL; }
+    const char *p = s;
+    for (;;) {
+        const char *m = strstr(p, SECRET_PRE);
+        const size_t lit = m ? (size_t)(m - p) : strlen(p);
+        const char *val = "";
+        const char *next = p + lit;
+        if (m) {
+            const char *nb = m + sizeof SECRET_PRE - 1;
+            const char *end = strstr(nb, SECRET_POST);
+            char name[48];
+            if (!end || (size_t)(end - nb) >= sizeof name) { snprintf(err, errcap, "bad secret placeholder"); free(out); return NULL; }
+            memcpy(name, nb, (size_t)(end - nb));
+            name[end - nb] = 0;
+            const char *host = evo_plugin_secret_host(name);
+            if (!host) { snprintf(err, errcap, "unknown secret %s", name); free(out); return NULL; }
+            if (!url_host_is(url, host)) { snprintf(err, errcap, "%s only goes to https://%s", name, host); free(out); return NULL; }
+            val = secret_value(vm, su, name, refresh, err, errcap);
+            if (!val) { free(out); return NULL; }
+            next = end + sizeof SECRET_POST - 1;
+        }
+        const size_t need = len + lit + strlen(val) + 1;
+        if (need > cap) {
+            cap = need * 2;
+            char *g = (char *)realloc(out, cap);
+            if (!g) { free(out); snprintf(err, errcap, "out of memory"); return NULL; }
+            out = g;
+        }
+        memcpy(out + len, p, lit);
+        len += lit;
+        memcpy(out + len, val, strlen(val));
+        len += strlen(val);
+        out[len] = 0;
+        if (!m) break;
+        p = next;
+    }
+    return out;
+}
+
+/* Replaces every used secret value in the reply with its placeholder. */
+static char *secret_scrub(char *resp, size_t *len, const secret_use_t *su)
+{
+    for (int i = 0; i < su->n && resp; ++i) {
+        const char *v = su->value[i];
+        const size_t vl = strlen(v);
+        if (vl < 4 || *len < vl) continue;
+        char mark[80];
+        snprintf(mark, sizeof mark, SECRET_PRE "%s" SECRET_POST, su->name[i]);
+        const size_t ml = strlen(mark);
+        size_t hits = 0;
+        for (size_t k = 0; k + vl <= *len; ++k)
+            if (resp[k] == v[0] && memcmp(resp + k, v, vl) == 0) { ++hits; k += vl - 1; }
+        if (!hits) continue;
+        const size_t nl = *len - hits * vl + hits * ml;
+        char *o = (char *)malloc(nl + 1);
+        if (!o) { memset(resp, 0, *len); *len = 0; return resp; }   /* never leak it */
+        size_t w = 0;
+        for (size_t k = 0; k < *len;) {
+            if (k + vl <= *len && resp[k] == v[0] && memcmp(resp + k, v, vl) == 0) {
+                memcpy(o + w, mark, ml); w += ml; k += vl;
+            } else {
+                o[w++] = resp[k++];
+            }
+        }
+        o[w] = 0;
+        free(resp);
+        resp = o;
+        *len = w;
+    }
+    return resp;
+}
+
 static int do_http(lua_State *L, const char *method, int url_idx, int body_idx, int hdr_idx)
 {
     evo_plugin_vm_t *vm = vm_of(L);
@@ -443,7 +600,47 @@ static int do_http(lua_State *L, const char *method, int url_idx, int body_idx, 
     char *resp = NULL;
     size_t resp_len = 0;
     int status = 0;
-    const int rc = vm->ops.http(method, url, body, (const char **)hdrs, nh, &resp, &resp_len, &status);
+    int rc;
+    int has_secret = strstr(url, SECRET_PRE) || (body && strstr(body, SECRET_PRE));
+    for (int i = 0; i < nh && !has_secret; ++i) has_secret = strstr(hdrs[i], SECRET_PRE) != NULL;
+    if (!has_secret) {
+        rc = vm->ops.http(method, url, body, (const char **)hdrs, nh, &resp, &resp_len, &status);
+    } else {
+        /* #401: no Lua call in here, so plain frees are safe */
+        secret_use_t *su = (secret_use_t *)calloc(1, sizeof *su);
+        char serr[160] = "";
+        rc = -1;
+        for (int attempt = 0; su && attempt < 2; ++attempt) {
+            su->n = 0;
+            char *surl = secret_subst(vm, su, url, url, attempt, serr, sizeof serr);
+            char *sbody = surl && body ? secret_subst(vm, su, url, body, attempt, serr, sizeof serr) : NULL;
+            char *sh[HEADERS_MAX] = {0};
+            int ok = surl && (!body || sbody);
+            for (int i = 0; ok && i < nh; ++i) ok = (sh[i] = secret_subst(vm, su, url, hdrs[i], attempt, serr, sizeof serr)) != NULL;
+            int token = 0;
+            for (int i = 0; i < su->n; ++i) token |= strcmp(su->name[i], "opensubtitles.token") == 0;
+            if (ok) {
+                free(resp);
+                resp = NULL;
+                resp_len = 0;
+                rc = vm->ops.http(method, surl, sbody, (const char **)sh, nh, &resp, &resp_len, &status);
+            }
+            free(surl);
+            free(sbody);
+            for (int i = 0; i < nh; ++i) free(sh[i]);
+            if (!ok) { rc = -1; break; }
+            if (!(token && status == 401 && attempt == 0)) break;   /* expired token: log in again */
+        }
+        if (su) resp = secret_scrub(resp, &resp_len, su);
+        free(su);
+        if (serr[0]) {
+            box_release(hb);
+            free(resp);
+            lua_pushnil(L);
+            lua_pushstring(L, serr);
+            return 2;
+        }
+    }
     box_release(hb);
     if (rc < 0) {
         free(resp);
@@ -688,6 +885,8 @@ static int setup_state(lua_State *L)
     lua_setfield(L, -2, "toast");
     lua_pushcfunction(L, l_now);
     lua_setfield(L, -2, "now");
+    lua_pushcfunction(L, l_secret);
+    lua_setfield(L, -2, "secret");
 
     static const luaL_Reg http[] = {{"get", l_http_get}, {"post", l_http_post}, {NULL, NULL}};
     luaL_newlib(L, http);

@@ -15,9 +15,22 @@ skip and the rest) come with #398; themes with #399; the Marketplace with #400.
   settings.json  written by EVO: what the plugin stored with evo.settings
 ```
 
-The folder name must be the plugin's `id`. Built-in plugins are embedded in EVO
-(`evo_plugins_add_builtin()`) and listed first; an installed plugin with a
-built-in's id is ignored.
+The folder name must be the plugin's `id`.
+
+**Built-in plugins** (#401) are the same folders under
+`projects/evoplayer/assets/plugins/<id>/`, embedded by
+`tools/bundle_rml_assets.py` and registered at start
+(`evo_plugins_register_bundled()`); they are listed first with BUILT-IN. Today:
+Podnapisi, SubDL and OpenSubtitles (`org.evo.subs.*`), Skip From Chapters,
+Episode Names, Sound Presets and the themes Carbon, Ember and Aurora. A theme
+may come without main.lua (data only: nothing runs). EVO's C providers (IPTV,
+Xtream, Emby, Jellyfin, Plex, Stremio, Nuvio) are listed too, as
+`BUILT-IN, NATIVE` (`org.evo.provider.<id>`): no Lua, just a switch that hides
+the provider everywhere. An installed copy with
+the same id runs instead only when its version is higher (the row then says
+BUILT-IN, UPDATED); an older or equal one is ignored. Removing that copy in the
+Marketplace deletes its files but keeps `settings.json`, and the built-in runs
+again. A plain built-in cannot be removed, only switched off.
 
 ## plugin.json
 
@@ -80,13 +93,35 @@ the render thread.
 | `evo.now()` | Seconds on a monotonic clock, for timers and timing (the sandbox has no `os`). |
 | `evo.http.get(url [, headers [, {max = bytes}]])` | Returns `{ok, status, body}`, or `nil, err`. `headers` is `{["Name"] = "value"}`, at most 16. With `max`, the body is cut to its first bytes before it enters Lua and `truncated = true` is set (a podcast feed can be 20 MB; the plugin has 16 MB). |
 | `evo.http.post(url, body [, headers [, {max = bytes}]])` | The same, as a POST. |
+| `evo.secret(name)` | A placeholder for a key EVO holds, or `nil` when it is not set. See below. |
 | `evo.json.decode(s)` / `evo.json.encode(v)` | JSON. A JSON `null` decodes to `evo.json.null`; an empty table encodes as `{}`. |
 | `evo.settings.get(key [, default])` / `set(key, value)` | Per-plugin storage in its `settings.json` (needs the `settings` permission). Values are strings (up to 4096 bytes), numbers or booleans; `nil` deletes. At most 128 keys. |
 | `require(name)` | Loads the plugin's own `<name>.lua` (letters, digits, `_`). |
 
 `evo.http` only reaches hosts the manifest lists (checked before any network
 access; URLs with a `user@` part are refused). Requests go through `evo_net`,
-so they get its connect deadline and read timeouts.
+so they get its connect deadline and read timeouts. An HTTP error status is an
+answer, not a failure: a 406 comes back as `{ok = false, status = 406}`; `nil`
+means no answer at all (DNS, connect, TLS).
+
+### Keys: `evo.secret`
+
+A plugin never sees a key or token. `evo.secret(name)` returns the text
+`{{evo.secret:<name>}}`; put it in a URL, header or body and `evo.http`
+replaces it with the real value, only on an `https` request to the secret's own
+host. That host is fixed in EVO (`evo_plugin_secret_host()`), not taken from
+the manifest, so a plugin cannot send a key anywhere else. The value is
+replaced by the placeholder again in the reply before Lua sees it.
+
+| Name | Goes to | Value |
+|---|---|---|
+| `subdl.api_key` | `api.subdl.com` | The SubDL key from Settings |
+| `opensubtitles.api_key` | `api.opensubtitles.com` | The OpenSubtitles key from Settings |
+| `opensubtitles.token` | `api.opensubtitles.com` | A login token: EVO logs in with the account from Settings on first use, and again once when a request with it gets a 401 |
+
+The values live where Settings has always kept them
+(`opensubtitles.json`, `subdl.json` in the data folder); `evo_websub_secret()`
+reads them.
 
 ## Options (any kind)
 

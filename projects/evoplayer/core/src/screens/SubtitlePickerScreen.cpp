@@ -243,7 +243,7 @@ void SubtitlePickerScreen::refreshTracks() {
             searchRow.trackId = kWebSearchTrack;
             searchRow.label = "SEARCH ONLINE...";
             searchRow.detail = n > 0 ? "SEARCH THE WEB SITES AGAIN"
-                                     : "SEARCH PODNAPISI, OPENSUBTITLES AND SUBDL";
+                                     : "SEARCH EVERY SUBTITLE PLUGIN";
             m_tracks.push_back(std::move(searchRow));
         }
     }

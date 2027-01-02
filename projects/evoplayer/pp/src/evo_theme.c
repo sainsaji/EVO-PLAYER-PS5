@@ -1,5 +1,8 @@
 /*
- * evo_theme — built-in themes and the .theme file loader.
+ * evo_theme — the theme list: MIDNIGHT (compiled in: the default and the base
+ * every other theme inherits from), theme plugins (#399: CARBON, EMBER and
+ * AURORA ship as built-in plugins, more come from the Marketplace; see
+ * addons/src/evo_plugin_theme.c) and .theme files.
  *
  * File format, deliberately boring so it can be written by hand:
  *
@@ -38,9 +41,17 @@
 #endif
 
 static evo_theme g_themes[EVO_THEME_MAX];
+static char      g_ids[EVO_THEME_MAX][96];     /* plugin id per entry, "" = not a plugin */
 static int       g_count;
 static int       g_active;
 static int       g_inited;
+static evo_theme g_files[EVO_THEME_MAX];       /* .theme files */
+static int       g_file_count;
+static evo_theme g_plug[EVO_THEME_MAX];        /* #399 theme plugins */
+static char      g_plug_id[EVO_THEME_MAX][96];
+static int       g_plug_count;
+static char      g_wanted[EVO_THEME_NAME_MAX]; /* the saved choice, even before its plugin loaded */
+static unsigned  g_rev = 1;
 
 /* ------------------------------------------------------------------------ */
 /* Built-ins.
@@ -75,72 +86,6 @@ static const evo_theme k_builtin[] = {
         .text_muted      = EVO_RGBA(0x5E, 0x71, 0x8C, 255),
         .radius = 16, .border_px = 1, .shadow_px = 12, .rail_px = 4,
         .row_h = 84, .row_gap = 10, .pad_x = 24,
-    },
-    {
-        .name = "CARBON",
-        .bg_top          = EVO_RGBA(0x0F, 0x0F, 0x11, 255),
-        .bg_bottom       = EVO_RGBA(0x05, 0x05, 0x06, 255),
-        .scrim           = EVO_RGBA(0x00, 0x00, 0x00, 150),
-        .surface         = EVO_RGBA(0x1C, 0x1C, 0x20, 235),
-        .surface_alt     = EVO_RGBA(0x14, 0x14, 0x18, 235),
-        .surface_sel     = EVO_RGBA(0x2A, 0x2A, 0x30, 245),
-        .surface_sel_alt = EVO_RGBA(0x1F, 0x1F, 0x24, 245),
-        .border          = EVO_RGBA(0x33, 0x33, 0x3A, 170),
-        .border_sel      = EVO_RGBA(0xE8, 0xE8, 0xEE, 200),
-        .shadow          = EVO_RGBA(0x00, 0x00, 0x00, 140),
-        .accent          = EVO_RGBA(0xF2, 0xF2, 0xF5, 255),
-        .accent_soft     = EVO_RGBA(0xFF, 0xFF, 0xFF, 40),
-        .accent_alt      = EVO_RGBA(0xFF, 0x6B, 0x35, 255),
-        .danger          = EVO_RGBA(0xFF, 0x4F, 0x4F, 255),
-        .text_primary    = EVO_RGBA(0xF5, 0xF5, 0xF7, 255),
-        .text_secondary  = EVO_RGBA(0xA0, 0xA0, 0xA8, 255),
-        .text_muted      = EVO_RGBA(0x66, 0x66, 0x6E, 255),
-        .radius = 12, .border_px = 1, .shadow_px = 14, .rail_px = 4,
-        .row_h = 96, .row_gap = 14, .pad_x = 28,
-    },
-    {
-        .name = "EMBER",
-        .bg_top          = EVO_RGBA(0x14, 0x0C, 0x08, 255),
-        .bg_bottom       = EVO_RGBA(0x07, 0x04, 0x02, 255),
-        .scrim           = EVO_RGBA(0x00, 0x00, 0x00, 150),
-        .surface         = EVO_RGBA(0x24, 0x16, 0x0E, 235),
-        .surface_alt     = EVO_RGBA(0x18, 0x0E, 0x08, 235),
-        .surface_sel     = EVO_RGBA(0x3A, 0x22, 0x11, 245),
-        .surface_sel_alt = EVO_RGBA(0x28, 0x17, 0x0C, 245),
-        .border          = EVO_RGBA(0x4A, 0x30, 0x1C, 170),
-        .border_sel      = EVO_RGBA(0xFF, 0xA5, 0x28, 220),
-        .shadow          = EVO_RGBA(0x00, 0x00, 0x00, 140),
-        .accent          = EVO_RGBA(0xFF, 0xA5, 0x28, 255),
-        .accent_soft     = EVO_RGBA(0xFF, 0x7A, 0x18, 60),
-        .accent_alt      = EVO_RGBA(0xFF, 0x4D, 0x4D, 255),
-        .danger          = EVO_RGBA(0xFF, 0x6E, 0x4A, 255),
-        .text_primary    = EVO_RGBA(0xFF, 0xF3, 0xE6, 255),
-        .text_secondary  = EVO_RGBA(0xC7, 0xA9, 0x8E, 255),
-        .text_muted      = EVO_RGBA(0x8A, 0x6E, 0x56, 255),
-        .radius = 14, .border_px = 1, .shadow_px = 12, .rail_px = 4,
-        .row_h = 96, .row_gap = 14, .pad_x = 28,
-    },
-    {
-        .name = "AURORA",
-        .bg_top          = EVO_RGBA(0x05, 0x12, 0x12, 255),
-        .bg_bottom       = EVO_RGBA(0x01, 0x06, 0x08, 255),
-        .scrim           = EVO_RGBA(0x00, 0x00, 0x00, 150),
-        .surface         = EVO_RGBA(0x0D, 0x24, 0x24, 235),
-        .surface_alt     = EVO_RGBA(0x08, 0x18, 0x1A, 235),
-        .surface_sel     = EVO_RGBA(0x11, 0x3A, 0x35, 245),
-        .surface_sel_alt = EVO_RGBA(0x0B, 0x26, 0x25, 245),
-        .border          = EVO_RGBA(0x1E, 0x4A, 0x46, 170),
-        .border_sel      = EVO_RGBA(0x3D, 0xF5, 0xC0, 220),
-        .shadow          = EVO_RGBA(0x00, 0x00, 0x00, 130),
-        .accent          = EVO_RGBA(0x3D, 0xF5, 0xC0, 255),
-        .accent_soft     = EVO_RGBA(0x24, 0xC9, 0xA0, 60),
-        .accent_alt      = EVO_RGBA(0x9B, 0x8C, 0xFF, 255),
-        .danger          = EVO_RGBA(0xFF, 0x6B, 0x7A, 255),
-        .text_primary    = EVO_RGBA(0xE8, 0xFF, 0xF8, 255),
-        .text_secondary  = EVO_RGBA(0x93, 0xC3, 0xB8, 255),
-        .text_muted      = EVO_RGBA(0x56, 0x82, 0x7A, 255),
-        .radius = 16, .border_px = 1, .shadow_px = 12, .rail_px = 4,
-        .row_h = 96, .row_gap = 14, .pad_x = 28,
     },
 };
 
@@ -191,6 +136,52 @@ static void trim(char *s)
         *--e = 0;
 }
 
+int evo_theme_apply_kv(evo_theme *t, const char *key, const char *val)
+{
+    if (!t || !key || !val) return 0;
+    #define COL(k, field)  \
+        if (!strcmp(key, k)) return parse_colour(val, &t->field);
+    #define NUM(k, field)  \
+        if (!strcmp(key, k)) { t->field = (int16_t)atoi(val); return 1; }
+
+    if (!strcmp(key, "name")) {
+        snprintf(t->name, sizeof t->name, "%s", val);
+        return 1;
+    }
+    COL("bg_top",          bg_top)
+    COL("bg_bottom",       bg_bottom)
+    COL("scrim",           scrim)
+    COL("surface",         surface)
+    COL("surface_alt",     surface_alt)
+    COL("surface_sel",     surface_sel)
+    COL("surface_sel_alt", surface_sel_alt)
+    COL("border",          border)
+    COL("border_sel",      border_sel)
+    COL("shadow",          shadow)
+    COL("accent",          accent)
+    COL("accent_soft",     accent_soft)
+    COL("accent_alt",      accent_alt)
+    COL("danger",          danger)
+    COL("text_primary",    text_primary)
+    COL("text_secondary",  text_secondary)
+    COL("text_muted",      text_muted)
+    NUM("radius",    radius)
+    NUM("border_px", border_px)
+    NUM("shadow_px", shadow_px)
+    NUM("rail_px",   rail_px)
+    NUM("row_h",     row_h)
+    NUM("row_gap",   row_gap)
+    NUM("pad_x",     pad_x)
+    #undef COL
+    #undef NUM
+    return -1;                       /* not a theme key */
+}
+
+void evo_theme_default(evo_theme *out)
+{
+    if (out) *out = k_builtin[0];
+}
+
 static int load_theme_file(const char *path, evo_theme *t)
 {
     FILE *f = fopen(path, "r");
@@ -233,42 +224,7 @@ static int load_theme_file(const char *path, evo_theme *t)
         trim(val);
         if (!key[0] || !val[0]) continue;
 
-        #define COL(k, field)  \
-            if (!strcmp(key, k)) { parse_colour(val, &t->field); continue; }
-        #define NUM(k, field)  \
-            if (!strcmp(key, k)) { t->field = (int16_t)atoi(val); continue; }
-
-        if (!strcmp(key, "name")) {
-            snprintf(t->name, sizeof t->name, "%s", val);
-            continue;
-        }
-        COL("bg_top",          bg_top)
-        COL("bg_bottom",       bg_bottom)
-        COL("scrim",           scrim)
-        COL("surface",         surface)
-        COL("surface_alt",     surface_alt)
-        COL("surface_sel",     surface_sel)
-        COL("surface_sel_alt", surface_sel_alt)
-        COL("border",          border)
-        COL("border_sel",      border_sel)
-        COL("shadow",          shadow)
-        COL("accent",          accent)
-        COL("accent_soft",     accent_soft)
-        COL("accent_alt",      accent_alt)
-        COL("danger",          danger)
-        COL("text_primary",    text_primary)
-        COL("text_secondary",  text_secondary)
-        COL("text_muted",      text_muted)
-        NUM("radius",    radius)
-        NUM("border_px", border_px)
-        NUM("shadow_px", shadow_px)
-        NUM("rail_px",   rail_px)
-        NUM("row_h",     row_h)
-        NUM("row_gap",   row_gap)
-        NUM("pad_x",     pad_x)
-
-        #undef COL
-        #undef NUM
+        evo_theme_apply_kv(t, key, val);
     }
 
     fclose(f);
@@ -276,6 +232,40 @@ static int load_theme_file(const char *path, evo_theme *t)
 }
 
 /* ------------------------------------------------------------------------ */
+
+/* MIDNIGHT, then the theme plugins, then the files; a name already listed is
+ * skipped. The active theme is kept by name; the saved choice wins when it is
+ * back. Returns 1 when the active theme had to fall back to MIDNIGHT. */
+static int rebuild(void)
+{
+    char active[EVO_THEME_NAME_MAX];
+    snprintf(active, sizeof active, "%s", (g_count > 0 && g_active < g_count) ? g_themes[g_active].name : "");
+    g_count = 0;
+    g_themes[g_count] = k_builtin[0];
+    g_ids[g_count][0] = 0;
+    ++g_count;
+    for (int pass = 0; pass < 2; ++pass) {
+        const int n = pass == 0 ? g_plug_count : g_file_count;
+        for (int i = 0; i < n && g_count < EVO_THEME_MAX; ++i) {
+            const evo_theme *t = pass == 0 ? &g_plug[i] : &g_files[i];
+            int dup = 0;
+            for (int k = 0; k < g_count && !dup; ++k) dup = strcmp(g_themes[k].name, t->name) == 0;
+            if (dup) continue;
+            g_themes[g_count] = *t;
+            snprintf(g_ids[g_count], sizeof g_ids[g_count], "%s", pass == 0 ? g_plug_id[i] : "");
+            ++g_count;
+        }
+    }
+    int pick = -1;
+    for (int i = 0; i < g_count && pick < 0; ++i)
+        if (g_wanted[0] && strcmp(g_themes[i].name, g_wanted) == 0) pick = i;
+    for (int i = 0; i < g_count && pick < 0; ++i)
+        if (active[0] && strcmp(g_themes[i].name, active) == 0) pick = i;
+    const int fell_back = pick < 0 && active[0] && strcmp(active, k_builtin[0].name) != 0;
+    g_active = pick < 0 ? 0 : pick;
+    ++g_rev;
+    return fell_back;
+}
 
 void evo_theme_init(void)
 {
@@ -285,39 +275,69 @@ void evo_theme_init(void)
     if (g_inited)
         return;
     g_inited = 1;
+    g_file_count = 0;
 
-    for (int i = 0; i < BUILTIN_COUNT && g_count < EVO_THEME_MAX; i++)
-        g_themes[g_count++] = k_builtin[i];
-
-    /* Plug and play: whatever is on the stick, in directory order. */
+    /* Plug and play: whatever is in the folder, in directory order. */
     char theme_dir[512];
     snprintf(theme_dir, sizeof theme_dir, "%s", EVO_THEME_DIR);
 
     d = evo_opendir(theme_dir);
-    if (!d)
-        return;
+    if (d) {
+        while ((e = evo_readdir(d)) != NULL && g_file_count < EVO_THEME_MAX) {
+            size_t n = strlen(e->d_name);
+            char path[512];
 
-    while ((e = evo_readdir(d)) != NULL && g_count < EVO_THEME_MAX) {
-        size_t n = strlen(e->d_name);
-        char path[512];
+            if (n < 7 || strcmp(e->d_name + n - 6, ".theme") != 0)
+                continue;
+            if (e->d_name[0] == '.')
+                continue;
 
-        if (n < 7 || strcmp(e->d_name + n - 6, ".theme") != 0)
-            continue;
-        if (e->d_name[0] == '.')
-            continue;
-
-        snprintf(path, sizeof path, "%s/%s", theme_dir, e->d_name);
-        if (load_theme_file(path, &g_themes[g_count]))
-            g_count++;
+            snprintf(path, sizeof path, "%s/%s", theme_dir, e->d_name);
+            if (load_theme_file(path, &g_files[g_file_count]))
+                g_file_count++;
+        }
+        evo_closedir(d);
     }
-    evo_closedir(d);
+    rebuild();
 }
+
+int evo_theme_set_plugin_themes(const evo_theme *themes, const char (*ids)[96], int n)
+{
+    if (!g_inited) evo_theme_init();
+    if (n < 0) n = 0;
+    if (n > EVO_THEME_MAX) n = EVO_THEME_MAX;
+    for (int i = 0; i < n; ++i) {
+        g_plug[i] = themes[i];
+        snprintf(g_plug_id[i], sizeof g_plug_id[i], "%s", ids ? ids[i] : "");
+    }
+    g_plug_count = n;
+    return rebuild();
+}
+
+const char *evo_theme_plugin_id(int index)
+{
+    if (!g_inited) evo_theme_init();
+    if (index < 0 || index >= g_count || !g_ids[index][0]) return NULL;
+    return g_ids[index];
+}
+
+evo_theme *evo_theme_current_mut(void)
+{
+    return (evo_theme *)evo_theme_current();
+}
+
+void evo_theme_touch(void) { ++g_rev; }
+unsigned evo_theme_revision(void) { return g_rev; }
 
 void evo_theme_reset(void)
 {
     g_count  = 0;
     g_active = 0;
     g_inited = 0;
+    g_plug_count = 0;
+    g_file_count = 0;
+    g_wanted[0] = 0;
+    ++g_rev;
 }
 
 const evo_theme *evo_theme_current(void)
@@ -363,6 +383,8 @@ int evo_theme_set(int index)
     if (index < 0) index = g_count - 1;
     if (index >= g_count) index = 0;
     g_active = index;
+    snprintf(g_wanted, sizeof g_wanted, "%s", g_themes[index].name);
+    ++g_rev;
     return g_active;
 }
 
@@ -381,5 +403,7 @@ int evo_theme_set_by_name(const char *name)
         if (strcmp(g_themes[i].name, name) == 0)
             return evo_theme_set(i);
     }
+    /* #399: not here (yet): a theme plugin may bring it once plugins load */
+    snprintf(g_wanted, sizeof g_wanted, "%s", name);
     return g_active;
 }

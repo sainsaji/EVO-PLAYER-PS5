@@ -1,0 +1,11 @@
+{
+  "id": "org.evo.playback.episodes",
+  "name": "Episode Names",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "EVO Player",
+  "description": "Finds the next and previous episode of a file by its name (S01E02, 1x02, Season 1 Episode 2) and season folders, on USB and network shares.",
+  "kinds": ["playback"],
+  "permissions": [],
+  "license": "GPL-3.0-or-later"
+}

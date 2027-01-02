@@ -30,7 +30,7 @@ extern "C" {
 /* The plugin API this EVO provides. A manifest's "api" must be <= this. */
 #define EVO_PLUGIN_API_VERSION 1
 
-#define EVO_PLUGIN_MAX        32
+#define EVO_PLUGIN_MAX        64
 #define EVO_PLUGIN_ID_MAX     96
 #define EVO_PLUGIN_KINDS_MAX  8
 #define EVO_PLUGIN_HOSTS_MAX  16
@@ -83,7 +83,27 @@ typedef struct evo_plugin_ops {
     void (*toast)(const char *title, const char *msg);
     /* evo.version; also checked against a manifest's min_evo. */
     const char *evo_version;
+    /* #401 secrets (NULL = none). mode CHECK: 0 when the secret is set (out
+     * untouched); GET: 0 and the value in out; REFRESH: fetch a new one (an
+     * expired login token). -1 when it is not set or cannot be had. Called on
+     * a worker; may block (a login). */
+    int  (*secret)(const char *name, int mode, char *out, size_t cap);
 } evo_plugin_ops_t;
+
+#define EVO_SECRET_CHECK   0
+#define EVO_SECRET_GET     1
+#define EVO_SECRET_REFRESH 2
+
+/* #401: a plugin never sees a key or token. evo.secret(name) gives it a
+ * placeholder ("{{evo.secret:<name>}}") that evo.http swaps for the value only
+ * on https requests to the secret's own host, fixed here in EVO (not in the
+ * manifest), and the value is scrubbed from the reply. The secrets:
+ *   subdl.api_key          -> api.subdl.com
+ *   opensubtitles.api_key  -> api.opensubtitles.com
+ *   opensubtitles.token    -> api.opensubtitles.com (EVO logs in with the saved
+ *                             account; a 401 logs in again and retries once)
+ * Returns the host a secret may go to, NULL for an unknown name. */
+const char *evo_plugin_secret_host(const char *name);
 
 /* ------------------------------------------------------------------ */
 /* vm                                                                  */
@@ -148,8 +168,10 @@ typedef struct evo_plugin_info {
     char author[64];
     char description[256];
     char icon_path[256];           /* "" = no icon; built-ins use the kit path */
-    int  builtin;
-    int  enabled;                  /* the user's switch */
+    int  builtin;                  /* ships inside EVO (#401) */
+    int  updated;                  /* a built-in running a newer Marketplace copy */
+    int  native;                   /* #401: a feature in EVO's own code (a provider), listed with a switch */
+    int  enabled;                 /* the user's switch */
     int  state;                    /* EVO_PLUGIN_STATE_* */
     char error[160];
 } evo_plugin_info_t;
@@ -194,6 +216,11 @@ typedef struct evo_plugin_playback {
     const char *path;              /* file path or URL, tokens already removed */
     const char *provider;          /* "" = local file */
     const char *item_id;           /* the provider's id, "" = local */
+    /* #401: the file's chapters, for the media table's `chapters` list (skip
+     * plugins read intro/credits from their titles). Copied, up to 64. */
+    int                 chapter_count;
+    const double       *chapter_starts;   /* seconds */
+    const char *const  *chapter_titles;
 } evo_plugin_playback_t;
 
 void evo_plugin_events_tick(const evo_plugin_playback_t *pb, long long now_ms);
@@ -211,7 +238,9 @@ int  evo_plugins_call_kind(const char *kind, const char *fn, const char *args_js
 
 /* #400 Marketplace. reload: (re)read <root>/<id>/ after an install or update
  * and start it if its switch is on (0, or -1 with err). forget: stop and hide
- * a plugin whose folder was deleted. Main thread. */
+ * a plugin whose folder was deleted; for a built-in (#401) it drops the
+ * installed copy and runs the built-in one again (-1 when there is no copy).
+ * Main thread. */
 int  evo_plugins_reload(const char *id, char *err, size_t errcap);
 int  evo_plugins_forget(const char *id);
 /* The plugins folder and the EVO version the registry checks against. */
@@ -313,6 +342,11 @@ int  evo_plugin_skip_parse(const char *json, double duration, evo_plugin_skip_ma
 void evo_plugin_skip_begin(const char *media_json, double duration);
 /* No file: forgets the marks; late answers are dropped. */
 void evo_plugin_skip_clear(void);
+/* #401: the file the list belongs to - the media table's `path` (a local
+ * path, a URL without credentials or query, or evo://<provider>/<item>); ""
+ * when none. The player compares it with its own file, so marks that arrive
+ * before the player noticed the new file are not lost. */
+const char *evo_plugin_skip_owner(void);
 /* The current file's marks; *gen changes whenever the list does. */
 int  evo_plugin_skip_get(evo_plugin_skip_mark_t *out, int max, unsigned *gen);
 /* Host tests: where the asks go instead of evo_plugins_call_kind(); NULL restores it. */
@@ -322,9 +356,66 @@ void evo_plugin_skip_set_sink_for_test(evo_plugin_call_kind_fn fn);
 void evo_plugin_meta_set_sink_for_test(evo_plugin_call_kind_fn fn);
 
 /* Registers an embedded plugin; call before evo_plugins_init(). The strings
- * must outlive the registry (string literals). */
+ * must outlive the registry (string literals). #401: an installed copy with
+ * the same id and a higher version runs instead; forgetting that copy falls
+ * back to the built-in one. */
 int  evo_plugins_add_builtin(const char *manifest_json, const char *main_lua,
                              const char *icon_path);
+
+/* #401: a native built-in - a provider written in C (Jellyfin, Plex, IPTV...)
+ * listed in Settings -> Plugins like any plugin, with an icon and a switch.
+ * It has no Lua and no worker: "running" just means switched on. Its id is
+ * "org.evo.provider.<provider_id>". Call before evo_plugins_init(); strings
+ * are copied. */
+int  evo_plugins_add_native(const char *provider_id, const char *name, const char *description,
+                            const char *icon_path);
+/* 0 when the user switched provider `provider_id`'s native plugin off, else 1
+ * (also for a provider that is not listed). Main thread. */
+int  evo_plugins_native_on(const char *provider_id);
+
+/* #399: a plugin's own files (theme.json, icons/..., fonts/...): from its
+ * folder, or for a built-in from the embedded copy through the reader EVO
+ * sets (evo_rmlui_bundle.cpp). name is relative, no "..". 0 with a malloc'd
+ * *out (NUL-terminated), or -1. Main thread. */
+typedef int (*evo_plugin_builtin_reader)(const char *id, const char *name, char **out, size_t *len);
+void evo_plugins_set_builtin_reader(evo_plugin_builtin_reader fn);
+int  evo_plugins_read_file(const char *id, const char *name, char **out, size_t *len, size_t max);
+/* Bumped whenever a plugin starts, stops, is switched, installed or removed. */
+unsigned evo_plugins_revision(void);
+
+/* #399 theme kind (evo_plugin_theme.c): once a frame, keeps the theme list in
+ * step with the running theme plugins and runs a theme's Lua theme(ctx) (when
+ * it has one) on a change and every 10 minutes. */
+void evo_plugin_theme_tick(long long now_ms);
+/* A file the active theme plugin ships in place of EVO's own asset (key as
+ * the kit uses it: "icons/icon_home.png", "wallpaper/x.jpg", "fonts/x.ttf").
+ * 1 with a malloc'd *out, 0 when the theme does not replace it. Main thread. */
+int  evo_plugin_theme_asset(const char *key, char **out, size_t *len);
+
+/* #402 audio kind (evo_plugin_audio.c): presets(media) -> rows in the player
+ * menu; picking one sets EVO's DSP (media/include/evo_audio_dsp.h). */
+typedef struct evo_plugin_audio_preset {
+    char  id[64];
+    char  label[96];
+    char  detail[96];
+    int   night;                   /* 0..100 */
+    float dialogue_db;             /* 0..12 */
+    float bass_db, mid_db, treble_db;   /* -12..12 */
+} evo_plugin_audio_preset_t;
+/* A presets() result -> presets (rows without id or label are dropped). */
+int  evo_plugin_audio_parse(const char *json, evo_plugin_audio_preset_t *out, int max);
+/* Applies (and remembers) a plugin's preset; NULLs = effects off. Main thread. */
+void evo_plugin_audio_choose(const char *plugin, const evo_plugin_audio_preset_t *p);
+/* The remembered pick: 1 with plugin / preset ids, 0 when effects are off. */
+int  evo_plugin_audio_current(char *plugin, size_t pcap, char *preset, size_t scap);
+/* Once a frame: applies the saved pick once its plugin runs; a plugin that
+ * goes off takes its effect with it. Main thread. */
+void evo_plugin_audio_tick(void);
+void evo_plugin_audio_reset_for_test(void);
+
+/* EVO only (evo_rmlui_bundle.cpp, #401): registers every embedded
+ * assets/plugins/<id>/ as a built-in. Returns how many. */
+int  evo_plugins_register_bundled(void);
 
 /* EVO only (evo_plugin_glue.c): evo_plugins_init() with evo_net, evo.log and
  * toasts. Call once /data is reachable; later calls do nothing. */

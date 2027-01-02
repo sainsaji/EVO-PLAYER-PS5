@@ -6,6 +6,7 @@
  * the runtime and ui_sdf.pipe are known to be up. If anything fails the kit
  * stays off for the session and every screen keeps its RmlUi version.
  */
+#include "evo_plugin.h"   /* #399 theme plugin assets */
 #include "evo_rmlui_bridge.h"
 #include "evo_hui.h"
 
@@ -76,6 +77,14 @@ class BundleTextures final : public evo::kit::TextureHost
         std::string key = path;
         while (key.compare(0, 3, "../") == 0)
             key.erase(0, 3);
+        /* #399: the active theme plugin may ship its own copy */
+        char *mine = nullptr;
+        size_t mine_len = 0;
+        if (evo_plugin_theme_asset(key.c_str(), &mine, &mine_len)) {
+            bytes->assign(mine, mine_len);
+            std::free(mine);
+            return true;
+        }
         const EvoRmlBundleFile *f = evo_rmlui_bundle_find(key);
         if (!f)
             return false;
@@ -416,6 +425,25 @@ struct Kit
 
     bool load_font(const char *path, hui::gfx::Font *font, hui::ui::FontRef *ref)
     {
+        /* #399: a theme plugin's font, when the active theme ships one (read at
+         * start: fonts change at the next launch). The bytes stay alive with
+         * the font. */
+        std::string key = path;
+        const size_t fonts = key.find("fonts/");
+        if (fonts != std::string::npos) key.erase(0, fonts);
+        char *mine = nullptr;
+        size_t mine_len = 0;
+        if (evo_plugin_theme_asset(key.c_str(), &mine, &mine_len)) {
+            if (font->load(std::string_view(mine, mine_len))) {
+                evo_boot_log("hui: font %s from the theme", key.c_str());
+                ref->font = font;
+                ref->texture = batch.create_font_texture(*font);
+                if (ref->texture)
+                    return true;
+            }
+            evo_boot_log("hui: theme font %s unreadable, using EVO's", key.c_str());
+            std::free(mine);
+        }
         const EvoRmlBundleFile *f = evo_rmlui_bundle_find(path);
         if (!f || !font->load(std::string_view(reinterpret_cast<const char *>(f->data), f->size)))
         {
@@ -644,6 +672,13 @@ void evo_hui_end_frame(void)
         k.drawn_last_frame = Screen::none;
         k.current = Screen::none;
     }
+}
+
+void evo_hui_theme_assets_changed(void)
+{
+    Kit &k = kit();
+    if (k.state == Kit::up && k.textures)
+        k.textures->clear();
 }
 
 void evo_hui_set_theme(const evo_rmlui_theme_t *theme)

@@ -318,3 +318,24 @@ int evo_market_remove(const char *root, const char *id)
     if (!exists(dir)) return 0;
     return remove_tree(dir, 2);
 }
+
+/* #401: removing the Marketplace copy of a built-in keeps its settings.json
+ * (the built-in copy reads the same file). */
+int evo_market_remove_code(const char *root, const char *id)
+{
+    if (!root || !id || !id[0] || strchr(id, '/') || id[0] == '.') return -1;
+    char dir[320], path[512];
+    snprintf(dir, sizeof dir, "%s/%s", root, id);
+    evo_dir_t *d = evo_opendir(dir);
+    if (!d) return exists(dir) ? -1 : 0;
+    struct dirent *e;
+    int bad = 0;
+    while ((e = evo_readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        if (strcmp(e->d_name, "settings.json") == 0) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        if (remove_tree(path, 2) != 0) bad = 1;
+    }
+    evo_closedir(d);
+    return bad ? -1 : 0;
+}

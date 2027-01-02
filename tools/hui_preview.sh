@@ -3,6 +3,8 @@
 # tools/hui_preview.sh - render EVO's ps5-homebrew-ui screens on the host.
 #
 #   ./tools/hui_preview.sh [width height]     -> output/uiview/hui_*.png
+#   EVO_HUI_THEME=ember ./tools/hui_preview.sh  any theme plugin (#399): a name
+#                       (built-in org.evo.theme.<name>) or a plugin folder
 #
 # Builds tools/hui_preview/hui_preview.cpp with the kit's OpenGL backend and
 # EVO's screen code (projects/evoplayer/ui_kit), then renders every fixture
@@ -14,7 +16,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ ! -f /.dockerenv ]]; then
     cd "${ROOT}"
-    MSYS_NO_PATHCONV=1 exec docker compose run --rm ps5-dev bash ./tools/hui_preview.sh "$@"
+    MSYS_NO_PATHCONV=1 exec docker compose run --rm -e EVO_HUI_THEME ps5-dev bash ./tools/hui_preview.sh "$@"
 fi
 
 KIT="${ROOT}/third_party/ps5-homebrew-ui"

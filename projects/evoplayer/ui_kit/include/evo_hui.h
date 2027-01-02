@@ -27,6 +27,9 @@ int  evo_hui_wants_frame(void);
 void evo_hui_end_frame(void);
 
 void evo_hui_set_theme(const evo_rmlui_theme_t* theme);
+/* #399: the active theme changed: drop cached icons and images, so files a
+ * theme plugin replaces (icons/, wallpaper/) are read again. */
+void evo_hui_theme_assets_changed(void);
 void evo_hui_update_nav(const evo_rmlui_nav_params_t* params);
 
 /* Dev remote (#115): the kit screen on display and its focused item, or NULL

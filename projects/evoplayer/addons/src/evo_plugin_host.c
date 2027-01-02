@@ -66,7 +66,30 @@ typedef struct rec {
     int                    call_errors;
     int                    logged_failure;
     int                    removed;         /* #400: uninstalled; hidden, its slot reused on reinstall */
+    int                    bi;              /* #401: g_builtins index + 1; 0 = not a built-in */
+    char                   bversion[24];    /* #401: the built-in copy's version */
+    int                    native;          /* #401: a C feature listed with a switch; no worker */
+    int                    data_only;       /* #399: a theme with no main.lua: nothing to run */
 } rec_t;
+
+static evo_plugin_builtin_reader g_builtin_reader;
+static unsigned g_revision = 1;                 /* #399: bumped when the running set may have changed */
+
+/* #399: a plugin that only declares `theme` may come without main.lua. */
+static int theme_only(const evo_plugin_manifest_t *m)
+{
+    return m->kind_count == 1 && strcmp(m->kinds[0], "theme") == 0;
+}
+
+typedef struct native_def {
+    char id[EVO_PLUGIN_ID_MAX];
+    char name[64];
+    char description[256];
+    char icon[256];
+} native_def_t;
+#define NATIVE_MAX 16
+static native_def_t g_natives[NATIVE_MAX];
+static int g_native_count;
 
 typedef struct builtin {
     const char *manifest;
@@ -244,6 +267,7 @@ static void state_flush(void)
 
 static void set_state_locked(worker_t *w, int state, const char *err)
 {
+    ++g_revision;
     rec_t *r = &g_recs[w->rec];
     if (r->gen != w->gen) return;      /* stale worker */
     r->info.state = state;
@@ -429,6 +453,14 @@ static void start_worker(int idx)
     const int busy = r->w != NULL;
     pthread_mutex_unlock(&g_mu);
     if (busy || r->info.state == EVO_PLUGIN_STATE_INVALID) return;
+    if (r->native || r->data_only) {   /* #401 / #399: nothing to run: on is on */
+        pthread_mutex_lock(&g_mu);
+        r->info.state = EVO_PLUGIN_STATE_RUNNING;
+        r->info.error[0] = 0;
+        ++g_revision;
+        pthread_mutex_unlock(&g_mu);
+        return;
+    }
     worker_t *w = (worker_t *)calloc(1, sizeof *w);
     if (!w) return;
     pthread_mutex_init(&w->mu, NULL);
@@ -472,6 +504,7 @@ static void stop_worker(int idx, int new_state)
     r->w = NULL;
     ++r->gen;                          /* the old worker is stale from here */
     if (new_state >= 0) r->info.state = new_state;
+    ++g_revision;
     if (w) {
         pthread_mutex_lock(&w->mu);
         w->stop = 1;
@@ -514,6 +547,46 @@ static void fill_info(rec_t *r)
     snprintf(r->info.description, sizeof r->info.description, "%s", r->m.description);
 }
 
+/* #401: point a rec at its embedded copy (bi = g_builtins index + 1). */
+static void rec_use_builtin(rec_t *r, const evo_plugin_manifest_t *m, int bi)
+{
+    r->m = *m;
+    fill_info(r);
+    r->bi = bi;
+    snprintf(r->bversion, sizeof r->bversion, "%s", m->version);
+    r->info.builtin = 1;
+    r->info.updated = 0;
+    r->dir[0] = 0;
+    r->builtin_main = g_builtins[bi - 1].main_lua;
+    r->data_only = !r->builtin_main;
+    r->info.icon_path[0] = 0;
+    if (g_builtins[bi - 1].icon_path)
+        snprintf(r->info.icon_path, sizeof r->info.icon_path, "%s", g_builtins[bi - 1].icon_path);
+}
+
+/* Point a rec at an installed folder; a built-in rec becomes "updated". */
+static void rec_use_folder(rec_t *r, const evo_plugin_manifest_t *m, const char *dir)
+{
+    char path[320];
+    r->m = *m;
+    fill_info(r);
+    r->info.builtin = r->bi != 0;
+    r->info.updated = r->bi != 0;
+    snprintf(r->dir, sizeof r->dir, "%s", dir);
+    r->builtin_main = NULL;
+    snprintf(path, sizeof path, "%s/main.lua", dir);
+    FILE *lf = fopen(path, "rb");
+    r->data_only = !lf && theme_only(m);
+    if (lf) fclose(lf);
+    snprintf(path, sizeof path, "%s/icon.png", dir);
+    if (icon_ok(path)) {
+        snprintf(r->info.icon_path, sizeof r->info.icon_path, "%s", path);
+    } else {
+        if (!r->bi) r->info.icon_path[0] = 0;     /* a built-in keeps its own icon */
+        plog(m->id, 1, "icon.png missing or not 256x256%s%s", "", "");
+    }
+}
+
 static void add_invalid(const char *folder, const char *err)
 {
     rec_t *r = new_rec();
@@ -543,27 +616,81 @@ static void scan_installed(void)
         free(json);
         if (rc != 0) { add_invalid(name, err); continue; }
         if (strcmp(m.id, name) != 0) { add_invalid(name, "folder name is not the plugin id"); continue; }
-        if (find_id(m.id) >= 0) { plog(m.id, 1, "installed copy ignored: a built-in has this id%s%s", "", ""); continue; }
+        const int have = find_id(m.id);
+        if (have >= 0) {
+            rec_t *b = &g_recs[have];
+            if (b->bi && evo_semver_cmp(m.version, b->bversion) > 0) {
+                rec_use_folder(b, &m, dir);
+                plog(m.id, 0, "installed %s replaces the built-in %s", m.version, b->bversion);
+            } else {
+                plog(m.id, 1, "installed copy ignored: the built-in %s is as new%s", b->bversion, "");
+            }
+            continue;
+        }
         rec_t *r = new_rec();
-        if (!r) { plog(m.id, 1, "not loaded: more than %s plugins%s", "32", ""); break; }
-        r->m = m;
-        fill_info(r);
-        snprintf(r->dir, sizeof r->dir, "%s", dir);
-        snprintf(path, sizeof path, "%s/icon.png", dir);
-        if (icon_ok(path)) snprintf(r->info.icon_path, sizeof r->info.icon_path, "%s", path);
-        else plog(m.id, 1, "icon.png missing or not 256x256%s%s", "", "");
+        if (!r) { plog(m.id, 1, "not loaded: more than %s plugins%s", "64", ""); break; }
+        rec_use_folder(r, &m, dir);
     }
     evo_closedir(d);
 }
 
 int evo_plugins_add_builtin(const char *manifest_json, const char *main_lua, const char *icon_path)
 {
-    if (g_inited || g_builtin_count >= EVO_PLUGIN_MAX || !manifest_json || !main_lua) return -1;
+    if (g_inited || g_builtin_count >= EVO_PLUGIN_MAX || !manifest_json) return -1;   /* main_lua NULL: a theme (#399) */
     g_builtins[g_builtin_count].manifest = manifest_json;
     g_builtins[g_builtin_count].main_lua = main_lua;
     g_builtins[g_builtin_count].icon_path = icon_path;
     ++g_builtin_count;
     return 0;
+}
+
+int evo_plugins_add_native(const char *provider_id, const char *name, const char *description,
+                           const char *icon_path)
+{
+    if (g_inited || g_native_count >= NATIVE_MAX || !provider_id || !provider_id[0] || !name) return -1;
+    native_def_t *d = &g_natives[g_native_count];
+    snprintf(d->id, sizeof d->id, "org.evo.provider.%s", provider_id);
+    for (int i = 0; i < g_native_count; ++i)
+        if (strcmp(g_natives[i].id, d->id) == 0) return -1;
+    snprintf(d->name, sizeof d->name, "%s", name);
+    snprintf(d->description, sizeof d->description, "%s", description ? description : "");
+    snprintf(d->icon, sizeof d->icon, "%s", icon_path ? icon_path : "");
+    ++g_native_count;
+    return 0;
+}
+
+void evo_plugins_set_builtin_reader(evo_plugin_builtin_reader fn) { g_builtin_reader = fn; }
+unsigned evo_plugins_revision(void) { return g_revision; }
+
+int evo_plugins_read_file(const char *id, const char *name, char **out, size_t *len, size_t max)
+{
+    if (!id || !name || !out || !name[0] || name[0] == '/' || strstr(name, "..") || strchr(name, '\\')) return -1;
+    *out = NULL;
+    if (len) *len = 0;
+    const int i = find_id(id);
+    if (i < 0) return -1;
+    char dir[256];
+    pthread_mutex_lock(&g_mu);
+    snprintf(dir, sizeof dir, "%s", g_recs[i].dir);
+    const int bi = g_recs[i].bi;
+    pthread_mutex_unlock(&g_mu);
+    if (dir[0]) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/%s", dir, name);
+        *out = read_file(path, max, len);
+        return *out ? 0 : -1;
+    }
+    if (bi && g_builtin_reader) return g_builtin_reader(id, name, out, len);
+    return -1;
+}
+
+int evo_plugins_native_on(const char *provider_id)
+{
+    if (!g_inited || !provider_id) return 1;
+    char id[EVO_PLUGIN_ID_MAX];
+    snprintf(id, sizeof id, "org.evo.provider.%s", provider_id);
+    const int i = find_id(id);
+    return i < 0 || !g_recs[i].native || g_recs[i].info.enabled;
 }
 
 void evo_plugins_set_root_for_test(const char *root, const char *evo_version)
@@ -583,6 +710,7 @@ int evo_plugins_init(const evo_plugin_ops_t *ops)
     if (!g_root_set_for_test) snprintf(g_root, sizeof g_root, "%s", evo_data_path("plugins"));
     g_inited = 1;
     g_count = 0;
+    ++g_revision;
 
     for (int i = 0; i < g_builtin_count; ++i) {
         evo_plugin_manifest_t m;
@@ -591,14 +719,27 @@ int evo_plugins_init(const evo_plugin_ops_t *ops)
             add_invalid("built-in", err);
             continue;
         }
+        if (find_id(m.id) >= 0) { plog(m.id, 1, "built-in registered twice%s%s", "", ""); continue; }
+        if (!g_builtins[i].main_lua && !theme_only(&m)) { add_invalid(m.id, "main.lua missing"); continue; }
         rec_t *r = new_rec();
         if (!r) break;
-        r->m = m;
+        rec_use_builtin(r, &m, i + 1);
+    }
+    for (int i = 0; i < g_native_count; ++i) {
+        if (find_id(g_natives[i].id) >= 0) continue;
+        rec_t *r = new_rec();
+        if (!r) break;
+        snprintf(r->m.id, sizeof r->m.id, "%s", g_natives[i].id);
+        snprintf(r->m.name, sizeof r->m.name, "%s", g_natives[i].name);
+        snprintf(r->m.version, sizeof r->m.version, "%s", g_version);
+        snprintf(r->m.author, sizeof r->m.author, "EVO Player");
+        snprintf(r->m.description, sizeof r->m.description, "%s", g_natives[i].description);
+        r->m.api = EVO_PLUGIN_API_VERSION;
         fill_info(r);
+        r->native = 1;
+        r->info.native = 1;
         r->info.builtin = 1;
-        r->builtin_main = g_builtins[i].main_lua;
-        if (g_builtins[i].icon_path)
-            snprintf(r->info.icon_path, sizeof r->info.icon_path, "%s", g_builtins[i].icon_path);
+        snprintf(r->info.icon_path, sizeof r->info.icon_path, "%s", g_natives[i].icon);
     }
     scan_installed();
 
@@ -724,8 +865,8 @@ int evo_plugins_reload(const char *id, char *err, size_t errcap)
         return -1;
     }
     int i = find_any_id(id);
-    if (i >= 0 && g_recs[i].info.builtin) {
-        if (err && errcap) snprintf(err, errcap, "a built-in plugin has this id");
+    if (i >= 0 && g_recs[i].bi && evo_semver_cmp(m.version, g_recs[i].bversion) <= 0) {
+        if (err && errcap) snprintf(err, errcap, "the built-in copy (%s) is as new", g_recs[i].bversion);
         return -1;
     }
     if (i >= 0) {
@@ -739,12 +880,7 @@ int evo_plugins_reload(const char *id, char *err, size_t errcap)
     }
     rec_t *r = &g_recs[i];
     pthread_mutex_lock(&g_mu);
-    r->m = m;
-    fill_info(r);
-    snprintf(r->dir, sizeof r->dir, "%s", dir);
-    snprintf(path, sizeof path, "%s/icon.png", dir);
-    r->info.icon_path[0] = 0;
-    if (icon_ok(path)) snprintf(r->info.icon_path, sizeof r->info.icon_path, "%s", path);
+    rec_use_folder(r, &m, dir);
     r->info.error[0] = 0;
     r->info.state = EVO_PLUGIN_STATE_OFF;
     r->removed = 0;
@@ -759,7 +895,24 @@ int evo_plugins_reload(const char *id, char *err, size_t errcap)
 int evo_plugins_forget(const char *id)
 {
     const int i = find_id(id ? id : "");
-    if (i < 0 || g_recs[i].info.builtin) return -1;
+    if (i < 0 || g_recs[i].native) return -1;   /* a native is part of EVO */
+    rec_t *r = &g_recs[i];
+    if (r->bi) {
+        /* #401: drop the installed copy, run the built-in one again */
+        if (!r->info.updated) return -1;
+        evo_plugin_manifest_t m;
+        char err[160];
+        if (evo_plugin_manifest_parse(g_builtins[r->bi - 1].manifest, g_version, &m, err, sizeof err) != 0)
+            return -1;
+        stop_worker(i, EVO_PLUGIN_STATE_OFF);
+        pthread_mutex_lock(&g_mu);
+        rec_use_builtin(r, &m, r->bi);
+        r->info.error[0] = 0;
+        pthread_mutex_unlock(&g_mu);
+        if (r->info.enabled) start_worker(i);
+        plog(id, 0, "back to the built-in %s%s", m.version, "");
+        return 0;
+    }
     stop_worker(i, EVO_PLUGIN_STATE_OFF);
     pthread_mutex_lock(&g_mu);
     g_recs[i].removed = 1;
@@ -776,6 +929,7 @@ int evo_plugins_set_enabled(const char *id, int on)
     if (i < 0 || g_recs[i].info.state == EVO_PLUGIN_STATE_INVALID) return -1;
     rec_t *r = &g_recs[i];
     r->info.enabled = on ? 1 : 0;
+    ++g_revision;
     state_save();
     if (on) {
         stop_worker(i, -1);            /* a failed one gets a fresh start */
@@ -873,7 +1027,10 @@ int evo_plugins_list_kind(const char *kind, char ids[][EVO_PLUGIN_ID_MAX], char 
     int n = 0;
     pthread_mutex_lock(&g_mu);
     for (int i = 0; i < g_count && n < max; ++i) {
-        if (!rec_takes_calls(&g_recs[i]) || !rec_has_kind(&g_recs[i], kind)) continue;
+        /* a data-only theme (#399) has no worker but is running all the same */
+        const int up = rec_takes_calls(&g_recs[i]) ||
+                       (g_recs[i].data_only && g_recs[i].info.state == EVO_PLUGIN_STATE_RUNNING);
+        if (!up || !rec_has_kind(&g_recs[i], kind)) continue;
         if (ids) snprintf(ids[n], EVO_PLUGIN_ID_MAX, "%s", g_recs[i].info.id);
         if (names) snprintf(names[n], 64, "%s", g_recs[i].info.name);
         ++n;

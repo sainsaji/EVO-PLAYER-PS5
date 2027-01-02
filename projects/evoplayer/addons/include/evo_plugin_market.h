@@ -56,6 +56,9 @@ int  evo_market_install(const evo_market_entry_t *e, const unsigned char *zip, s
 
 /* Deletes root/<id>. 0, or -1. */
 int  evo_market_remove(const char *root, const char *id);
+/* #401: deletes root/<id>'s files but keeps settings.json and the folder
+ * (removing the Marketplace copy of a built-in plugin). 0, or -1. */
+int  evo_market_remove_code(const char *root, const char *id);
 
 /* <0, 0, >0 like strcmp on two semver strings (a thin wrapper for the UI). */
 int  evo_market_version_cmp(const char *a, const char *b);

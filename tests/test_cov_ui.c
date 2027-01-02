@@ -364,11 +364,11 @@ static void theme_files(void)
 
     evo_theme_reset();
     TEST_ASSERT(strcmp(evo_theme_current()->name, "MIDNIGHT") == 0, "default is MIDNIGHT");
-    base = 4;
+    base = 1;                                     /* MIDNIGHT; the rest are plugins since #399 */
     TEST_ASSERT(evo_theme_count() == base + 2, "two files loaded, others skipped");
     TEST_ASSERT(evo_theme_name(-1) == NULL && evo_theme_name(99) == NULL, "name out of range");
     TEST_ASSERT(evo_theme_at(-1) == NULL && evo_theme_at(99) == NULL, "at out of range");
-    TEST_ASSERT(strcmp(evo_theme_name(1), "CARBON") == 0, "built-in order");
+    TEST_ASSERT(evo_theme_plugin_id(0) == NULL && evo_theme_plugin_id(base) == NULL, "no plugin ids");
 
     idx = evo_theme_set_by_name("SUNSET");
     TEST_ASSERT(idx >= base, "file theme found");
@@ -388,7 +388,36 @@ static void theme_files(void)
     TEST_ASSERT(evo_theme_set(-1) == base + 1, "set wraps below");
     TEST_ASSERT(evo_theme_set(base + 2) == 0, "set wraps above");
     TEST_ASSERT(evo_theme_index() == 0, "index");
-    TEST_ASSERT(evo_theme_set_by_name("EMBER") == 2, "built-in by name");
+
+    /* #399: plugin themes come after MIDNIGHT and before the files; a saved
+     * name that is not there yet is picked when its plugin arrives; a theme
+     * that goes away while active falls back to MIDNIGHT, and comes back. */
+    evo_theme pt[2];
+    evo_theme_default(&pt[0]);
+    evo_theme_default(&pt[1]);
+    TEST_ASSERT(evo_theme_apply_kv(&pt[0], "name", "EMBER") == 1 && evo_theme_apply_kv(&pt[0], "accent", "#FFA528") == 1,
+                "apply name/accent");
+    TEST_ASSERT(evo_theme_apply_kv(&pt[0], "accent_soft", "nope") == 0 && evo_theme_apply_kv(&pt[0], "what", "1") == -1,
+                "bad value / unknown key");
+    evo_theme_apply_kv(&pt[1], "name", "SUNSET");           /* same name as a file: the plugin wins */
+    const char ids[2][96] = {"org.evo.theme.ember", "org.x.sunset"};
+    const unsigned rev0 = evo_theme_revision();
+    TEST_ASSERT(evo_theme_set_by_name("EMBER") == 0, "EMBER not there yet");
+    TEST_ASSERT(evo_theme_set_plugin_themes(pt, ids, 2) == 0 && evo_theme_revision() != rev0, "added");
+    TEST_ASSERT(strcmp(evo_theme_current()->name, "EMBER") == 0, "the saved choice is picked when it arrives");
+    TEST_ASSERT(evo_theme_count() == base + 3, "MIDNIGHT, EMBER, SUNSET (plugin), CUSTOM (file)");
+    TEST_ASSERT(strcmp(evo_theme_plugin_id(1), "org.evo.theme.ember") == 0 && evo_theme_plugin_id(3) == NULL, "ids");
+    TEST_ASSERT(evo_theme_current()->accent == EVO_RGBA(0xFF, 0xA5, 0x28, 255), "values");
+    TEST_ASSERT(evo_theme_set_plugin_themes(pt + 1, ids + 1, 1) == 1, "EMBER went away");
+    TEST_ASSERT(evo_theme_index() == 0, "fell back to MIDNIGHT");
+    TEST_ASSERT(evo_theme_set_plugin_themes(pt, ids, 2) == 0 && strcmp(evo_theme_current()->name, "EMBER") == 0,
+                "back when the plugin is");
+    evo_theme_current_mut()->accent = EVO_RGBA(1, 2, 3, 255);
+    const unsigned rev1 = evo_theme_revision();
+    evo_theme_touch();
+    TEST_ASSERT(evo_theme_revision() != rev1 && evo_theme_current()->accent == EVO_RGBA(1, 2, 3, 255), "touch");
+    evo_theme_set_plugin_themes(NULL, NULL, 0);
+    evo_theme_set(0);
 
     /* Back to a clean default for everything after this test. */
     unlink("/tmp/evo_themes/sunset.theme");

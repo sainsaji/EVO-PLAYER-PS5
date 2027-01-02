@@ -1,0 +1,13 @@
+{
+  "id": "org.evo.theme.aurora",
+  "name": "Aurora",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "EVO Player",
+  "description": "Teal-green with a mint accent. A built-in theme: data only, no Lua.",
+  "kinds": [
+    "theme"
+  ],
+  "permissions": [],
+  "license": "GPL-3.0-or-later"
+}

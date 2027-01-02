@@ -65,9 +65,12 @@ Return a list of `{kind, start, stop}`, seconds:
 | `stop` | Where it ends (`end` also works, as `["end"]`). Leave it out for "to the end". |
 
 Anything shorter than 1 s, of another kind or without a `start` is dropped;
-`{}` or `nil` means no marks. Several skip plugins add up (16 marks at most).
-The media server's own segments win over plugins; chapter names (Intro,
-Credits) are used only when neither has any.
+`{}` or `nil` means no marks. Several skip plugins add up (16 marks at most);
+a mark overlapping one of the same kind that came first is dropped. The media
+server's own segments win over plugins. The file's chapters come in the media
+table as `chapters = {{title, start}, ...}`: the built-in **Skip From
+Chapters** plugin (`assets/plugins/org.evo.skip.chapters`) turns titles like
+Intro, Opening, OP, Recap, Credits, Ending, ED, Outro into marks (#401).
 
 ```lua
 function markers(m)
@@ -78,9 +81,11 @@ end
 
 ## `subtitles`
 
-A subtitle site in the subtitle picker's SEARCH ONLINE list, next to the
-built-in ones. EVO asks every `subtitles` plugin while it asks the built-in
-sites, and waits for the answers within the search's 45 s limit.
+A subtitle site in the subtitle picker's SEARCH ONLINE list. Every site is a
+plugin: Podnapisi, SubDL and OpenSubtitles ship built in (their `main.lua` in
+`projects/evoplayer/assets/plugins/org.evo.subs.*` are worked examples, keys
+included). EVO asks all running `subtitles` plugins at once and waits for the
+answers within the search's 45 s limit.
 
 `search(media)` gets:
 
@@ -92,7 +97,15 @@ sites, and waits for the answers within the search's 45 s limit.
 | `file`, `path` | The file name and its path (no passwords, no `?query`). |
 | `moviehash` | The OpenSubtitles hash of a local file, `""` otherwise. |
 
-It returns a list of candidates. EVO shows `label` (or `name`, `release`,
+It returns a list of candidates, or:
+
+- `nil` when the plugin is not set up (no key): it is left out, and when every
+  plugin says so the picker asks for a key;
+- `{error = "..."}` when the site did not answer. EVO counts the site as down
+  ("SITES DID NOT ANSWER" when all are) without blaming the plugin; an `error()`
+  would count towards stopping it for the session.
+
+A list of candidates: EVO shows `label` (or `name`, `release`,
 `title`), `lang` (or `language`; a two-letter code like `en` ranks English
 first) and `detail`; the whole table comes back to `download(candidate)` when
 the user picks the row, so keep whatever you need in it (an id, a URL).
@@ -101,7 +114,8 @@ the user picks the row, so keep whatever you need in it (an id, a URL).
 or `{url = "https://..."}` for EVO to fetch (zip and gz are unpacked). The URL's
 host must be in the plugin's network permissions. EVO saves the file next to
 the video as `<video>.<lang>.srt` when it can (the data folder otherwise) and
-loads it.
+loads it. On an expected failure (no account, a daily limit) show an
+`evo.toast` and return `nil` rather than raising.
 
 ```lua
 function search(m)
@@ -177,6 +191,64 @@ function on_tick(m)
   if deadline and evo.now() >= deadline then deadline = nil return {stop = true} end
 end
 ```
+
+### Episode names (`episodes`, `season_folders`)
+
+A `playback` plugin may also read file names for next / previous episode
+(#401). EVO lists the folder (USB, or an SMB/FTP share) on a worker when a
+file starts, asks `episodes(names)` and, for season folders,
+`season_folders(names)`, then picks the file after / before the one playing.
+
+| Function | Gets | Returns, one entry per name |
+|---|---|---|
+| `episodes(names)` | file names | `{season, episode, show}` or `false`; `show` is the text before the marker, lower-case letters and digits |
+| `season_folders(names)` | folder names | the season number, or `false` |
+
+The first playback plugin that answers a list wins. The built-in **Episode
+Names** plugin (`assets/plugins/org.evo.playback.episodes`) reads S01E02,
+S01.E02, S01E01E02, 1x02, "Season 1 Episode 2" and "Season 02" / "Series 2" /
+"S2" folders; a new naming style is a change there, not in EVO.
+
+## `audio`
+
+Presets for EVO's own audio effects (#402; `media/src/evo_audio_dsp.c`). Lua
+never touches samples: it names values, EVO does the work on decoded audio
+(never on bitstream passthrough).
+
+`presets(media)` returns rows for the player menu (hold Options):
+
+| Field | Value |
+|---|---|
+| `id`, `label` | Required. `detail` is the line under it. |
+| `night` | 0..100: compression of loud passages (a peak compressor, half the reduction made up). |
+| `dialogue` | 0..12 dB: the centre channel on 5.1/7.1, the 1.5 kHz speech band of the mid signal on stereo. |
+| `bass`, `mid`, `treble` | -12..12 dB: shelf at 120 Hz, bell at 1 kHz, shelf at 8 kHz. |
+
+The menu marks the active preset ON and adds "Audio effects off". EVO keeps the
+pick in `<plugins>/.audio` and applies it again at the next start once the
+plugin runs; a plugin switched off takes its effect with it. A soft limiter
+keeps peaks under full scale; with every value neutral the samples are
+untouched. Built-in example: **Sound Presets** (`org.evo.audio.presets`).
+
+## `theme`
+
+Colours, metrics and assets for the whole UI (#399). A theme plugin needs no
+Lua: `plugin.json` with `"kinds": ["theme"]`, `theme.json` and `icon.png`.
+
+- `theme.json`: the keys of a `.theme` file ([theming.md](../ui/theming.md)):
+  `{"name": "SOLAR", "accent": "#FFB000", "radius": 14, ...}`; anything left
+  out inherits from MIDNIGHT. `name` defaults to the plugin's name in capitals.
+- Assets: a file at the same path as EVO's replaces it while the theme is on:
+  `icons/<name>.png`, `wallpaper/<file>`, `fonts/<name>.ttf` (fonts at the next
+  start).
+- Optional Lua: `theme(ctx)` with `ctx = {hour, minute}` returns colour keys to
+  change (not the name); asked when the theme becomes active and every 10 min.
+
+Themes switch live in Settings > Interface > THEME. A theme.json that does not
+parse leaves the plugin out; a theme switched off or removed while active
+falls back to MIDNIGHT and comes back with the plugin. Preview on the host:
+`EVO_HUI_THEME=<name or folder> ./tools/hui_preview.sh`. Built in: Carbon,
+Ember, Aurora (`assets/plugins/org.evo.theme.*`).
 
 ## `metadata`
 

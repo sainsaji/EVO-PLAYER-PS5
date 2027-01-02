@@ -1,0 +1,11 @@
+{
+  "id": "org.evo.subs.subdl",
+  "name": "SubDL",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "EVO Player",
+  "description": "Subtitles from subdl.com in SEARCH ONLINE. Needs a free SubDL API key in Settings; the plugin never sees it.",
+  "kinds": ["subtitles"],
+  "permissions": ["network:api.subdl.com", "network:dl.subdl.com"],
+  "license": "GPL-3.0-or-later"
+}

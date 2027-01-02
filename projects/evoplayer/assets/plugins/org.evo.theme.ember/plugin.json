@@ -1,0 +1,13 @@
+{
+  "id": "org.evo.theme.ember",
+  "name": "Ember",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "EVO Player",
+  "description": "Warm charcoal with an amber accent. A built-in theme: data only, no Lua.",
+  "kinds": [
+    "theme"
+  ],
+  "permissions": [],
+  "license": "GPL-3.0-or-later"
+}

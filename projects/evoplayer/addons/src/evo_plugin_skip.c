@@ -27,6 +27,7 @@ static struct {
     double                 dur;
     int                    count;
     evo_plugin_skip_mark_t marks[EVO_PLUGIN_SKIP_MAX];
+    char                   owner[768];   /* #401: the media table's path: whose marks these are */
 } s;
 
 typedef struct {
@@ -93,12 +94,19 @@ static void on_markers(int ok, const char *json, const char *err, void *user)
     ask_ctx_t *c = (ask_ctx_t *)user;
     (void)err;                      /* "no function markers" and errors alike: no marks */
     if (ok && c->ask == s.ask && s.count < EVO_PLUGIN_SKIP_MAX) {
-        const int got = evo_plugin_skip_parse(json, s.dur, s.marks + s.count,
-                                              EVO_PLUGIN_SKIP_MAX - s.count);
-        if (got > 0) {
-            s.count += got;
-            ++s.gen;
+        evo_plugin_skip_mark_t got_m[EVO_PLUGIN_SKIP_MAX];
+        const int got = evo_plugin_skip_parse(json, s.dur, got_m, EVO_PLUGIN_SKIP_MAX - s.count);
+        int added = 0;
+        for (int i = 0; i < got; ++i) {
+            /* #401: two plugins marking the same intro (e.g. AniSkip and the
+             * chapter titles): the first answer wins */
+            int dup = 0;
+            for (int k = 0; k < s.count && !dup; ++k)
+                dup = s.marks[k].kind == got_m[i].kind && got_m[i].start_sec < s.marks[k].end_sec &&
+                      s.marks[k].start_sec < got_m[i].end_sec;
+            if (!dup && s.count < EVO_PLUGIN_SKIP_MAX) { s.marks[s.count++] = got_m[i]; ++added; }
         }
+        if (added) ++s.gen;
     }
     if (--c->pending <= 0) free(c);
 }
@@ -108,13 +116,21 @@ void evo_plugin_skip_clear(void)
     ++s.ask;
     if (s.count) ++s.gen;
     s.count = 0;
+    s.owner[0] = 0;
 }
+
+const char *evo_plugin_skip_owner(void) { return s.owner; }
 
 void evo_plugin_skip_begin(const char *media_json, double duration)
 {
     evo_plugin_skip_clear();
     s.dur = duration;
     if (!media_json) return;
+    cJSON *mj = cJSON_Parse(media_json);
+    const cJSON *path = cJSON_IsObject(mj) ? cJSON_GetObjectItemCaseSensitive(mj, "path") : NULL;
+    snprintf(s.owner, sizeof s.owner, "%s", cJSON_IsString(path) && path->valuestring ? path->valuestring : "");
+    cJSON_Delete(mj);
+    ++s.gen;                               /* a new owner is a change */
     ask_ctx_t *c = (ask_ctx_t *)calloc(1, sizeof *c);
     const size_t cap = strlen(media_json) + 3;
     char *args = (char *)malloc(cap);

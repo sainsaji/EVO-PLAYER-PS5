@@ -318,9 +318,13 @@ bool SettingsService::saveSettings() {
         return false;
     }
 
-    const char* activeTheme = evo_theme_name(evo_theme_index());
-    if (!activeTheme || !activeTheme[0]) {
-        activeTheme = m_themeName.c_str();
+    /* #399: the user's choice, not the theme on screen: a theme plugin that has
+     * not loaded yet (or is switched off) shows MIDNIGHT meanwhile, and saving
+     * then must not forget the choice. */
+    const char* activeTheme = m_themeName.c_str();
+    if (!activeTheme[0] || m_themeName == "EVO Dark") {
+        activeTheme = evo_theme_name(evo_theme_index());
+        if (!activeTheme) activeTheme = "MIDNIGHT";
     }
 
     std::fprintf(file,

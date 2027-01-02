@@ -31,6 +31,8 @@
 #include "evo_boot_log.h"
 #include "evo_speaker_cal.h"
 #include "evo_audio_gain.h"
+#include "evo_audio_dsp.h"
+#include <time.h>
 #include "evo_controller_speaker.h"
 
 #ifndef SCREEN_PLAYER
@@ -207,6 +209,28 @@ static int audio_queue_push(int16_t *buf) {
     /* #106: the Surround Studio's measured per-speaker level + delay trims.
      * A no-op unless the port is 8-channel and a profile was applied. */
     evo_speaker_cal_process(buf, AUDIO_BLOCK_SAMPLES, evo_audio_channels);
+
+    /* #402: night mode, dialogue boost, EQ - values from an `audio` plugin's
+     * preset. Returns at once (bit-identical) while every value is neutral. */
+    if (evo_audio_dsp_active()) {
+        /* what the effects cost, logged every 1000 blocks (~43 s) */
+        static unsigned dsp_blocks;
+        static long long dsp_ns, dsp_max_ns;
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        evo_audio_dsp_process(buf, AUDIO_BLOCK_SAMPLES, evo_audio_channels, 48000);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        const long long ns = (t1.tv_sec - t0.tv_sec) * 1000000000LL + (t1.tv_nsec - t0.tv_nsec);
+        dsp_ns += ns;
+        if (ns > dsp_max_ns) dsp_max_ns = ns;
+        if (++dsp_blocks % 1000u == 0) {
+            evo_boot_log("audio dsp: %d ch, %d frames/block, avg %lld us, max %lld us per block",
+                         evo_audio_channels, AUDIO_BLOCK_SAMPLES, dsp_ns / 1000 / 1000, dsp_max_ns / 1000);
+            dsp_ns = dsp_max_ns = 0;
+        }
+    } else {
+        evo_audio_dsp_process(buf, AUDIO_BLOCK_SAMPLES, evo_audio_channels, 48000);   /* picks up a new setting */
+    }
 
     /* #166: volume boost, after the trims so a boosted loud passage clips here,
      * once, cleanly. Decoded PCM only: bitstream passthrough (evo_pt) never

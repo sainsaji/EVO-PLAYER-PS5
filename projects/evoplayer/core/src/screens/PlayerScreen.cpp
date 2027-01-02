@@ -28,6 +28,10 @@
 #include "evo_parallel_io.h"
 #include "prospero_thumbnail.h"
 #include "evo_readdir.h"   /* opendir fails EPERM in the app sandbox */
+#include "cJSON.h"
+#include <mutex>
+#include <thread>
+#include <chrono>
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -150,13 +154,18 @@ double PlayerScreen::subtitleClockSeconds() const {
 namespace {
 
 /*
- * The next episode of a plain file, where there is no media server to ask: read
- * the season and episode out of the file name (S01E02, 1x02, "Season 1 Episode
- * 2") and look for the one after it in the same folder. When the folder is a
- * season folder ("Show/Season 01") with nothing after this file, the next
+ * The next episode of a plain file, where there is no media server to ask: the
+ * season and episode come out of the file name (S01E02, 1x02, "Season 1 Episode
+ * 2") and EVO looks for the one after it in the same folder. When the folder is
+ * a season folder ("Show/Season 01") with nothing after this file, the next
  * season's folder is tried. The folder is read through a DirLister, so the same
  * logic serves a local path (list_directory) and a network share (see
  * find_next_network below). Any other kind of address has no next episode here.
+ *
+ * #401: reading names is the built-in "Episode Names" plugin's job
+ * (assets/plugins/org.evo.playback.episodes): NameRules asks it, on a worker
+ * thread (see EpJob), so a new naming style needs no EVO build. parse_episode
+ * below stays for media-server rows, whose labels ("S01E02") come from the server.
  */
 /* BEGIN next-episode-from-filename */
 struct EpisodeId {
@@ -295,18 +304,27 @@ std::string join_path(const std::string& dir, const std::string& name)
     return dir == "/" ? "/" + name : dir + "/" + name;
 }
 
+/* #401: how names are read - by the Episode Names plugin (plugin_rules()). */
+struct NameRules {
+    std::function<std::vector<EpisodeId>(const std::vector<std::string>&)> episodes;
+    std::function<std::vector<int>(const std::vector<std::string>&)> seasons;   /* -1 = not a season folder */
+};
+
 /* The earliest episode in `dir` that comes after `cur`, from the same show;
  * with `back`, the latest one before it (#395). */
-bool pick_after(const std::string& dir, const EpisodeId& cur, const DirLister& list, std::string& picked,
-                bool back = false)
+bool pick_after(const std::string& dir, const EpisodeId& cur, const DirLister& list, const NameRules& rules,
+                std::string& picked, bool back = false)
 {
-    std::vector<std::string> names;
-    if (!list(dir, names)) return false;
+    std::vector<std::string> all, names;
+    if (!list(dir, all)) return false;
+    for (const std::string& n : all)
+        if (is_video_name(n)) names.push_back(n);
+    const std::vector<EpisodeId> ids = rules.episodes(names);
     bool found = false;
     EpisodeId best;
-    for (const std::string& n : names) {
-        if (!is_video_name(n)) continue;
-        const EpisodeId e = parse_episode(n);
+    for (size_t k = 0; k < names.size() && k < ids.size(); ++k) {
+        const std::string& n = names[k];
+        const EpisodeId& e = ids[k];
         if (!e.ok || !(back ? is_after(cur, e) : is_after(e, cur))) continue;
         if (!cur.show.empty() && !e.show.empty() && e.show != cur.show) continue;
         const bool earlier = !found || (back ? is_after(e, best) : is_after(best, e));
@@ -320,48 +338,37 @@ bool pick_after(const std::string& dir, const EpisodeId& cur, const DirLister& l
     return found;
 }
 
-/* "Season 02", "Series 2", "S2": the number. -1 for any other folder name. */
-int season_folder(const std::string& folderName)
-{
-    const std::string s = lower(folderName);
-    size_t j = 0;
-    if (s.compare(0, 6, "season") == 0 || s.compare(0, 6, "series") == 0) {
-        j = 6;
-        skip_seps(s, j);
-    } else if (!s.empty() && s[0] == 's') {
-        j = 1;
-    } else {
-        return -1;
-    }
-    const int n = read_num(s, j, 4);
-    return (n >= 0 && (j == s.size() || !std::isalnum(static_cast<unsigned char>(s[j])))) ? n : -1;
-}
-
 /* `path` is absolute ("/a/b/Show.S01E01.mkv"); nextPath comes back in the same form.
  * `back`: the episode before it, from an earlier season folder if need be. */
-bool find_next_path(const std::string& path, const DirLister& list, std::string& nextPath, std::string& nextTitle,
-                    bool back = false)
+bool find_next_path(const std::string& path, const DirLister& list, const NameRules& rules, std::string& nextPath,
+                    std::string& nextTitle, bool back = false)
 {
     if (path.empty() || path[0] != '/') return false;
     const size_t slash = path.find_last_of('/');
     const std::string dir = slash == 0 ? "/" : path.substr(0, slash);
     const std::string file = path.substr(slash + 1);
-    const EpisodeId cur = parse_episode(file);
-    if (!cur.ok) return false;
+    const std::vector<EpisodeId> curIds = rules.episodes({file});
+    if (curIds.empty() || !curIds[0].ok) return false;
+    const EpisodeId cur = curIds[0];
 
     std::string name, nextDir = dir;
-    if (!pick_after(dir, cur, list, name, back)) {
+    if (!pick_after(dir, cur, list, rules, name, back)) {
         /* Show/Season 01 is finished: Show/Season 02 comes next. */
         const size_t up = dir.find_last_of('/');
-        const int here = (up != std::string::npos && up + 1 < dir.size())
-                             ? season_folder(dir.substr(up + 1)) : -1;
+        int here = -1;
+        if (up != std::string::npos && up + 1 < dir.size()) {
+            const std::vector<int> h = rules.seasons({dir.substr(up + 1)});
+            here = h.empty() ? -1 : h[0];
+        }
         if (here < 0) return false;
         const std::string parent = up == 0 ? "/" : dir.substr(0, up);
         std::vector<std::string> siblings;
         if (!list(parent, siblings)) return false;
+        const std::vector<int> sns = rules.seasons(siblings);
         std::vector<std::pair<int, std::string>> later;
-        for (const std::string& n : siblings) {
-            const int sn = season_folder(n);
+        for (size_t k = 0; k < siblings.size() && k < sns.size(); ++k) {
+            const int sn = sns[k];
+            const std::string& n = siblings[k];
             if (back ? (sn >= 0 && sn < here) : sn > here) later.emplace_back(sn, n);
         }
         std::sort(later.begin(), later.end());
@@ -370,7 +377,7 @@ bool find_next_path(const std::string& path, const DirLister& list, std::string&
         for (const auto& l : later) {
             nextDir = join_path(parent, l.second);
             name.clear();
-            if (pick_after(nextDir, cur, list, name, back)) { found = true; break; }
+            if (pick_after(nextDir, cur, list, rules, name, back)) { found = true; break; }
         }
         if (!found) return false;
     }
@@ -435,8 +442,8 @@ std::string last_component(std::string p)
     return slash == std::string::npos ? p : p.substr(slash + 1);
 }
 
-bool find_next_network(const std::string& url, std::string& nextUrl, std::string& nextTitle,
-                       bool back = false)
+bool find_next_network(const std::string& url, const NameRules& rules, std::string& nextUrl,
+                       std::string& nextTitle, bool back = false)
 {
     std::string host;
     int port = 0;
@@ -471,7 +478,7 @@ bool find_next_network(const std::string& url, std::string& nextUrl, std::string
     };
 
     std::string nextPath;
-    if (!find_next_path(path, list, nextPath, nextTitle, back)) return false;
+    if (!find_next_path(path, list, rules, nextPath, nextTitle, back)) return false;
     nextUrl = svc.buildMediaUrl(*share, nextPath);
     return !nextUrl.empty();
 }
@@ -607,59 +614,170 @@ int folder_next(const PlaybackSource& src, const std::string& current)
 
 /* BEGIN next-file */
 /*
- * The file after the playing one.
- *
- * A file named like an episode (S01E02, 1x02, "Season 1 Episode 2") is placed by
- * its season and episode, whatever order the folder lists in and however the file
- * was started - from a folder, from Recent, from Home. That is what stops it
- * stepping back to the previous episode, and why it works without a queue.
- * Any other file (a song, a movie) follows the folder queue, the browser's order.
- *
- * `network`: a network share may be asked now. That blocks for a moment, so it
- * is done when the file ends or the button is pressed, never to draw a label.
+ * #401: fn(names) on the running playback plugins (the built-in Episode Names
+ * plugin answers episodes / season_folders); the first list answer wins. On a
+ * worker thread only: it waits for the plugin. NULL when none answers.
  */
-struct NextFile {
-    std::string forKey;        /* the file the answer is for */
-    bool resolved = false;
-    bool found = false;
-    std::string path, name;
-};
-NextFile g_nextFile;
-
-bool next_file(const PlaybackSource& src, const std::string& cur, bool network,
-               std::string* path = nullptr, std::string* name = nullptr)
+cJSON* plugin_name_call(const char* fn, const std::vector<std::string>& names)
 {
-    if (src.isProvider() || src.is_live || cur.empty()) return false;
-    if (cur != g_nextFile.forKey) {
-        g_nextFile = NextFile();
-        g_nextFile.forKey = cur;
+    if (names.empty()) return nullptr;
+    char ids[8][EVO_PLUGIN_ID_MAX];
+    const int n = evo_plugins_list_kind("playback", ids, nullptr, 8);
+    if (n <= 0) return nullptr;
+    cJSON* list = cJSON_CreateArray();
+    cJSON* args = cJSON_CreateArray();
+    if (!list || !args) { cJSON_Delete(list); cJSON_Delete(args); return nullptr; }
+    for (const std::string& name : names) cJSON_AddItemToArray(list, cJSON_CreateString(name.c_str()));
+    cJSON_AddItemToArray(args, list);
+    char* txt = cJSON_PrintUnformatted(args);
+    cJSON_Delete(args);
+    if (!txt) return nullptr;
+    cJSON* got = nullptr;
+    for (int i = 0; i < n && !got; ++i) {
+        evo_plugin_pending_t* p = evo_plugins_call_async(ids[i], fn, txt);
+        char* out = nullptr;
+        char err[160];
+        if (!p || !evo_plugins_pending_wait(p, 8000, &out, err, static_cast<int>(sizeof err))) continue;
+        cJSON* j = cJSON_Parse(out);
+        std::free(out);
+        if (cJSON_IsArray(j) || (cJSON_IsObject(j) && !j->child)) got = j;   /* {} = an empty list */
+        else cJSON_Delete(j);
     }
-    if (!g_nextFile.resolved) {
-        const bool remote = cur[0] != '/';
-        const std::string leaf = last_component(remote ? url_path(cur) : cur);
-        if (parse_episode(leaf).ok) {
-            if (!remote) {
-                g_nextFile.found = find_next_path(cur, list_directory, g_nextFile.path, g_nextFile.name);
-            } else if (network) {
-                g_nextFile.found = find_next_network(cur, g_nextFile.path, g_nextFile.name);
-            } else {
-                return false;   /* not asked yet */
-            }
-        } else {
-            const int n = folder_next(src, cur);
-            if (n >= 0) {
-                g_nextFile.found = true;
-                g_nextFile.path = g_folder.paths[n];
-                g_nextFile.name = g_folder.names[n];
-            }
+    std::free(txt);
+    return got;
+}
+
+NameRules plugin_rules()
+{
+    NameRules r;
+    r.episodes = [](const std::vector<std::string>& names) {
+        std::vector<EpisodeId> out(names.size());
+        cJSON* j = plugin_name_call("episodes", names);
+        int i = 0;
+        for (cJSON* it = j ? j->child : nullptr; it && i < static_cast<int>(out.size()); it = it->next, ++i) {
+            if (!cJSON_IsObject(it)) continue;
+            const cJSON* sn = cJSON_GetObjectItemCaseSensitive(it, "season");
+            const cJSON* ep = cJSON_GetObjectItemCaseSensitive(it, "episode");
+            const cJSON* sh = cJSON_GetObjectItemCaseSensitive(it, "show");
+            if (!cJSON_IsNumber(sn) || !cJSON_IsNumber(ep)) continue;
+            out[i].ok = true;
+            out[i].season = sn->valueint;
+            out[i].episode = ep->valueint;
+            out[i].show = cJSON_IsString(sh) && sh->valuestring ? sh->valuestring : "";
         }
-        g_nextFile.resolved = true;
-        if (g_nextFile.found) evo_boot_log("up next: %s -> %s", cur.c_str(), g_nextFile.path.c_str());
+        cJSON_Delete(j);
+        return out;
+    };
+    r.seasons = [](const std::vector<std::string>& names) {
+        std::vector<int> out(names.size(), -1);
+        cJSON* j = plugin_name_call("season_folders", names);
+        int i = 0;
+        for (cJSON* it = j ? j->child : nullptr; it && i < static_cast<int>(out.size()); it = it->next, ++i)
+            if (cJSON_IsNumber(it) && it->valueint >= 0) out[i] = it->valueint;
+        cJSON_Delete(j);
+        return out;
+    };
+    return r;
+}
+
+/*
+ * #401: the file after / before the one on screen, worked out on a worker when
+ * the file starts: the plugin answers asynchronously and a network share takes
+ * a moment to list, and neither may hold up a frame. By the time the file ends
+ * or R1 is held the answer is usually there; until then next_file() says
+ * "still looking" (-1) and the callers ask again next frame.
+ */
+struct EpJob {
+    std::string key;
+    bool done = false;
+    bool episode = false;              /* the plugin read the name as an episode */
+    bool next = false, prev = false;
+    std::string nextPath, nextName, prevPath, prevName;
+};
+std::mutex g_epMu;
+EpJob g_ep;                            /* under g_epMu */
+unsigned g_epGen = 0;                  /* under g_epMu */
+int g_epWant = 0;                      /* main thread: an R1 / L1 hold waiting for the answer */
+
+void ep_worker(std::string cur, unsigned gen)
+{
+    const bool remote = cur[0] != '/';
+    if (remote) std::this_thread::sleep_for(std::chrono::seconds(4));   /* let the stream open first */
+    {
+        std::lock_guard<std::mutex> lk(g_epMu);
+        if (gen != g_epGen) return;      /* another file by now */
     }
-    if (!g_nextFile.found) return false;
-    if (path) *path = g_nextFile.path;
-    if (name) *name = g_nextFile.name;
-    return true;
+    const NameRules rules = plugin_rules();
+    EpJob r;
+    r.key = cur;
+    const std::string leaf = last_component(remote ? url_path(cur) : cur);
+    const std::vector<EpisodeId> e = rules.episodes({leaf});
+    r.episode = !e.empty() && e[0].ok;
+    if (r.episode) {
+        if (remote) {
+            r.next = find_next_network(cur, rules, r.nextPath, r.nextName, false);
+            r.prev = find_next_network(cur, rules, r.prevPath, r.prevName, true);
+        } else {
+            r.next = find_next_path(cur, list_directory, rules, r.nextPath, r.nextName, false);
+            r.prev = find_next_path(cur, list_directory, rules, r.prevPath, r.prevName, true);
+        }
+    }
+    r.done = true;
+    evo_boot_log("up next: %s: %s, next %s, previous %s", leaf.c_str(), r.episode ? "an episode" : "not an episode",
+                 r.next ? r.nextName.c_str() : "-", r.prev ? r.prevName.c_str() : "-");
+    std::lock_guard<std::mutex> lk(g_epMu);
+    if (gen == g_epGen) g_ep = r;
+}
+
+/* The worker's answer for `cur` (true once it is in); a new file starts one. */
+bool ep_get(const std::string& cur, EpJob& out)
+{
+    std::lock_guard<std::mutex> lk(g_epMu);
+    if (g_ep.key != cur) {
+        g_ep = EpJob();
+        g_ep.key = cur;
+        const unsigned gen = ++g_epGen;
+        std::thread(ep_worker, cur, gen).detach();
+        return false;
+    }
+    out = g_ep;
+    return g_ep.done;
+}
+
+/*
+ * The file after (or, with `back`, before) the playing one: 1 found, 0 none,
+ * -1 still being worked out.
+ *
+ * A file named like an episode is placed by its season and episode, whatever
+ * order the folder lists in and however the file was started - from a folder,
+ * from Recent, from Home. That is what stops it stepping back to the previous
+ * episode, and why it works without a queue. Any other file (a song, a movie)
+ * follows the folder queue, the browser's order.
+ */
+int next_file(const PlaybackSource& src, const std::string& cur, bool back = false,
+              std::string* path = nullptr, std::string* name = nullptr)
+{
+    if (src.isProvider() || src.is_live || cur.empty()) return 0;
+    EpJob j;
+    if (!ep_get(cur, j)) return -1;
+    if (j.episode) {
+        if (!(back ? j.prev : j.next)) return 0;
+        if (path) *path = back ? j.prevPath : j.nextPath;
+        if (name) *name = back ? j.prevName : j.nextName;
+        return 1;
+    }
+    const int n = folder_next(src, cur);   /* refreshes curKey for this file */
+    int pick = -1;
+    if (!back) {
+        pick = n;
+    } else {
+        for (size_t i = 0; i < g_folder.keys.size(); ++i)
+            if (g_folder.keys[i] == cur) { pick = static_cast<int>(i) - 1; break; }
+    }
+    if (pick < 0) return 0;
+    if (path) *path = g_folder.paths[pick];
+    if (name) *name = g_folder.names[pick];
+    return 1;
 }
 
 /* A different file on screen than last frame: it may be advanced from again. */
@@ -668,6 +786,7 @@ void track_file(const std::string& cur)
     if (cur == g_folder.seenFor) return;
     g_folder.seenFor = cur;
     g_folder.doneFor.clear();
+    g_epWant = 0;
 }
 /* END next-file */
 
@@ -699,9 +818,11 @@ bool start_next_file(P& playback, const PlaybackSource& src)
 {
     const std::string cur = playback->getCurrentFilePath();
     if (g_folder.doneFor == cur) return false;
-    g_folder.doneFor = cur;   /* once per file, whether or not there is a next one */
     std::string path, name;
-    if (!next_file(src, cur, true, &path, &name)) return false;
+    const int r = next_file(src, cur, false, &path, &name);
+    if (r < 0) return false;  /* still looking: asked again next frame */
+    g_folder.doneFor = cur;   /* once per file, whether or not there is a next one */
+    if (r == 0) return false;
     if (!Application::getInstance().startPlaybackAsync(path, 0.0, name)) {
         toast("UP NEXT", "Could not start opening the next file");
         return false;
@@ -749,26 +870,15 @@ void jump_episode(P& playback, const PlaybackSource& src, int dir)
     }
     const std::string cur = playback->getCurrentFilePath();
     std::string path, name;
-    bool found = false;
-    if (dir > 0) {
-        found = next_file(src, cur, true, &path, &name);
-    } else if (!cur.empty()) {
-        const bool remote = cur[0] != '/';
-        const std::string leaf = last_component(remote ? url_path(cur) : cur);
-        if (parse_episode(leaf).ok) {
-            found = remote ? find_next_network(cur, path, name, true)
-                           : find_next_path(cur, list_directory, path, name, true);
-        } else {
-            const int n = folder_next(src, cur);   /* refreshes curKey for this file */
-            for (size_t i = 0; i < g_folder.keys.size(); ++i) {
-                if (g_folder.keys[i] == cur) {
-                    if (i > 0) { path = g_folder.paths[i - 1]; name = g_folder.names[i - 1]; found = true; }
-                    break;
-                }
-            }
-            (void)n;
-        }
+    const int r = next_file(src, cur, dir < 0, &path, &name);
+    if (r < 0) {
+        /* the worker is still at it: the player tick finishes the jump */
+        if (!g_epWant) toast(what, "Looking for it...");
+        g_epWant = dir;
+        return;
     }
+    g_epWant = 0;
+    const bool found = r > 0;
     if (!found) {
         toast(what, dir > 0 ? "No next episode" : "No previous episode");
         return;
@@ -784,8 +894,8 @@ void jump_episode(P& playback, const PlaybackSource& src, int dir)
 
 /*
  * #219: skip intros and credits. The stretches come from the media server when
- * it has them (g_seg.segs), else from chapter titles, which every file carries
- * whatever it plays from. State is per item and per stretch: the button is
+ * it has them (g_seg.segs), else from skip plugins: the built-in "Skip From
+ * Chapters" plugin (#401) reads chapter titles, AniSkip and others add more. State is per item and per stretch: the button is
  * offered once and for a few seconds, an automatic skip happens once, and
  * neither fires for a stretch the user seeked into.
  */
@@ -799,8 +909,6 @@ struct SegFlags {
 
 struct SkipState {
     std::string key;
-    std::vector<evo_provider_segment_t> chap;   /* from chapter titles */
-    bool chapBuilt = false;
     std::vector<evo_provider_segment_t> plug;   /* from skip plugins (#398) */
     bool plugBase = false;                      /* plugGen holds the list's gen at the item change */
     unsigned plugGen = 0;
@@ -815,64 +923,32 @@ struct SkipState {
 };
 SkipState g_skip;
 
-/* A chapter title as an intro (1), credits (2) or neither (0): whole words, any case. */
-int chapter_kind(const std::string& title)
-{
-    static const char* const kIntro[] = {"intro", "opening", "op", "recap"};
-    static const char* const kOutro[] = {"credits", "ending", "ed", "outro"};
-    std::string word;
-    for (size_t i = 0; i <= title.size(); ++i) {
-        const unsigned char c = i < title.size() ? static_cast<unsigned char>(title[i]) : 0;
-        if (std::isalpha(c)) {
-            word += static_cast<char>(std::tolower(c));
-            continue;
-        }
-        if (!word.empty()) {
-            for (const char* w : kIntro) if (word == w) return EVO_SEGMENT_INTRO;
-            for (const char* w : kOutro) if (word == w) return EVO_SEGMENT_OUTRO;
-            word.clear();
-        }
-    }
-    return 0;
-}
-
-void build_chapter_segments(IMediaMetadataService* meta, double duration)
-{
-    g_skip.chap.clear();
-    if (!meta || duration <= 1.0) return;
-    const size_t n = meta->getChapterCount();
-    if (n == 0) return;
-    for (size_t i = 0; i < n; ++i) {
-        const ChapterInfo* ch = meta->getChapter(i);
-        if (!ch) continue;
-        const int kind = chapter_kind(ch->title);
-        if (!kind) continue;
-        const ChapterInfo* nx = i + 1 < n ? meta->getChapter(i + 1) : nullptr;
-        const double end = nx ? nx->startTimeSeconds : duration;
-        if (end - ch->startTimeSeconds < 3.0) continue;
-        /* A chapter called "Opening" that runs for half an hour is a scene, not a title sequence. */
-        if (kind == EVO_SEGMENT_INTRO && end - ch->startTimeSeconds > 600.0) continue;
-        g_skip.chap.push_back({kind, ch->startTimeSeconds, end});
-    }
-    g_skip.chapBuilt = true;
-}
-
 /*
  * #398: marks from skip plugins, asked by the playback watcher when the file
  * starts. The list belongs to the watcher's file, which can lag the item on
  * screen by a frame, so only a list that changed after the item did is taken.
  */
-void take_plugin_segments()
+/* The file as the playback watcher names it in the media table (Application.cpp):
+ * provider items by id, others without credentials or query. */
+std::string watcher_path(const PlaybackSource& src)
 {
+    if (src.isProvider()) return "evo://" + src.provider + "/" + src.item_id;
+    char safe[768];
+    evo_url_sanitize(src.url.c_str(), safe, sizeof safe);
+    if (std::strstr(safe, "://")) safe[std::strcspn(safe, "?#")] = 0;
+    return safe;
+}
+
+void take_plugin_segments(const PlaybackSource& src)
+{
+    /* #401: only marks for the file on screen - and those however early they
+     * came (the chapter plugin answers before the player sees the new file). */
+    if (watcher_path(src) != evo_plugin_skip_owner()) return;
     evo_plugin_skip_mark_t marks[EVO_PLUGIN_SKIP_MAX];
     unsigned gen = 0;
     const int n = evo_plugin_skip_get(marks, EVO_PLUGIN_SKIP_MAX, &gen);
-    if (!g_skip.plugBase) {
-        g_skip.plugBase = true;
-        g_skip.plugGen = gen;
-        return;
-    }
-    if (gen == g_skip.plugGen) return;
+    if (g_skip.plugBase && gen == g_skip.plugGen) return;
+    g_skip.plugBase = true;
     g_skip.plugGen = gen;
     g_skip.plug.clear();
     for (int i = 0; i < n; ++i) g_skip.plug.push_back({marks[i].kind, marks[i].start_sec, marks[i].end_sec});
@@ -923,11 +999,11 @@ bool plugin_meta_for(const std::string& path, std::string& title, std::string& m
     return true;
 }
 
-/* The server's stretches win, then plugins' (#398); chapter names are the fallback. */
+/* The server's stretches win, then the skip plugins' (#398; chapter titles
+ * are a built-in plugin since #401). */
 const std::vector<evo_provider_segment_t>& skip_segments()
 {
-    if (!g_seg.segs.empty()) return g_seg.segs;
-    return g_skip.plug.empty() ? g_skip.chap : g_skip.plug;
+    return !g_seg.segs.empty() ? g_seg.segs : g_skip.plug;
 }
 
 /* The stretch the playhead is inside (-1 for none). */
@@ -975,10 +1051,7 @@ void skip_tick(P& playback, const PlaybackSource& src, uint64_t now)
         g_skip = SkipState();
         g_skip.key = key;
     }
-    if (!g_skip.chapBuilt)
-        build_chapter_segments(Application::getInstance().getMediaMetadataService(),
-                               playback->getDurationSeconds());
-    take_plugin_segments();
+    take_plugin_segments(src);
 
     const auto& segs = skip_segments();
     if (g_skip.flagsFor != segs.size() || g_skip.flags.size() != segs.size()) {
@@ -1008,7 +1081,7 @@ void skip_tick(P& playback, const PlaybackSource& src, uint64_t now)
         f.shownAt = now;
         evo_boot_log("skip: enter %s %.1f-%.1f at %.1f via %s, mode %d, auto %s",
                      sg.kind == EVO_SEGMENT_INTRO ? "intro" : "credits", sg.start_sec, sg.end_sec, pos,
-                     !g_seg.segs.empty() ? "server" : !g_skip.plug.empty() ? "plugin" : "chapters",
+                     !g_seg.segs.empty() ? "server" : "plugin",
                      static_cast<int>(mode),
                      f.noAuto ? "no (seeked in)" : "yes");
     }
@@ -1030,7 +1103,7 @@ void skip_tick(P& playback, const PlaybackSource& src, uint64_t now)
     if (now - f.shownAt >= kSkipShowMs) return;
     g_skip.shown = i;
     g_skip.label = skip_text(sg, provider_has_next(src) ||
-                                 next_file(src, playback->getCurrentFilePath(), false));
+                                 next_file(src, playback->getCurrentFilePath()) > 0);
 }
 
 /* Triangle: press the button, or undo an automatic skip. False = not ours. */
@@ -1114,7 +1187,6 @@ void PlayerScreen::setFolderQueue(const std::vector<std::string>& paths,
                                   const std::vector<std::string>& names)
 {
     g_folder = FolderQueue();
-    g_nextFile = NextFile();
     g_folder.paths = paths;
     g_folder.names = names;
     g_folder.keys.reserve(paths.size());
@@ -1496,7 +1568,12 @@ void PlayerScreen::update(double deltaMs) {
         ISettingsService* st = Application::getInstance().getSettingsService();
         const bool autoNext = st ? st->isAutoPlayNextEnabled() : true;
         const bool finished = playback_finished(playback->getPositionSeconds(), now);
-        if (!src.isProvider()) track_file(playback->getCurrentFilePath());
+        if (!src.isProvider()) {
+            track_file(playback->getCurrentFilePath());
+            EpJob j;
+            (void)ep_get(playback->getCurrentFilePath(), j);   /* #401: start looking as the file starts */
+            if (g_epWant && j.done && !src.is_live) jump_episode(playback, src, g_epWant);
+        }
         if (!src.isProvider() && autoNext && finished && start_next_file(playback, src))
             return;
         if (src.isProvider() && !src.is_live && !src.item_id.empty()) {

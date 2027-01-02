@@ -1,0 +1,11 @@
+{
+  "id": "org.evo.audio.presets",
+  "name": "Sound Presets",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "EVO Player",
+  "description": "Night mode, clear voices and a few EQ presets in the player menu (hold Options). EVO's own audio effects do the work; stereo and surround.",
+  "kinds": ["audio"],
+  "permissions": [],
+  "license": "GPL-3.0-or-later"
+}

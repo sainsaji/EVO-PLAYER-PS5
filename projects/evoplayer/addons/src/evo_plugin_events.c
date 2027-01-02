@@ -42,7 +42,22 @@ static struct {
     char      path[768];
     char      provider[64];
     char      item_id[256];
+    int       nch;                 /* #401 chapters */
+    double    ch_start[64];
+    char      ch_title[64][96];
 } s;
+
+static void take_chapters(const evo_plugin_playback_t *pb)
+{
+    int n = pb->chapter_count > 0 && pb->chapter_starts ? pb->chapter_count : 0;
+    if (n > 64) n = 64;
+    s.nch = n;
+    for (int i = 0; i < n; ++i) {
+        s.ch_start[i] = pb->chapter_starts[i];
+        snprintf(s.ch_title[i], sizeof s.ch_title[i], "%s",
+                 pb->chapter_titles && pb->chapter_titles[i] ? pb->chapter_titles[i] : "");
+    }
+}
 
 static void copy(char *dst, size_t cap, const char *src)
 {
@@ -80,6 +95,17 @@ static cJSON *media_json(void)
     cJSON_AddNumberToObject(o, "duration", (double)(long long)(s.dur * 10.0) / 10.0);
     cJSON_AddItemToObject(o, "paused", cJSON_CreateBool(s.paused));
     cJSON_AddItemToObject(o, "finished", cJSON_CreateBool(s.finished));
+    if (s.nch > 0) {
+        cJSON *a = cJSON_CreateArray();
+        if (a) cJSON_AddItemToObject(o, "chapters", a);
+        for (int i = 0; a && i < s.nch; ++i) {
+            cJSON *c = cJSON_CreateObject();
+            if (!c) break;
+            cJSON_AddStringToObject(c, "title", s.ch_title[i]);
+            cJSON_AddNumberToObject(c, "start", (double)(long long)(s.ch_start[i] * 1000.0) / 1000.0);
+            cJSON_AddItemToArray(a, c);
+        }
+    }
     if (have) {
         if (mt.show[0]) cJSON_AddStringToObject(o, "show", mt.show);
         if (mt.year) cJSON_AddNumberToObject(o, "year", mt.year);
@@ -196,6 +222,7 @@ void evo_plugin_events_tick(const evo_plugin_playback_t *pb, long long now_ms)
         copy(s.path, sizeof s.path, path);
         copy(s.provider, sizeof s.provider, pb->provider);
         copy(s.item_id, sizeof s.item_id, pb->item_id);
+        take_chapters(pb);
         s.last_progress = now_ms;
         s.skip_asked = 0;
         s.meta_asked = 0;
@@ -213,6 +240,7 @@ void evo_plugin_events_tick(const evo_plugin_playback_t *pb, long long now_ms)
     s.pos = pb->position;
     if (pb->duration > 0.0) s.dur = pb->duration;
     if (pb->title && pb->title[0]) copy(s.title, sizeof s.title, pb->title);
+    if (!s.skip_asked && pb->chapter_count != s.nch) take_chapters(pb);   /* probed after the first frame */
     ask_skip();
 
     const int paused = pb->paused ? 1 : 0;

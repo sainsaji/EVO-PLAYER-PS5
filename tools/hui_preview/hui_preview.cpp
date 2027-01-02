@@ -39,6 +39,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "../../third_party/ps5-homebrew-ui/third_party/stb/stb_image_write.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -96,8 +97,12 @@ class HostTextures final : public evo::kit::TextureHost
         std::string rel = path;
         while (rel.rfind("../", 0) == 0)
             rel = rel.substr(3);
+        /* #399: a theme plugin's own copy wins (icons/, wallpaper/) */
+        if (!theme_dir_.empty() && hui::save::read_file(theme_dir_ + "/" + rel, bytes))
+            return true;
         return hui::save::read_file(assets_ + "/" + rel, bytes);
     }
+    std::string theme_dir_;   /* EVO_HUI_THEME as a plugin folder, "" = none */
 
   private:
     hui::gfx::Renderer &renderer_;
@@ -195,26 +200,61 @@ int main(int argc, char **argv)
     HostTextures host(renderer, assets);
     evo::kit::TextureCache textures(host);
     evo::kit::Palette palette;
-    /* EVO_HUI_THEME=CARBON|EMBER|AURORA|MIDNIGHT previews a built-in theme (#137). */
+    /* #399: EVO_HUI_THEME=<name> or <path>: a theme plugin - its theme.json
+     * colours over MIDNIGHT, and its icons/ and wallpaper/ files over EVO's.
+     * A bare name is looked up in the built-in plugins (assets/plugins/
+     * org.evo.theme.<name>) first, so any theme plugin renders on the host. */
     if (const char *tn = std::getenv("EVO_HUI_THEME"))
     {
-        auto c = [](unsigned r, unsigned g, unsigned b, unsigned a) -> std::uint32_t
-        { return (a << 24) | (b << 16) | (g << 8) | r; };
-        evo_rmlui_theme_t t{};
-        const std::string n = tn;
-        if (n == "MIDNIGHT")
-            t = {tn, c(8,13,22,255), c(3,5,10,255), c(16,26,44,240), c(22,34,58,250), c(90,125,180,51), c(255,205,0,255),
-                 c(255,205,0,255), c(255,205,0,50), c(0,205,255,255), c(238,244,255,255), c(163,182,208,255), c(94,113,140,255)};
-        else if (n == "CARBON")
-            t = {tn, c(15,15,17,255), c(5,5,6,255), c(28,28,32,235), c(42,42,48,245), c(51,51,58,170), c(232,232,238,200),
-                 c(242,242,245,255), c(255,255,255,40), c(255,107,53,255), c(245,245,247,255), c(160,160,168,255), c(102,102,110,255)};
-        else if (n == "EMBER")
-            t = {tn, c(20,12,8,255), c(7,4,2,255), c(36,22,14,235), c(58,34,17,245), c(74,48,28,170), c(255,165,40,220),
-                 c(255,165,40,255), c(255,122,24,60), c(255,77,77,255), c(255,243,230,255), c(199,169,142,255), c(138,110,86,255)};
-        else if (n == "AURORA")
-            t = {tn, c(5,18,18,255), c(1,6,8,255), c(13,36,36,235), c(17,58,53,245), c(30,74,70,170), c(61,245,192,220),
-                 c(61,245,192,255), c(36,201,160,60), c(155,140,255,255), c(232,255,248,255), c(147,195,184,255), c(86,130,122,255)};
-        palette = evo::kit::Palette::from(t);
+        std::string dir = tn;
+        std::string json;
+        if (!hui::save::read_file(dir + "/theme.json", &json))
+        {
+            std::string low;
+            for (const char *c = tn; *c; ++c) low += static_cast<char>(std::tolower(static_cast<unsigned char>(*c)));
+            dir = assets + "/plugins/org.evo.theme." + low;
+            if (!hui::save::read_file(dir + "/theme.json", &json))
+                dir.clear();
+        }
+        if (!dir.empty())
+        {
+            auto c = [](unsigned r, unsigned g, unsigned b, unsigned a) -> std::uint32_t
+            { return (a << 24) | (b << 16) | (g << 8) | r; };
+            static std::string s_name;
+            s_name = tn;
+            evo_rmlui_theme_t t = {s_name.c_str(), c(8,13,22,255), c(3,5,10,255), c(16,26,44,240), c(22,34,58,250),
+                                   c(90,125,180,51), c(255,205,0,255), c(255,205,0,255), c(255,205,0,50),
+                                   c(0,205,255,255), c(238,244,255,255), c(163,182,208,255), c(94,113,140,255)};
+            /* "key": "#RRGGBB[AA]" pairs; anything else is ignored */
+            auto colour = [&](const char *key, std::uint32_t *out) {
+                const std::string k = std::string("\"") + key + "\"";
+                size_t at = json.find(k);
+                if (at == std::string::npos) return;
+                at = json.find('#', at + k.size());
+                if (at == std::string::npos) return;
+                unsigned v[8];
+                int n = 0;
+                for (size_t i = at + 1; i < json.size() && n < 8 && std::isxdigit(static_cast<unsigned char>(json[i])); ++i)
+                    v[n++] = static_cast<unsigned>(std::strtol(std::string(1, json[i]).c_str(), nullptr, 16));
+                if (n != 6 && n != 8) return;
+                *out = c(v[0] * 16 + v[1], v[2] * 16 + v[3], v[4] * 16 + v[5], n == 8 ? v[6] * 16 + v[7] : 255);
+            };
+            colour("bg_top", &t.bg_top);
+            colour("bg_bottom", &t.bg_bottom);
+            colour("surface", &t.surface);
+            colour("surface_sel", &t.surface_sel);
+            colour("border", &t.border);
+            colour("border_sel", &t.border_sel);
+            colour("accent", &t.accent);
+            colour("accent_soft", &t.accent_soft);
+            colour("accent_alt", &t.accent_alt);
+            colour("text_primary", &t.text_primary);
+            colour("text_secondary", &t.text_secondary);
+            colour("text_muted", &t.text_muted);
+            palette = evo::kit::Palette::from(t);
+            host.theme_dir_ = dir;
+            std::printf("hui_preview: theme plugin %s\n", dir.c_str());
+        }
     }
 
     GLuint framebuffer = 0, color = 0;

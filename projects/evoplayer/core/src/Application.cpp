@@ -72,6 +72,7 @@ extern "C" int perf_render_fps;
 #include "evo_recent.h"
 #include "evo_favorites.h"
 #include "evo_theme.h"
+#include "evo_hui.h"   /* #399 evo_hui_theme_assets_changed */
 #include "evo_keyboard.h"
 #include "evo_feedback.h"
 #include "evo_input.h"
@@ -589,7 +590,8 @@ bool Application::initScreens() {
     if (start > 0 && start < kStartScreenCount) {
         const char* id = kStartScreens[start].provider;
         const evo_provider_t* provider = evo_provider_find(id);
-        if (provider && evo_provider_is_enabled(id) && provider->is_configured && provider->is_configured()) {
+        if (provider && evo_provider_is_enabled(id) && evo_plugins_native_on(id) &&
+            provider->is_configured && provider->is_configured()) {
             ProviderHostScreen::setPendingProvider(id);
             m_screenManager->navigateTo(ScreenId::EmbyBrowse);
         }
@@ -1504,6 +1506,21 @@ int Application::run() {
 
         evo_net_poll();
         evo_plugins_poll();
+        /* #399: theme plugins in the theme list; a changed theme (picked, a
+         * plugin switched, its Lua) is pushed to the UI, and the kit reloads
+         * the icons a theme plugin may replace. */
+        {
+            evo_plugin_theme_tick(static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count()));
+            evo_plugin_audio_tick();   /* #402: the saved audio preset, once its plugin runs */
+            static unsigned s_themeRev = 0;
+            const unsigned rev = evo_theme_revision();
+            if (rev != s_themeRev) {
+                s_themeRev = rev;
+                if (m_settingsService) m_settingsService->syncThemeToRmlUi();
+                evo_hui_theme_assets_changed();
+            }
+        }
         /* #398: running `source` plugins in the provider list (twice a second is plenty). */
         {
             static unsigned s_src_tick;
@@ -1551,6 +1568,29 @@ int Application::run() {
                 ev.path = safe;
                 ev.provider = src.provider.c_str();
                 ev.item_id = src.item_id.c_str();
+                /* #401: chapters for skip plugins (the built-in one reads
+                 * "Intro" / "Credits" titles). Rebuilt when the file or the
+                 * count changes. */
+                static std::string s_chFor;
+                static std::vector<double> s_chStart;
+                static std::vector<std::string> s_chTitle;
+                static std::vector<const char*> s_chPtr;
+                const size_t nch = m_mediaMetadataService ? m_mediaMetadataService->getChapterCount() : 0;
+                if (cur != s_chFor || nch != s_chStart.size()) {
+                    s_chFor = cur;
+                    s_chStart.clear();
+                    s_chTitle.clear();
+                    s_chPtr.clear();
+                    for (size_t i = 0; i < nch && i < 64; ++i) {
+                        const ChapterInfo* ch = m_mediaMetadataService->getChapter(i);
+                        s_chStart.push_back(ch ? ch->startTimeSeconds : 0.0);
+                        s_chTitle.push_back(ch ? ch->title : std::string());
+                    }
+                    for (const auto& t : s_chTitle) s_chPtr.push_back(t.c_str());
+                }
+                ev.chapter_count = static_cast<int>(s_chStart.size());
+                ev.chapter_starts = s_chStart.data();
+                ev.chapter_titles = s_chPtr.data();
             }
             evo_plugin_events_tick(&ev, static_cast<long long>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
