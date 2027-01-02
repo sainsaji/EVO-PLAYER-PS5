@@ -40,7 +40,8 @@ prefers them; `FFMPEG` forces software.
   ended included. Real playback of `EVO_TEST_h264_4k60.mp4` is native at 0.80 ms per
   frame, 474 frames, no late drops. VP9 Profile 2 used to fall back because boot
   skipped its slot; boot now creates it at 1080p and grows it to 4K on demand.
-- **Interlaced content is not deinterlaced yet** (#188).
+- **Interlaced content** is deinterlaced at the field rate ([video-decode.md](video-decode.md#interlaced-sources-188)).
+  Interlaced H.264 decodes in software: the hardware refuses it.
 - Dolby Vision Profile 5 is reshaped on the GPU from the RPU ([video-decode.md](video-decode.md#colour-hdr-and-dolby-vision)).
 - **Raw AV1 streams** (#94): `.obu` (low-overhead OBU) plays and is listed in the
   browser; Annex B and `.ivf` are built too. A raw stream carries no timestamps, so

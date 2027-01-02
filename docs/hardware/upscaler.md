@@ -289,15 +289,15 @@ its AI mode is Anime4K in EVO's own shaders. In short:
 1. **Build and deploy.** `package-app.sh --ffpfsc --usb-remote`, then
    `deploy-app.sh --ffpfsc`.
 2. **Boot log.** `evo.log` must show:
-   - an `agc pipe upscale_* ...` line for all 58 upscale pipes, none
+   - an `agc pipe upscale_* ...` line for every upscale pipe, none
      `unavailable`
    - the `hw:` lines (see [PS5 Pro detection](#ps5-pro-detection))
 3. **Play and compare.** `evo-remote.sh play Demos/bbb_1080p_h264.mp4` on a
    4K panel, then a 720p clip. With the video playing, run
    `./tools/evo-remote.sh upcompare`. EVO pauses and redraws the **same** frame
-   with the upscaler Off, Sharp, AI Standard, Large and Maximum, with no OSD.
-   The five scanouts land in
-   `output/upcompare/{off,sharp,ai,ai_large,ai_max}.bmp`. From Git Bash, pass
+   with the upscaler Off, Sharp, AI Standard, Large, Maximum, Live action and
+   the automatic choice, with no OSD. The scanouts land in
+   `output/upcompare/{off,sharp,ai,ai_large,ai_max,ai_live,ai_best}.bmp`. From Git Bash, pass
    console paths as `//mnt/usb0/...`, or MSYS rewrites them. On the host,
    `python tools/upcompare_run.py --montage [--crop x,y,w,h]` writes a
    side-by-side 1:1 crop (`compare.png`) and difference stats against Off.

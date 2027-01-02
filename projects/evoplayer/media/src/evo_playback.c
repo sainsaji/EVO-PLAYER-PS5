@@ -470,19 +470,22 @@ int decode_next_video_frame(void)
             return 1;
         }
 
+        static int s_eof_drained = 0;
         if (!video_video_pending_pkt) {
             video_video_pending_pkt = packet_queue_pop(&video_packet_queue);
         }
+        if (video_video_pending_pkt)
+            s_eof_drained = 0;
 
         if (!video_video_pending_pkt) {
             /*
              * End of stream: flush the decoder once so buffered pictures still
              * come out (the native backend holds a small PTS-reorder window;
              * FFmpeg buffers frame-threaded latency). Send a NULL AU, loop back
-             * so evo_vdec_receive() drains the tail, then stop. s_eof_drained
-             * re-arms as soon as the stream is no longer at EOF (seek/replay).
+             * so evo_vdec_receive() drains the tail, then stop. Any packet
+             * re-arms it: a short file, or a replay near the end, can be read
+             * to EOF before this thread ever finds the queue empty.
              */
-            static int s_eof_drained = 0;
             if (!video_decode_done) {
                 s_eof_drained = 0;
                 usleep(100);

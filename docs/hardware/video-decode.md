@@ -107,18 +107,19 @@ threads, frame threading for HEVC and slice threading for H.264.
 ## Interlaced sources (#188)
 
 Broadcast 1080i (DVB and IPTV, MPEG-2 or H.264) gives each frame as two
-fields woven together. Both decoders hand such a frame to `evo_deint_plane`
-(`media/src/evo_deint.c`) before it is shown: the native decoder when
-`picture_count == 2` (8-bit NV12), FFmpeg when the frame has
-`AV_FRAME_FLAG_INTERLACED` (8-bit 4:2:0, after `av_frame_make_writable`, since
-the decoder may still hold it as a reference). It keeps the top field and
-rebuilds a bottom-field sample only where it combs: outside the range of the
-lines above and below, while the bottom-field lines two up or down agree with
-it. There it takes an edge-directed mean (ELA, -2..2 samples). Still detail
-keeps full vertical resolution, so 25p film carried as 1080i passes through
-untouched. Output stays at the frame rate (25 fps); a shallow thin moving line
-can keep small steps. About 1.7 ms per 1080 frame on the host. Before #188 the
-native decoder blended every line with the next and FFmpeg did nothing.
+fields from different moments. `evo_deint` (`media/src/evo_deint.c`) makes one
+picture per field, so 25 frames become 50 pictures a second. The filter is
+BWDIF, 8 and 10 bit, and matches FFmpeg's `bwdif` bit for bit except in the
+first and last picture of a stream. Against a real 50p source it scored 43.9 dB
+where the old 25-a-second filter scored 32.9 (synthetic motion, 2027-01-02).
+
+Film is often carried as 1080i with both fields from one moment. Each frame is
+checked for combing in 32x16 blocks first, and an uncombed one passes through
+once, unchanged.
+
+The hardware decoder refuses interlaced H.264 (0x811d0303 on every access unit,
+MBAFF, FW 13.60), so such streams open on FFmpeg. If another stream is refused
+after opening, `retryInSoftware()` reopens it there at the same position.
 
 ## Colour, HDR and Dolby Vision
 
