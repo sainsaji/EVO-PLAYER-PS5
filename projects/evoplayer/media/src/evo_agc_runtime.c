@@ -3701,16 +3701,50 @@ static int agc_up_bind_target(const agc_up_surface_t *t, int x, int y, int w, in
         g_agc_dev.ring_alloc_fail++;
         return -1;
     }
-    if (t->fp16) {
-        /* CB_COLOR0_INFO: FORMAT = COLOR_16_16_16_16 (12), NUMBER_TYPE = FLOAT
-         * (7), ROUND_MODE = 1 and no BLEND_CLAMP, as Mesa programs a float
-         * target. setup_color_target wrote the 8_8_8_8 UNORM encoding. */
-        mrt[2].value = (mrt[2].value & ~(0x7cu | 0x700u | 0x8000u)) |
-                       (12u << 2) | (7u << 8) | 0x40000u;
-    }
+    if (t->fp16)
+        mrt[2].value = up_fp16_color_info(mrt[2].value);
     evo_agc_writer_set_target(&g_agc_dev.current_cb, mrt, 16);
     g_agc_dev.current_layer_target = &s_up_target_sentinel;
     up_viewport_scissor(x, y, w, h, (int)t->width, (int)t->height);
+    return 0;
+}
+
+/* CB_COLOR0_INFO for an RGBA16F target: FORMAT = COLOR_16_16_16_16 (12),
+ * NUMBER_TYPE = FLOAT (7), ROUND_MODE = 1 and no BLEND_CLAMP, as Mesa programs
+ * a float target. setup_color_target wrote the 8_8_8_8 UNORM encoding. */
+static uint32_t up_fp16_color_info(uint32_t info)
+{
+    return (info & ~(0x7cu | 0x700u | 0x8000u)) | (12u << 2) | (7u << 8) | 0x40000u;
+}
+
+/* Bind `t` as MRT1..n, next to the MRT0 agc_up_bind_target set, and open the
+ * write mask for them. Call it after set_blend, which closes the mask to MRT0
+ * again on the next pass. Each target has the same registers as MRT0: 15 apart
+ * up to CB_COLOR0_DCC_BASE (0x325), 1 apart from there. */
+static int agc_up_bind_more_targets(const agc_up_surface_t *t, int n)
+{
+    for (int k = 1; k <= n; ++k) {
+        const agc_up_surface_t *s = &t[k - 1];
+        SceAgcRegister *mrt = alloc_transient_cx(16);
+        if (!mrt || setup_color_target(mrt, g_agc_dev.agc_defaults, (void *)(uintptr_t)s->addr,
+                                       s->width, s->height, 0) != 0) {
+            g_agc_dev.ring_alloc_fail++;
+            return -1;
+        }
+        mrt[2].value = up_fp16_color_info(mrt[2].value);
+        for (int i = 0; i < 16; ++i)
+            mrt[i].offset += (mrt[i].offset <= 0x325 ? 15 : 1) * k;
+        evo_agc_writer_set_target(&g_agc_dev.current_cb, mrt, 16);
+    }
+    SceAgcRegister *st = alloc_transient_cx((uint32_t)n + 1u);
+    if (!st) {
+        g_agc_dev.ring_alloc_fail++;
+        return -1;
+    }
+    for (int k = 1; k <= n; ++k)
+        st[k] = (SceAgcRegister){0x01e0 + k, 0u};               /* CB_BLENDk_CONTROL */
+    st[0] = (SceAgcRegister){0x008e, (1u << (4 * (n + 1))) - 1u};   /* CB_TARGET_MASK */
+    evo_agc_writer_set_cx_indirect(&g_agc_dev.current_cb, st, (uint32_t)n + 1u);
     return 0;
 }
 
@@ -3758,8 +3792,9 @@ static void agc_up_barrier(void)
 
 /* One fullscreen pass of an upscale or interpolation pipe: shares the vertex stage
  * (vec4 source-UV rect plus optional vec4 params) and reads `n`
- * combined textures from one fragment table. */
-static int agc_up_pass_params(int pipe_id, const agc_up_surface_t *dst,
+ * combined textures from one fragment table. Writes dst[0..targets-1]; more
+ * than one target needs RGBA16F surfaces of the same size. */
+static int agc_up_pass_params(int pipe_id, const agc_up_surface_t *dst, int targets,
                               int x, int y, int w, int h, const float uv[4],
                               const float params[4],
                               const agc_up_tex_t *tex, int n)
@@ -3807,6 +3842,8 @@ static int agc_up_pass_params(int pipe_id, const agc_up_surface_t *dst,
         return -1;
     evo_agc_runtime_bind_pipeline(pipe_id);
     evo_agc_runtime_set_blend(EVO_AGC_BLEND_NONE);
+    if (targets > 1 && agc_up_bind_more_targets(dst + 1, targets - 1) != 0)
+        return -1;
 
     uint32_t vs_user[16] = {0};
     vs_user[ud.vs_const_table_dword] = (uint32_t)vsh.gpu_addr;
@@ -3827,7 +3864,7 @@ static int agc_up_pass(int pipe_id, const agc_up_surface_t *dst,
                        int x, int y, int w, int h, const float uv[4],
                        const agc_up_tex_t *tex, int n)
 {
-    return agc_up_pass_params(pipe_id, dst, x, y, w, h, uv, NULL, tex, n);
+    return agc_up_pass_params(pipe_id, dst, 1, x, y, w, h, uv, NULL, tex, n);
 }
 
 /* Hand the UI back a full-canvas scanout target. */
@@ -4127,25 +4164,26 @@ static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
         { RES2, { M1, M2, F2 },   3 },  /* sub-band residuals 2 */
         { FX_SUB, { RES1, RES2 }, 2 },  /* sub-pixel convolution */
     };
-    /* 16-0-4-1: the same shape, four textures wide. Slots 1-4 hold the feature
-     * maps, 5-8 and 9-12 alternate. Residuals reuse 5-8, SUBCONV1 slot 1. */
+    /* 16-0-4-1: the same shape, four textures wide, each layer one pass with a
+     * render target per texture. Slots 1-4 hold the feature maps, 5-8 and 9-12
+     * alternate. Residuals reuse 5-8, SUBCONV1 slot 1. */
     g_agc_dev.up.strong_bar = !s_plain;
     int rc = 0;
     for (int p = 0; !reuse && wide && p < EVO_AGC_UP_FX16_PASSES && rc == 0; ++p) {
-        const int stage = p / 4, j = p % 4;   /* features, 4 mappings, residuals, sub-pixel */
-        const int from = stage == 0 ? 0 : stage == 1 ? 1 : (stage & 1) ? 9 : 5;
-        const int out = stage == 0 || stage == 6 ? 1 + j : (stage & 1) ? 5 + j : 9 + j;
-        agc_up_tex_t in[5];
+        const int last = EVO_AGC_UP_FX16_PASSES - 1;     /* features, 4 mappings, residuals, sub-pixel */
+        const int from = p == 1 ? 1 : (p & 1) ? 9 : 5;
+        const int out = p == 0 || p == last ? 1 : (p & 1) ? 5 : 9;
+        agc_up_tex_t in[8];
         int n = 0;
-        if (!from)
+        if (p == 0)
             in[n++] = *l0_tex;
         else
             for (; n < 4; ++n)
                 in[n] = up_tex(&s[from + n], 0);
-        if (stage == 5)
+        for (int j = 0; p == last - 1 && j < 4; ++j)
             in[n++] = up_tex(&s[1 + j], 0);
-        rc = agc_up_pass(EVO_AGC_PIPE_UP_FX16_P0 + p, &s[out], 0, 0,
-                         (int)sw, (int)sh, full, in, n);
+        rc = agc_up_pass_params(EVO_AGC_PIPE_UP_FX16_P0 + p, &s[out], p == last ? 1 : 4, 0, 0,
+                                (int)sw, (int)sh, full, NULL, in, n);
     }
     for (int p = 0; !reuse && !wide && p < EVO_AGC_UP_FX_PASSES && rc == 0; ++p) {
         agc_up_tex_t in[3];
@@ -4749,7 +4787,7 @@ static int agc_interp_run_me(uint32_t src_w, uint32_t src_h, int mode)
     }
 
     /* Pass 1: quarter-res prefiltered luma for both frames in one target. */
-    int rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_PYR, &surf_pyr, 0, 0,
+    int rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_PYR, &surf_pyr, 1, 0, 0,
                                 (int)pyr_w, (int)pyr_h, full, NULL, tex_frames, 2);
     if (rc != 0 || stage < 2)
         return rc;
@@ -4759,14 +4797,14 @@ static int agc_interp_run_me(uint32_t src_w, uint32_t src_h, int mode)
     const agc_up_tex_t tex_me[3] = {
         up_tex(&surf_a, 1), up_tex(&surf_b, 1), up_tex(&surf_pyr, 1)
     };
-    rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_ME, &surf_mv0, 0, 0,
+    rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_ME, &surf_mv0, 1, 0, 0,
                             (int)mv_w, (int)mv_h, full, params, tex_me, 3);
     if (rc != 0 || stage < 3)
         return rc;
 
     /* Pass 3: vector median + 5x5 mean residual. */
     const agc_up_tex_t tex_mv0 = up_tex(&surf_mv0, 0);
-    rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_MEDIAN, &surf_mv1, 0, 0,
+    rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_MEDIAN, &surf_mv1, 1, 0, 0,
                             (int)mv_w, (int)mv_h, full, NULL, &tex_mv0, 1);
     return rc;
 }
@@ -4822,7 +4860,7 @@ static int agc_interp_run_warp(const agc_interp_plan_t *ipl, const agc_up_plan_t
     if (upl) {
         agc_up_surface_t l0 = up_surface(UP_SLOT_L0, sw, sh, 0);
         g_agc_dev.up.net_valid = 0;
-        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 0, 0,
+        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 1, 0, 0,
                                 (int)sw, (int)sh, full, params, tex_warp, 3);
         if (rc == 0) {
             evo_agc_flush_color_target();
@@ -4832,7 +4870,7 @@ static int agc_interp_run_warp(const agc_interp_plan_t *ipl, const agc_up_plan_t
         agc_up_surface_t scan;
         memset(&scan, 0, sizeof(scan));
         scan.scanout = 1;
-        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &scan,
+        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &scan, 1,
                                 ipl->x0, ipl->y0, ipl->x1 - ipl->x0, ipl->y1 - ipl->y0,
                                 ipl->uv, params, tex_warp, 3);
         agc_up_restore_scanout();
@@ -4853,7 +4891,7 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
     if (upl) {
         agc_up_surface_t l0 = up_surface(UP_SLOT_L0, sw, sh, 0);
         g_agc_dev.up.net_valid = 0;
-        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 0, 0,
+        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 1, 0, 0,
                                 (int)sw, (int)sh, full, params, tex3, 3);
         if (rc == 0) {
             evo_agc_flush_color_target();
@@ -4863,7 +4901,7 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
         agc_up_surface_t scan;
         memset(&scan, 0, sizeof(scan));
         scan.scanout = 1;
-        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &scan,
+        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &scan, 1,
                                 ipl->x0, ipl->y0, ipl->x1 - ipl->x0, ipl->y1 - ipl->y0,
                                 ipl->uv, params, tex3, 3);
         agc_up_restore_scanout();

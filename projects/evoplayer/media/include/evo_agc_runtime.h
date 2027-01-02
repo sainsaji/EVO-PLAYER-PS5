@@ -75,11 +75,12 @@ enum {
     EVO_AGC_PIPE_UP_RST_CONV0 = 97,  /* ..103 */
     EVO_AGC_PIPE_UP_RST_ACC0 = 104,  /* ..110 */
     EVO_AGC_PIPE_UP_RST_FINAL = 111,
-    /* FSRCNNX x2 16-0-4-1: the wider network, sharing UP_FX_FINAL. Rows come
+    /* FSRCNNX x2 16-0-4-1: the wider network, one pass per layer with up to
+     * four render targets, sharing UP_FX_FINAL. Rows come
      * from the generated upscale_fsrcnnx16_pipes.inc. */
-    EVO_AGC_PIPE_UP_FX16_P0 = 112,   /* ..136 */
-    EVO_AGC_UP_FX16_PASSES = 25,
-    EVO_AGC_PIPE_COUNT = 137,
+    EVO_AGC_PIPE_UP_FX16_P0 = 112,   /* ..118 */
+    EVO_AGC_UP_FX16_PASSES = 7,
+    EVO_AGC_PIPE_COUNT = 119,
 
     EVO_AGC_UP_S_CONVS = 4,
     EVO_AGC_UP_M_CONVS = 7,
