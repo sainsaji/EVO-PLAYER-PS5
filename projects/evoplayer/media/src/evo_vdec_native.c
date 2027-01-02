@@ -56,6 +56,7 @@
  */
 #include "evo_deint.h"
 #include "evo_vdec_native.h"
+#include "evo_frame_slots.h"
 #include "evo_boot_log.h"
 
 #ifdef EVO_APP_MODULE
@@ -134,11 +135,7 @@ extern int      sceKernelConfiguredFlexibleMemorySize(size_t *);
  * roughly one open-GOP leading run, and far below the playback layer's own
  * 16-failure streak so a stream that cannot be decoded at all still ends. */
 #define POST_FLUSH_ERR_TOLERANCE    32
-/*
- * Up to five reorder entries, two display leases and a decode target.
- * Refuse a new submission if no free target remains.
- */
-#define FRAME_POOL_SLOTS            8
+#define FRAME_POOL_SLOTS            EVO_FRAME_SLOTS   /* see evo_frame_slots.h */
 
 #ifndef EVO_VDEC_REORDER_DEPTH
 #define EVO_VDEC_REORDER_DEPTH      4
@@ -535,7 +532,7 @@ struct dec_slot {
     void    *input_mem;     int64_t input_start;   size_t input_pool;
     void    *frame_mem;     int64_t frame_start;   size_t frame_pool;
     size_t   frame_size;
-    unsigned frame_refs[FRAME_POOL_SLOTS];
+    evo_frame_slots frames;
     uint32_t max_w, max_h;
     uint32_t boot_w, boot_h;
     /* What the decoder was created with, so a seek can build it afresh on
@@ -1308,23 +1305,32 @@ static int drop_undecodable_leading(evo_vdec_native *n, const uint8_t *au, int s
     return 0;
 }
 
-static int free_frame_slot(evo_vdec_native *n)
+static int frame_index(const evo_vdec_native *n, const void *data)
 {
-    for (unsigned i = 0; i < FRAME_POOL_SLOTS; ++i) {
-        unsigned idx = (n->au_ring + i) % FRAME_POOL_SLOTS;
-        if (__atomic_load_n(&n->slot->frame_refs[idx], __ATOMIC_ACQUIRE))
-            continue;
-        const uint8_t *base = n->frame_mem + idx * n->frame_size;
-        int busy = 0;
-        for (int j = 0; j < RO_SLOTS; ++j) {
-            if (n->ro[j].used && n->ro[j].borrowed && n->ro[j].data == base) {
-                busy = 1;
-                break;
-            }
-        }
-        if (!busy)
-            return (int)idx;
+    /* The picture may start past the beginning of its surface. */
+    const uintptr_t base = (uintptr_t)n->frame_mem, at = (uintptr_t)data;
+    if (!n->frame_size || at < base || at - base >= n->frame_size * FRAME_POOL_SLOTS)
+        return -1;
+    return (int)((at - base) / n->frame_size);
+}
+
+static int take_frame_slot(evo_vdec_native *n)
+{
+    unsigned reorder = 0;
+    for (int i = 0; i < RO_SLOTS; ++i) {
+        int idx = n->ro[i].used && n->ro[i].borrowed ? frame_index(n, n->ro[i].data) : -1;
+        if (idx >= 0)
+            reorder |= 1u << idx;
     }
+    /* A lease the renderer is about to drop is worth a short wait: refusing
+     * the submission would lose a reference picture. */
+    for (int wait = 0; wait < 100; ++wait) {
+        int idx = evo_frame_slots_take(&n->slot->frames, reorder, n->slot->cfg.pipeline_depth);
+        if (idx >= 0)
+            return idx;
+        usleep(1000);
+    }
+    note("EVO vdec native: no free output surface (reorder mask 0x%x)", reorder);
     return -1;
 }
 
@@ -1344,7 +1350,7 @@ static int decode_one(evo_vdec_native *n, const uint8_t *au, int au_size,
         return 0;
 
     unsigned islot = n->au_ring % PIPELINE_BUFFER_COUNT;
-    int fslot = free_frame_slot(n);
+    int fslot = take_frame_slot(n);
     if (fslot < 0)
         return -1;
     n->au_ring++;
@@ -1401,6 +1407,10 @@ static int decode_one(evo_vdec_native *n, const uint8_t *au, int au_size,
     int rc = sceVideodec2Decode(n->dec, &in, &fb, &out);
     nwd_leave();
     n->dec_calls++;
+    if (!fb.accepted)
+        evo_frame_slots_returned(&n->slot->frames, fslot);
+    if (rc == 0 && out.valid)
+        evo_frame_slots_returned(&n->slot->frames, frame_index(n, out.buffer));
     if (irap)
         n->need_irap = rc != 0;   /* refused: hold its dependents (see above) */
     if (rc != 0)
@@ -1474,7 +1484,7 @@ static int decode_one(evo_vdec_native *n, const uint8_t *au, int au_size,
 static void drain_decoder(evo_vdec_native *n)
 {
     for (int guard = 0; guard < 64; guard++) {
-        int slot = free_frame_slot(n);
+        int slot = take_frame_slot(n);
         if (slot < 0)
             break;
         n->au_ring++;
@@ -1491,10 +1501,13 @@ static void drain_decoder(evo_vdec_native *n)
         nwd_enter("Flush", NWD_DECODE_MS);
         int frc = sceVideodec2Flush(n->dec, &fb, &out);
         nwd_leave();
+        if (!fb.accepted)
+            evo_frame_slots_returned(&n->slot->frames, slot);
         if (frc != 0)
             break;
         if (!(out.valid && out.picture_count))
             break;
+        evo_frame_slots_returned(&n->slot->frames, frame_index(n, out.buffer));
         ro_harvest(n, &out);
         if (n->ro_count >= RO_SLOTS - 1)
             break;
@@ -1753,6 +1766,7 @@ evo_vdec_native *evo_vdec_native_open(const evo_vdec_open_params *p)
     }
 
     slot->owned = 1;             /* released by evo_vdec_native_close() */
+    evo_frame_slots_reset(&slot->frames);
     nwd_enter("Reset", NWD_RESET_MS);
     sceVideodec2Reset(n->dec);   /* fresh state for this stream */
     nwd_leave();
@@ -1856,12 +1870,9 @@ int evo_vdec_native_receive(evo_vdec_native *v, pp_frame *out)
     out->strides[1]   = (int)best->c_stride;
     out->strides[2]   = (int)best->c_stride;
     if (best->borrowed) {
-        for (unsigned i = 0; i < FRAME_POOL_SLOTS; ++i) {
-            if (best->data == v->frame_mem + i * v->frame_size) {
-                out->native_refs = &v->slot->frame_refs[i];
-                break;
-            }
-        }
+        int idx = frame_index(v, best->data);
+        if (idx >= 0)
+            out->native_refs = &v->slot->frames.refs[idx];
     }
     out->pts_us       = best->pts;
     out->color_space  = v->color_space;
@@ -1933,6 +1944,8 @@ void evo_vdec_native_flush(evo_vdec_native *v)   /* seek */
         else
             { nwd_enter("Reset (seek)", NWD_RESET_MS); sceVideodec2Reset(v->dec); nwd_leave(); }
         v->need_irap = 0;
+        if (v->slot)
+            evo_frame_slots_reset(&v->slot->frames);
         if (!v->bsf && v->annexb_extradata && v->annexb_extradata_size > 0)
             decode_one(v, v->annexb_extradata, v->annexb_extradata_size, INT64_MIN, 0);
     }
@@ -1963,11 +1976,9 @@ void evo_vdec_native_close(evo_vdec_native *v)
 
     if (v->slot) {
         struct dec_slot *slot = v->slot;
-        for (unsigned i = 0; i < FRAME_POOL_SLOTS; ++i) {
-            if (__atomic_load_n(&slot->frame_refs[i], __ATOMIC_ACQUIRE)) {
-                note("EVO vdec native: outstanding display lease, retaining decoder pool");
-                return;
-            }
+        if (evo_frame_slots_leased(&slot->frames)) {
+            note("EVO vdec native: outstanding display lease, retaining decoder pool");
+            return;
         }
         if (slot->boot_w > 0 && slot->boot_h > 0 &&
             (slot->max_w > slot->boot_w || slot->max_h > slot->boot_h)) {

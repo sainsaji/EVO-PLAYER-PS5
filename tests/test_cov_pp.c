@@ -9,6 +9,7 @@
 #include "pp_p95.h"
 #include "pp_playback.h"
 #include "evo_sdr_matrix.h"
+#include "evo_frame_slots.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -394,8 +395,87 @@ static void pp_native_tests(void)
     TEST_PASS();
 }
 
+/* A decoder that returns each picture `latency` submissions late, behind a
+ * four-picture reorder window and a renderer that keeps the shown picture and
+ * the one before it. Every surface carries the number of the picture last
+ * written to it, so an early reuse shows up as a wrong number.
+ * 1 = all pictures intact, 0 = ran out of surfaces, -1 = one was overwritten. */
+static int slots_replay(unsigned depth, unsigned latency, unsigned lost_every)
+{
+    evo_frame_slots s;
+    unsigned content[EVO_FRAME_SLOTS] = {0};
+    int pending[8], window[5], shown = -1, before = -1;
+    unsigned id_pending[8], id_window[5], id_shown = 0, id_before = 0;
+    unsigned np = 0, nw = 0;
+    memset(&s, 0, sizeof s);
+    for (unsigned pic = 1; pic <= 5000; ++pic) {
+        unsigned mask = 0;
+        for (unsigned i = 0; i < nw; ++i)
+            mask |= 1u << window[i];
+        const int idx = evo_frame_slots_take(&s, mask, depth);
+        if (idx < 0)
+            return 0;
+        content[idx] = pic;
+        for (unsigned i = 0; i < np; ++i)
+            if (content[pending[i]] != id_pending[i])
+                return -1;
+        for (unsigned i = 0; i < nw; ++i)
+            if (content[window[i]] != id_window[i])
+                return -1;
+        if ((shown >= 0 && content[shown] != id_shown) || (before >= 0 && content[before] != id_before))
+            return -1;
+        if (lost_every && pic % lost_every == 0)
+            continue;                       /* the decoder never returns it */
+        pending[np] = idx;
+        id_pending[np++] = pic;
+        if (np <= latency)
+            continue;
+        evo_frame_slots_returned(&s, pending[0]);
+        window[nw] = pending[0];
+        id_window[nw++] = id_pending[0];
+        memmove(pending, pending + 1, --np * sizeof pending[0]);
+        memmove(id_pending, id_pending + 1, np * sizeof id_pending[0]);
+        if (nw <= 4)
+            continue;
+        if (before >= 0)
+            __atomic_sub_fetch(&s.refs[before], 1, __ATOMIC_RELEASE);
+        before = shown;
+        id_before = id_shown;
+        shown = window[0];
+        id_shown = id_window[0];
+        __atomic_add_fetch(&s.refs[shown], 1, __ATOMIC_RELAXED);
+        memmove(window, window + 1, --nw * sizeof window[0]);
+        memmove(id_window, id_window + 1, nw * sizeof id_window[0]);
+    }
+    return 1;
+}
+
+static void frame_slot_tests(void)
+{
+    TEST_START("decoder surfaces: none reused while in flight, queued or shown");
+    TEST_ASSERT(slots_replay(4, 0, 0) == 1 && slots_replay(1, 0, 0) == 1, "returned in the same call");
+    TEST_ASSERT(slots_replay(4, 1, 0) == 1, "one surface kept");
+    for (unsigned latency = 2; latency < 4; ++latency)
+        TEST_ASSERT(slots_replay(4, latency, 0) == 0, "refuse rather than overwrite");
+    TEST_ASSERT(slots_replay(4, 0, 7) == 1, "a lost picture does not leak its surface");
+
+    evo_frame_slots s;
+    memset(&s, 0, sizeof s);
+    for (int i = 0; i < EVO_FRAME_SLOTS; ++i)
+        s.refs[i] = 1;
+    TEST_ASSERT(evo_frame_slots_take(&s, 0, 4) == -1 && evo_frame_slots_leased(&s), "refuse when all are leased");
+    s.refs[6] = 0;
+    TEST_ASSERT(evo_frame_slots_take(&s, 0, 4) == 6 && evo_frame_slots_take(&s, 0, 4) == -1, "pending is not free");
+    evo_frame_slots_reset(&s);
+    TEST_ASSERT(evo_frame_slots_take(&s, 1u << 6, 4) == -1 && evo_frame_slots_take(&s, 0, 4) == 6, "a reset ends it");
+    memset(s.refs, 0, sizeof s.refs);
+    TEST_ASSERT(!evo_frame_slots_leased(&s), "released");
+    TEST_PASS();
+}
+
 void test_cov_pp(void)
 {
+    frame_slot_tests();
     pp_native_tests();
     pp_clock_tests();
     pp_clock_pause_tests();

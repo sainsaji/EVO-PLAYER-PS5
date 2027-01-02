@@ -8,7 +8,9 @@ progress. File close follows decoder shutdown and precedes pool teardown.
 
 A native NV12 or P010 frame can avoid pixel staging when it belongs to
 a known decoder slot, has matching padded height and satisfies the AGC
-alignment requirements. Reorder entries reserve their slots. Publishing
+alignment requirements. Reorder entries reserve their slots. So does a
+target the decoder accepted and has not returned. Console logs on FW 13.60
+show none: calls without a picture report `acc=0`. Publishing
 holds another reference. A GPU submission holds its own reference until
 the corresponding end-of-pipe marker retires. No completion is inferred
 from time spent waiting. A pending flip blocks reuse of its buffer.
