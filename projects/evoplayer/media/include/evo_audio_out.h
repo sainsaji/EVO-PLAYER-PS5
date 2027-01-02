@@ -74,6 +74,10 @@ extern int                audio_handle;
 extern volatile long long audio_samples_played;
 extern volatile long long audio_samples_decoded;
 extern volatile double    audio_clock_seconds;
+/* CLOCK_MONOTONIC (us) of the last audio_clock_seconds update: the clock
+ * moves a whole AUDIO_BLOCK_SAMPLES block at a time (42.7 ms at 48 kHz), and
+ * evo_audio_master_media_us interpolates between blocks with this. */
+extern volatile int64_t   audio_clock_host_us;
 extern volatile double    audio_pts_seconds;
 extern double             first_audio_pts_seconds;
 extern int                detected_audio_rate;

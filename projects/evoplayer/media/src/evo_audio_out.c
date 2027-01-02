@@ -118,6 +118,14 @@ void evo_audio_park_reset(void)
 volatile long long audio_samples_played = 0;
 volatile long long audio_samples_decoded = 0;
 volatile double audio_clock_seconds = 0.0;
+volatile int64_t audio_clock_host_us = 0;
+
+static void audio_clock_stamp(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    audio_clock_host_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
 
 /*
  * Rate match by speed (evo_av_speed.h). The decode thread re-arms the
@@ -405,6 +413,7 @@ void *audio_output_thread(void *arg) {
                     int sr = evo_pt_sample_rate();
                     if (sr <= 0) sr = 48000;
                     audio_clock_seconds = (double)audio_samples_played / (double)sr;
+                    audio_clock_stamp();
                 } else {
                     /* Soft underrun: silence burst */
                     memset(pt_silence_buf, 0, (size_t)grain_bytes);
@@ -430,6 +439,7 @@ void *audio_output_thread(void *arg) {
                 sceAudioOutOutput(audio_handle, cur_buf);
                 audio_samples_played += AUDIO_BLOCK_SAMPLES;
                 audio_clock_seconds = audio_clock_for_samples(audio_samples_played);
+                audio_clock_stamp();
                 (void)evo_audio_queue_state_commit_pop(&g_audio_q, AUDIO_QUEUE_BLOCKS);
             } else {
                 /*

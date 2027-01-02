@@ -202,8 +202,39 @@ int64_t evo_audio_master_media_us(void *user)
         return -1;
     if (first_video_pts_seconds < 0.0)
         return -1;
+    /* #376: audio_clock_seconds moves a whole output block at a time (2048
+     * samples = 42.7 ms at 48 kHz - one 24 fps frame), so frames were released
+     * against a staircase: the pacing wobbled by up to a block and the
+     * interpolation phase stood still within each step. Ramp across the block
+     * from the time of the last update, capped at one block interval, minus
+     * half a block so the AVERAGE is exactly the old staircase value (A/V sync
+     * unchanged; only the steps become a ramp). */
+    static double  s_last_clock = -1.0;
+    static int64_t s_last_host, s_block_us = 42667;
+    const double clk = audio_clock_seconds;
+    const int64_t host = audio_clock_host_us;
+    int64_t ramp = 0;
+    if (host > 0) {
+        if (clk != s_last_clock) {
+            if (s_last_clock >= 0.0 && clk > s_last_clock) {
+                const int64_t step = (int64_t)((clk - s_last_clock) * 1000000.0);
+                if (step >= 5000 && step <= 100000)
+                    s_block_us = step;
+            }
+            s_last_clock = clk;
+            s_last_host = host;
+        }
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        int64_t since = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000 - s_last_host;
+        if (since < 0)
+            since = 0;
+        if (since > s_block_us)
+            since = s_block_us;
+        ramp = since - s_block_us / 2;
+    }
     int64_t us = (int64_t)(first_video_pts_seconds * 1000000.0) +
-                 (int64_t)(audio_clock_seconds * 1000000.0) +
+                 (int64_t)(clk * 1000000.0) + ramp +
                  ((int64_t)s_audio_delay_ms * 1000);
     return (us < 0) ? 0 : us;
 }
