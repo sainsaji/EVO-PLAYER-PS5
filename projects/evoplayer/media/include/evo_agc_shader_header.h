@@ -77,6 +77,29 @@ typedef struct evo_agc_shader_metadata {
     int32_t  ps_texture_table_dword;
 } evo_agc_shader_metadata_t;
 
+/* What build_agc_pipes.py emits per COMPUTE pipeline. There is no
+ * sceAgcCreateShader object for these: evo_agc_runtime_dispatch writes the
+ * COMPUTE_* SH registers from these values and issues DISPATCH_DIRECT. */
+typedef struct evo_agc_compute_metadata {
+    const uint8_t *cs_isa;
+    uint32_t       cs_isa_bytes;
+    uint32_t       rsrc1, rsrc2, rsrc3;
+    uint32_t       num_thread[3];
+    /* Dwords written at COMPUTE_USER_DATA_0 (SH 0x240). */
+    uint32_t       user_sgpr_count;
+    /* User-SGPR slot of the PAL global table (written 0), or -1. */
+    int32_t        global_table_dword;
+    /* node_dword[k] = user-SGPR slot holding the low 32 bits of the table for
+     * [ResourceMapping] userDataNode[k], or -1. The shader takes the high 32
+     * bits from its own program counter, so tables must sit in the same 4 GB
+     * as the code (true for everything in EVO's one direct-memory block). */
+    int32_t        node_dword[8];
+    /* 1 = compiled wave32: the dispatch must set CS_W32_EN, or high VGPRs
+     * alias differently and the arithmetic is silently wrong. */
+    uint32_t       wave32;
+    uint32_t       lds_bytes;
+} evo_agc_compute_metadata_t;
+
 typedef struct evo_agc_shader_user_data {
     uint16_t *direct_resource_offsets;
     void     *sharp_resource_offsets[4];

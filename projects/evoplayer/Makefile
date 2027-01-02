@@ -224,6 +224,7 @@ ifeq ($(AGC_DEVICE),1)
     MEDIA_SRCS += \
         media/src/evo_agc_transient_ring.c \
         media/src/evo_agc_writer.c \
+        media/src/evo_lsfg.c \
         media/src/evo_agc_shader_header.c \
         media/src/evo_agc_runtime.c
     # EVO_AGC_HAVE_VIDEO_PIPES: the four video pipelines are converted to .pipe

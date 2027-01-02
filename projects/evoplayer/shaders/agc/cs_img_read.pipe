@@ -1,0 +1,70 @@
+; cs_img_read - #376 image canary, pass 2: reads cs_img_write's three images
+; back, unfiltered (texelFetch) and through a bilinear sampler at texel
+; centres, and packs the results into a buffer the CPU checks.
+
+[Version]
+version = 65
+
+[CsGlsl]
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D tA;
+layout(set = 0, binding = 1) uniform texture2D tB;
+layout(set = 0, binding = 2) uniform texture2D tC;
+layout(set = 0, binding = 3) uniform sampler s;
+layout(set = 0, binding = 4, std430) buffer Out {
+    uint data[];
+} o;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    uint i = uint(p.y * 64 + p.x) * 4u;
+    vec2 uv = (vec2(p) + 0.5) / 64.0;
+    vec4 a = texelFetch(sampler2D(tA, s), p, 0);
+    vec4 b = texelFetch(sampler2D(tB, s), p, 0);
+    float c = texelFetch(sampler2D(tC, s), p, 0).r;
+    vec4 af = textureLod(sampler2D(tA, s), uv, 0.0);
+    o.data[i + 0u] = packUnorm4x8(a);
+    o.data[i + 1u] = uint(b.x) | (uint(b.y) << 8) | (uint(b.z) << 16) |
+                     (uint(b.w * 100.0 + 0.5) << 24);
+    o.data[i + 2u] = uint(c * 255.0 + 0.5);
+    o.data[i + 3u] = packUnorm4x8(af);
+}
+
+[CsInfo]
+entryPoint = main
+
+[ResourceMapping]
+userDataNode[0].visibility = 0xffffffff
+userDataNode[0].type = DescriptorTableVaPtr
+userDataNode[0].offsetInDwords = 0
+userDataNode[0].sizeInDwords = 1
+userDataNode[0].next[0].type = DescriptorResource
+userDataNode[0].next[0].offsetInDwords = 0
+userDataNode[0].next[0].sizeInDwords = 8
+userDataNode[0].next[0].set = 0
+userDataNode[0].next[0].binding = 0
+userDataNode[0].next[1].type = DescriptorResource
+userDataNode[0].next[1].offsetInDwords = 8
+userDataNode[0].next[1].sizeInDwords = 8
+userDataNode[0].next[1].set = 0
+userDataNode[0].next[1].binding = 1
+userDataNode[0].next[2].type = DescriptorResource
+userDataNode[0].next[2].offsetInDwords = 16
+userDataNode[0].next[2].sizeInDwords = 8
+userDataNode[0].next[2].set = 0
+userDataNode[0].next[2].binding = 2
+userDataNode[0].next[3].type = DescriptorSampler
+userDataNode[0].next[3].offsetInDwords = 24
+userDataNode[0].next[3].sizeInDwords = 4
+userDataNode[0].next[3].set = 0
+userDataNode[0].next[3].binding = 3
+userDataNode[0].next[4].type = DescriptorBuffer
+userDataNode[0].next[4].offsetInDwords = 28
+userDataNode[0].next[4].sizeInDwords = 4
+userDataNode[0].next[4].set = 0
+userDataNode[0].next[4].binding = 4
+
+[ComputePipelineState]
+deviceIndex = 0

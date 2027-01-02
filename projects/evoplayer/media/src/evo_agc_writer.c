@@ -223,6 +223,42 @@ int evo_agc_build_ssharp(uint32_t out[EVO_AGC_SSHARP_DWORDS], int clamp_to_edge,
     return 0;
 }
 
+int evo_agc_build_tsharp_linear(uint32_t out[EVO_AGC_TSHARP_DWORDS], uint64_t gpu_address,
+                                uint32_t width, uint32_t height, uint32_t pitch_bytes, int fmt)
+{
+    switch (fmt) {
+    case 0:
+        return build_tsharp_2d_internal(out, gpu_address, width, height, pitch_bytes,
+                                        GFX10_FORMAT_8_UNORM, 1u,
+                                        SQ_SEL_X, SQ_SEL_0, SQ_SEL_0, SQ_SEL_1);
+    case 1:
+        return build_tsharp_2d_internal(out, gpu_address, width, height, pitch_bytes,
+                                        GFX10_FORMAT_8_8_8_8_UNORM, 4u,
+                                        SQ_SEL_X, SQ_SEL_Y, SQ_SEL_Z, SQ_SEL_W);
+    case 2:
+        return build_tsharp_2d_internal(out, gpu_address, width, height, pitch_bytes,
+                                        GFX10_FORMAT_16_16_16_16_FLOAT, 8u,
+                                        SQ_SEL_X, SQ_SEL_Y, SQ_SEL_Z, SQ_SEL_W);
+    default:
+        return -1;
+    }
+}
+
+int evo_agc_build_ssharp_border(uint32_t out[EVO_AGC_SSHARP_DWORDS], int kind)
+{
+    if (!out || kind < 0 || kind > 2)
+        return -1;
+    memset(out, 0, EVO_AGC_SSHARP_DWORDS * sizeof(uint32_t));
+    /* SQ_TEX_CLAMP_BORDER = 6 (Vulkan CLAMP_TO_BORDER), CLAMP_LAST_TEXEL = 2. */
+    const uint32_t mode = kind == 2 ? 2u : 6u;
+    out[0] = mode | (mode << 3) | (mode << 6);
+    out[1] = 0x00fff000u;              /* max LOD 4095 */
+    out[2] = 0x09500000u;              /* bilinear min/mag, linear mip */
+    /* BORDER_COLOR_TYPE (word 3, bits 31:30): 0 transparent black, 2 opaque white. */
+    out[3] = kind == 1 ? (2u << 30) : 0u;
+    return 0;
+}
+
 /* -------------------------------------------------------------------------
  * DCB Command Packet Emitters
  * ------------------------------------------------------------------------- */
@@ -435,6 +471,45 @@ int evo_agc_writer_wait_probe(uint64_t label_address)
                  n, buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
                  buf[8], buf[9], buf[10], ok ? "WAIT_REG_MEM ok" : "UNEXPECTED, not used");
     return ok;
+}
+
+int evo_agc_writer_raw(SceAgcCommandBuffer *cb, const uint32_t *words, uint32_t count)
+{
+    if (!cb || !words || count == 0u || !cb->up || !cb->down)
+        return -1;
+    if (cb->up + count > cb->down) {
+        g_out_of_space_calls++;
+        return -1;
+    }
+    memcpy(cb->up, words, (size_t)count * sizeof(uint32_t));
+    cb->up += count;
+    return 0;
+}
+
+/* PKT3 header: type 3, count = body dwords - 1, opcode, shader type bit 1. */
+#define EVO_PKT3(op, body, compute) \
+    (UINT32_C(0xc0000000) | ((uint32_t)((body) - 1u) << 16) | ((uint32_t)(op) << 8) | \
+     ((compute) ? 2u : 0u))
+
+int evo_agc_writer_dispatch(SceAgcCommandBuffer *cb, uint32_t groups_x, uint32_t groups_y,
+                            uint32_t groups_z, int wave32)
+{
+    if (!cb || groups_x == 0u || groups_y == 0u || groups_z == 0u)
+        return -1;
+    /* COMPUTE_DISPATCH_INITIATOR: COMPUTE_SHADER_EN (bit 0), ORDER_MODE
+     * (bit 6), CS_W32_EN (bit 15). */
+    const uint32_t initiator = 0x41u | (wave32 ? 0x8000u : 0u);
+    const uint32_t pkt[5] = {
+        EVO_PKT3(0x15u, 4u, 1), groups_x, groups_y, groups_z, initiator,
+    };
+    return evo_agc_writer_raw(cb, pkt, 5u);
+}
+
+int evo_agc_writer_cs_partial_flush(SceAgcCommandBuffer *cb)
+{
+    /* EVENT_WRITE, EVENT_TYPE 7 = CS_PARTIAL_FLUSH, EVENT_INDEX 4. */
+    const uint32_t pkt[2] = { EVO_PKT3(0x46u, 1u, 0), 7u | (4u << 8) };
+    return evo_agc_writer_raw(cb, pkt, 2u);
 }
 
 int evo_agc_writer_release_mem(SceAgcCommandBuffer *cb, uint64_t fence_address,

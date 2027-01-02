@@ -2,6 +2,9 @@
 #ifndef EVO_AGC_PIPES_H
 #define EVO_AGC_PIPES_H
 
+#include "cs_canary_pipe.h"
+#include "cs_img_read_pipe.h"
+#include "cs_img_write_pipe.h"
 #include "interp_me_pipe.h"
 #include "interp_median_pipe.h"
 #include "interp_pyr_pipe.h"

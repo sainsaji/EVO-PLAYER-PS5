@@ -9,6 +9,7 @@
 #include "evo_dovi.h"
 #include "evo_hdr_uv.h"
 #include "evo_hw.h"
+#include "evo_lsfg.h"
 #include "evo_sdr_matrix.h"
 
 #include <emmintrin.h>
@@ -811,6 +812,487 @@ static int compile_agc_pipeline(evo_agc_pipeline_t *pipe, uint8_t *storage_base,
 }
 
 /* -------------------------------------------------------------------------
+ * #376 Compute dispatch
+ *
+ * A compute pipeline is its machine code plus the COMPUTE_* SH registers
+ * build_agc_pipes.py derived from PAL metadata. Nothing goes through
+ * sceAgcCreateShader: the registers are written with SET_SH_REG and the work
+ * is started with DISPATCH_DIRECT, both into the ordinary graphics DCB.
+ * ------------------------------------------------------------------------- */
+
+typedef struct agc_compute_pipe {
+    const evo_agc_compute_metadata_t *meta;
+    uint64_t code_addr;
+    int      valid;
+} agc_compute_pipe_t;
+
+static agc_compute_pipe_t g_agc_cs_canary;
+
+static size_t agc_compute_place(agc_compute_pipe_t *pipe,
+                                const evo_agc_compute_metadata_t *meta,
+                                uint8_t *storage_base, size_t used, const char *name)
+{
+    pipe->valid = 0;
+    if (!meta || !meta->cs_isa || !meta->cs_isa_bytes || meta->user_sgpr_count > 16u)
+        return used;
+    size_t at = (used + 0xffu) & ~(size_t)0xff;
+    memcpy(storage_base + at, meta->cs_isa, meta->cs_isa_bytes);
+    /* s_code_end padding after the program, as amdllpc leaves it: the
+     * instruction prefetcher may read past s_endpgm. */
+    const uint32_t code_end = 0xbf9f0000u;
+    for (uint32_t i = 0; i < 64u; ++i)
+        memcpy(storage_base + at + meta->cs_isa_bytes + 4u * i, &code_end, 4);
+    pipe->meta = meta;
+    pipe->code_addr = (uint64_t)(uintptr_t)(storage_base + at);
+    pipe->valid = 1;
+    evo_boot_log("agc cs %s code=%#llx bytes=%u rsrc1=%08x rsrc2=%08x threads=%ux%ux%u "
+                 "user=%u wave%u lds=%u",
+                 name, (unsigned long long)pipe->code_addr, meta->cs_isa_bytes,
+                 meta->rsrc1, meta->rsrc2, meta->num_thread[0], meta->num_thread[1],
+                 meta->num_thread[2], meta->user_sgpr_count, meta->wave32 ? 32u : 64u,
+                 meta->lds_bytes);
+    return at + meta->cs_isa_bytes + 256u;
+}
+
+/* 1 = also program COMPUTE_STATIC_THREAD_MGMT_SE0..3 = all CUs on (what Mesa
+ * does at queue init). Off by default: the driver owns that state. */
+static int g_agc_cs_cu_masks;
+
+/* `tables[k]` = GPU address of the descriptor table for [ResourceMapping]
+ * node k (low 32 bits are written; see evo_agc_compute_metadata_t). */
+static int agc_dispatch(const agc_compute_pipe_t *pipe, const uint64_t *tables,
+                        uint32_t n_tables, uint32_t gx, uint32_t gy, uint32_t gz)
+{
+    if (!pipe || !pipe->valid || !g_agc_dev.frame_active)
+        return -1;
+    const evo_agc_compute_metadata_t *m = pipe->meta;
+    SceAgcCommandBuffer *cb = &g_agc_dev.current_cb;
+
+    uint32_t user[16] = {0};
+    for (uint32_t k = 0; k < 8u; ++k) {
+        const int32_t slot = m->node_dword[k];
+        if (slot < 0)
+            continue;
+        if (k >= n_tables || !tables[k] || (uint32_t)slot >= m->user_sgpr_count)
+            return -1;   /* the shader would read through an unset pointer */
+        user[slot] = (uint32_t)tables[k];
+    }
+
+    const uint32_t start_and_threads[6] = {
+        0u, 0u, 0u, m->num_thread[0], m->num_thread[1], m->num_thread[2],
+    };
+    const uint32_t pgm[2] = {
+        (uint32_t)(pipe->code_addr >> 8), (uint32_t)(pipe->code_addr >> 40) & 0xffu,
+    };
+    const uint32_t rsrc[2] = { m->rsrc1, m->rsrc2 };
+    const uint32_t zero = 0u;
+    sceAgcCbSetShRegisterRangeDirect(cb, 0x204, start_and_threads, 6); /* START_X..NUM_THREAD_Z */
+    sceAgcCbSetShRegisterRangeDirect(cb, 0x20c, pgm, 2);               /* PGM_LO/HI */
+    sceAgcCbSetShRegisterRangeDirect(cb, 0x212, rsrc, 2);              /* PGM_RSRC1/2 */
+    sceAgcCbSetShRegisterRangeDirect(cb, 0x215, &zero, 1);             /* RESOURCE_LIMITS */
+    sceAgcCbSetShRegisterRangeDirect(cb, 0x218, &zero, 1);             /* TMPRING_SIZE: no scratch */
+    sceAgcCbSetShRegisterRangeDirect(cb, 0x228, &m->rsrc3, 1);         /* PGM_RSRC3 */
+    if (g_agc_cs_cu_masks) {
+        const uint32_t all[2] = { 0xffffffffu, 0xffffffffu };
+        sceAgcCbSetShRegisterRangeDirect(cb, 0x216, all, 2);           /* SE0, SE1 */
+        sceAgcCbSetShRegisterRangeDirect(cb, 0x219, all, 2);           /* SE2, SE3 */
+    }
+    if (m->user_sgpr_count)
+        sceAgcCbSetShRegisterRangeDirect(cb, 0x240, user, m->user_sgpr_count);
+    return evo_agc_writer_dispatch(cb, gx, gy, gz, (int)m->wave32);
+}
+
+/* Compute canary, armed by /mnt/usb0/evo_cs_canary (a line "masks" in it also
+ * programs the CU masks). Once, on a frame that is submitted anyway: 16
+ * groups x 64 threads write (i * 2654435761) ^ seed into a 4 KB buffer, and
+ * the CPU checks every word after the frame's fence. */
+enum { CS_CANARY_WORDS = 1024u, CS_CANARY_SEED = 0x5eed0376u };
+static int       g_cs_canary_state = -1;  /* -1 unread, 0 off, 1 armed, 2 in flight, 3 done */
+static uint32_t *g_cs_canary_out;
+static int64_t   g_cs_canary_t0_us;
+
+static void agc_cs_canary_emit(void)
+{
+    if (g_cs_canary_state < 0) {
+        FILE *f = fopen("/mnt/usb0/evo_cs_canary", "r");
+        g_cs_canary_state = f != NULL;
+        if (f) {
+            char line[32] = {0};
+            if (fgets(line, sizeof(line), f) && strncmp(line, "masks", 5) == 0)
+                g_agc_cs_cu_masks = 1;
+            fclose(f);
+            evo_boot_log("agc cs canary armed (cu_masks=%d, valid=%d)",
+                         g_agc_cs_cu_masks, g_agc_cs_canary.valid);
+        }
+    }
+    if (g_cs_canary_state != 1 || !g_agc_cs_canary.valid)
+        return;
+
+    evo_agc_transient_ring_t *ring = &g_agc_dev.transient_ring;
+    const uint32_t slot = g_agc_dev.current_slot;
+    evo_agc_transient_slice_t cons, out, table;
+    if (evo_agc_transient_ring_alloc(ring, slot, 16, 256, &cons) != EVO_AGC_TRANSIENT_OK ||
+        evo_agc_transient_ring_alloc(ring, slot, CS_CANARY_WORDS * 4u, 256, &out) != EVO_AGC_TRANSIENT_OK ||
+        evo_agc_transient_ring_alloc(ring, slot, 32, 256, &table) != EVO_AGC_TRANSIENT_OK) {
+        evo_boot_log("agc cs canary: transient alloc failed, retrying next frame");
+        return;
+    }
+    const uint32_t consts[4] = { CS_CANARY_SEED, CS_CANARY_WORDS, 0u, 0u };
+    memcpy(cons.cpu, consts, sizeof(consts));
+    memset(out.cpu, 0xee, CS_CANARY_WORDS * 4u);
+    uint32_t *t = (uint32_t *)table.cpu;
+    evo_agc_build_constant_vsharp(t, cons.gpu_addr, 16);                    /* binding 0 */
+    evo_agc_build_constant_vsharp(t + 4, out.gpu_addr, CS_CANARY_WORDS * 4u); /* binding 1 */
+
+    const uint64_t tables[1] = { table.gpu_addr };
+    if (agc_dispatch(&g_agc_cs_canary, tables, 1, CS_CANARY_WORDS / 64u, 1, 1) != 0 ||
+        evo_agc_writer_cs_partial_flush(&g_agc_dev.current_cb) != 0) {
+        evo_boot_log("agc cs canary: dispatch not written");
+        g_cs_canary_state = 3;
+        return;
+    }
+    g_cs_canary_out = (uint32_t *)out.cpu;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    g_cs_canary_t0_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+    g_cs_canary_state = 2;
+    evo_boot_log("agc cs canary: dispatched 16x64 code=%#llx table=%#llx out=%#llx",
+                 (unsigned long long)g_agc_cs_canary.code_addr,
+                 (unsigned long long)table.gpu_addr, (unsigned long long)out.gpu_addr);
+}
+
+/* After the frame's fence retired (`retired` = 0 if it timed out). */
+static void agc_cs_canary_check(int retired)
+{
+    if (g_cs_canary_state != 2)
+        return;
+    g_cs_canary_state = 3;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const int64_t us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000 - g_cs_canary_t0_us;
+    evo_agc_runtime_cache_flush(g_cs_canary_out, CS_CANARY_WORDS * 4u);
+    uint32_t good = 0, first_bad = UINT32_MAX;
+    for (uint32_t i = 0; i < CS_CANARY_WORDS; ++i) {
+        if (g_cs_canary_out[i] == ((i * 2654435761u) ^ CS_CANARY_SEED))
+            good++;
+        else if (first_bad == UINT32_MAX)
+            first_bad = i;
+    }
+    if (good == CS_CANARY_WORDS) {
+        evo_boot_log("agc cs canary: OK %u/%u words, frame retired in %lld us",
+                     good, CS_CANARY_WORDS, (long long)us);
+    } else {
+        const uint32_t b = first_bad == UINT32_MAX ? 0u : first_bad;
+        evo_boot_log("agc cs canary: FAIL %u/%u good, retired=%d after %lld us; "
+                     "first bad [%u]=%08x want %08x; [0..3]=%08x %08x %08x %08x",
+                     good, CS_CANARY_WORDS, retired, (long long)us, b, g_cs_canary_out[b],
+                     (b * 2654435761u) ^ CS_CANARY_SEED, g_cs_canary_out[0],
+                     g_cs_canary_out[1], g_cs_canary_out[2], g_cs_canary_out[3]);
+    }
+}
+
+/* -------------------------------------------------------------------------
+ * #376 compute helpers shared by the image canary and the LSFG backend
+ * ------------------------------------------------------------------------- */
+
+/* A GPU+CPU direct-memory block of its own (the LSFG images live in one). */
+static uint8_t *agc_alloc_block(size_t bytes, int64_t *off_out)
+{
+    int64_t off = -1;
+    void *va = NULL;
+    int rc = sceKernelAllocateDirectMemory(0, (off_t)16 * 1024 * 1024 * 1024ULL, bytes,
+                                           EVO_AGC_DIRECT_MEM_ALIGN,
+                                           EVO_AGC_DIRECT_MEM_TYPE, &off);
+    if (rc == 0 && off >= 0) {
+        rc = sceKernelMapDirectMemory(&va, bytes, EVO_AGC_MAP_PROTECTION, 0, off,
+                                      EVO_AGC_DIRECT_MEM_ALIGN);
+        if (rc != 0 || !va) {
+            sceKernelReleaseDirectMemory(off, bytes);
+            va = NULL;
+        }
+    }
+    if (off_out)
+        *off_out = va ? off : -1;
+    if (!va)
+        evo_boot_log("agc cs: block alloc of %zu MB failed rc=%#x", bytes >> 20, (unsigned)rc);
+    return (uint8_t *)va;
+}
+
+/* Compute -> anything barrier: every wave done (CS_PARTIAL_FLUSH), caches
+ * flushed and invalidated by an end-of-pipe release that writes a label, and
+ * the command processor held until that label lands. The #123 upscaler's
+ * strong barrier, on a label of its own. */
+static volatile uint32_t *g_cs_label;
+static uint32_t g_cs_label_value;
+static int g_cs_label_ok;   /* 0 unprobed, 1 probe passed, -1 failed */
+
+/* #376 GPU timestamps around the LSFG work of one frame: [slot][0]=start,
+ * [slot][1]=end, 64-bit GPU clock counter written at end of pipe. */
+static volatile uint64_t *g_cs_ts;        /* 3 frame slots x 2 */
+static uint32_t g_cs_ts_armed;            /* flip_arg of the frame that has a start */
+static int      g_cs_ts_pending[3];
+
+static int agc_cs_timestamp(int which)
+{
+    if (!g_cs_ts)
+        return -1;
+    const uint32_t slot = g_agc_dev.current_slot;
+    volatile uint64_t *dst = &g_cs_ts[slot * 2u + (uint32_t)which];
+    /* action 40 = CACHE_FLUSH_AND_INV_TS, no GCR, data select 3 = GPU clock. */
+    return sceAgcCbReleaseMem(&g_agc_dev.current_cb, 40, 0, 0, 0, (void *)(uintptr_t)dst,
+                              3, 0, 0, 0, 0, 0) ? 0 : -1;
+}
+
+static int agc_cs_barrier(void)
+{
+    SceAgcCommandBuffer *cb = &g_agc_dev.current_cb;
+    if (g_cs_label_ok == 0 && g_cs_label)
+        g_cs_label_ok = evo_agc_writer_wait_probe((uint64_t)(uintptr_t)g_cs_label) ? 1 : -1;
+    if (g_cs_label_ok <= 0)
+        return -1;
+    if (++g_cs_label_value == 0u)
+        g_cs_label_value = 1u;
+    const uint64_t label = (uint64_t)(uintptr_t)g_cs_label;
+    if (evo_agc_writer_cs_partial_flush(cb) != 0 ||
+        evo_agc_writer_release_mem(cb, label, g_cs_label_value) != 0 ||
+        evo_agc_writer_wait_label(cb, label, g_cs_label_value) != 0)
+        return -1;
+    return 0;
+}
+
+static agc_compute_pipe_t g_agc_cs_img_write, g_agc_cs_img_read;
+
+/* Image canary, the second stage of /mnt/usb0/evo_cs_canary: 64x64 storage
+ * writes to a tiled RGBA8, a tiled RGBA16F and a linear R8 image, a barrier,
+ * then texelFetch + bilinear reads of all three into a buffer. */
+enum { IMG_CANARY_BLOCK = 0x200000u, IMG_CANARY_OUT = 0x40000u };
+static int      g_img_canary_state;   /* 0 idle, 1 armed, 2 in flight, 3 done */
+static uint8_t *g_img_canary_mem;
+
+static void agc_img_canary_emit(void)
+{
+    if (g_img_canary_state != 1)
+        return;
+    g_img_canary_state = 3;
+    if (!g_agc_cs_img_write.valid || !g_agc_cs_img_read.valid) {
+        evo_boot_log("agc img canary: pipes missing");
+        return;
+    }
+    if (!g_img_canary_mem && !(g_img_canary_mem = agc_alloc_block(IMG_CANARY_BLOCK, NULL)))
+        return;
+    memset(g_img_canary_mem, 0, IMG_CANARY_BLOCK);
+    evo_agc_runtime_cache_flush(g_img_canary_mem, IMG_CANARY_BLOCK);
+    const uint64_t base = (uint64_t)(uintptr_t)g_img_canary_mem;
+    const uint64_t a = base, b = base + 0x10000u, c = base + 0x20000u,
+                   out = base + IMG_CANARY_OUT;
+
+    evo_agc_transient_ring_t *ring = &g_agc_dev.transient_ring;
+    const uint32_t slot = g_agc_dev.current_slot;
+    evo_agc_transient_slice_t t1, t2;
+    if (evo_agc_transient_ring_alloc(ring, slot, 24 * 4, 256, &t1) != EVO_AGC_TRANSIENT_OK ||
+        evo_agc_transient_ring_alloc(ring, slot, 32 * 4, 256, &t2) != EVO_AGC_TRANSIENT_OK) {
+        evo_boot_log("agc img canary: transient alloc failed");
+        return;
+    }
+    uint32_t *w = (uint32_t *)t1.cpu, *r = (uint32_t *)t2.cpu;
+    memset(w, 0, 24 * 4);
+    memset(r, 0, 32 * 4);
+    int rc = evo_agc_build_tsharp_render_target(w, a, 64, 64, 0) |
+             evo_agc_build_tsharp_render_target(w + 8, b, 64, 64, 1) |
+             evo_agc_build_tsharp_r8(w + 16, c, 64, 64, 256);
+    memcpy(r, w, 24 * 4);
+    rc |= evo_agc_build_ssharp_border(r + 24, 2) |
+          evo_agc_build_constant_vsharp(r + 28, out, 64u * 64u * 16u);
+    const uint64_t tw[1] = { t1.gpu_addr }, tr[1] = { t2.gpu_addr };
+    if (rc != 0 ||
+        agc_dispatch(&g_agc_cs_img_write, tw, 1, 8, 8, 1) != 0 ||
+        agc_cs_barrier() != 0 ||
+        agc_dispatch(&g_agc_cs_img_read, tr, 1, 8, 8, 1) != 0 ||
+        evo_agc_writer_cs_partial_flush(&g_agc_dev.current_cb) != 0) {
+        evo_boot_log("agc img canary: not written (rc=%d label_ok=%d)", rc, g_cs_label_ok);
+        return;
+    }
+    g_img_canary_state = 2;
+    evo_boot_log("agc img canary: dispatched A=%#llx B=%#llx C=%#llx out=%#llx",
+                 (unsigned long long)a, (unsigned long long)b, (unsigned long long)c,
+                 (unsigned long long)out);
+}
+
+static void agc_img_canary_check(void)
+{
+    if (g_img_canary_state != 2)
+        return;
+    g_img_canary_state = 3;
+    const uint32_t *o = (const uint32_t *)(g_img_canary_mem + IMG_CANARY_OUT);
+    evo_agc_runtime_cache_flush(o, 64u * 64u * 16u);
+    uint32_t bad[4] = {0}, first[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    uint32_t got[4] = {0}, want[4] = {0};
+    for (uint32_t y = 0; y < 64; ++y) {
+        for (uint32_t x = 0; x < 64; ++x) {
+            const uint32_t i = (y * 64u + x) * 4u;
+            const uint32_t ra = (x * 255u + 31u) / 63u, ga = (y * 255u + 31u) / 63u,
+                           ba = (((x ^ y) & 63u) * 255u + 31u) / 63u;
+            uint32_t exp[4];
+            exp[0] = ra | (ga << 8) | (ba << 16) | 0xff000000u;
+            exp[1] = x | (y << 8) | ((x + y) << 16) | (50u << 24);
+            exp[2] = ((((x + 2u * y) & 63u) * 255u) + 31u) / 63u;
+            exp[3] = exp[0];
+            for (int k = 0; k < 4; ++k) {
+                uint32_t v = o[i + (uint32_t)k];
+                int ok = v == exp[k];
+                if (!ok && (k == 0 || k == 3)) {   /* +-1 per channel */
+                    ok = 1;
+                    for (int ch = 0; ch < 4; ++ch) {
+                        int d = (int)((v >> (8 * ch)) & 0xffu) - (int)((exp[k] >> (8 * ch)) & 0xffu);
+                        if (d > 1 || d < -1) ok = 0;
+                    }
+                }
+                if (!ok && k == 2) {
+                    int d = (int)v - (int)exp[k];
+                    ok = d >= -1 && d <= 1;
+                }
+                if (!ok) {
+                    if (first[k] == UINT32_MAX) {
+                        first[k] = y * 64u + x;
+                        got[k] = v;
+                        want[k] = exp[k];
+                    }
+                    bad[k]++;
+                }
+            }
+        }
+    }
+    evo_boot_log("agc img canary: %s rgba8=%u/4096 fp16=%u/4096 r8=%u/4096 filtered=%u/4096 bad",
+                 (bad[0] | bad[1] | bad[2] | bad[3]) ? "FAIL" : "OK",
+                 bad[0], bad[1], bad[2], bad[3]);
+    for (int k = 0; k < 4; ++k)
+        if (bad[k])
+            evo_boot_log("agc img canary: [%d] first bad px %u got %08x want %08x",
+                         k, first[k], got[k], want[k]);
+}
+
+/* ---- #376 LSFG backend: pack placement (boot) ---------------------------- */
+
+typedef struct {
+    evo_lsfg_pack_t              pack;
+    evo_agc_compute_metadata_t  *meta;   /* per pack pass */
+    agc_compute_pipe_t          *pipe;   /* per pack pass */
+    int       placed;
+    int       forced;          /* /mnt/usb0/evo_lsfg */
+    int       failed;          /* turned itself off for the session */
+    int       logged;
+    evo_lsfg_graph_t graph;
+    int       graph_ok;
+    uint8_t  *mem;
+    size_t    mem_bytes;
+    uint64_t  out_offset;      /* the generated frame, RGBA8 tiled, source size */
+    uint64_t  frame;           /* next real frame index */
+    uint64_t  last;            /* frame index of the last analysis */
+    int       have_analysis;
+    uint32_t  synth_runs;
+    double    cadence;         /* unused (the per-call cadence it replaced) */
+    uint64_t  pair_idx;        /* pairs analysed */
+    int64_t   clk_pts;         /* media clock: pts at clk_cpu */
+    int64_t   clk_cpu;         /* CLOCK_MONOTONIC us */
+    int       clk_ok;
+    uint32_t  clamp_lo, clamp_hi;   /* vsyncs whose phase fell outside [0,1] */
+    evo_lsfg_disp_t list[128];
+} agc_lsfg_t;
+static agc_lsfg_t g_lsfg;
+static void agc_lsfg_dump(void);
+static int g_lsfg_dump_armed;   /* set after a synthesis; dumped after the fence */
+
+#define EVO_LSFG_PACK_PATH "/data/evoplayer/lsfg/lsfg31.bin"
+#define EVO_LSFG_BLOCK_BYTES ((size_t)192u << 20)
+
+static int g_lsfg_load_rc = 1;   /* 1 = not tried */
+
+static size_t agc_lsfg_place(uint8_t *storage, size_t used)
+{
+    /* The trigger file is read on first use, not here: at AGC init the USB
+     * stick is not mounted yet. */
+    g_lsfg_load_rc = evo_lsfg_pack_load(&g_lsfg.pack, EVO_LSFG_PACK_PATH);
+    if (g_lsfg_load_rc != 0)
+        return used;
+    const evo_lsfg_pack_t *pk = &g_lsfg.pack;
+    if (used + pk->isa_total + pk->n_passes * 512u > EVO_AGC_SHADER_STORAGE_SIZE) {
+        evo_boot_log("lsfg: pack needs %u KB of shader storage, %zu KB free",
+                     (pk->isa_total + pk->n_passes * 512u) >> 10,
+                     (size_t)(EVO_AGC_SHADER_STORAGE_SIZE - used) >> 10);
+        g_lsfg.failed = 1;
+        return used;
+    }
+    g_lsfg.meta = (evo_agc_compute_metadata_t *)malloc(pk->n_passes * sizeof(*g_lsfg.meta));
+    g_lsfg.pipe = (agc_compute_pipe_t *)malloc(pk->n_passes * sizeof(*g_lsfg.pipe));
+    if (!g_lsfg.meta || !g_lsfg.pipe) {
+        g_lsfg.failed = 1;
+        return used;
+    }
+    for (uint32_t i = 0; i < pk->n_passes; ++i) {
+        const evo_lsfg_pass_t *p = &pk->passes[i];
+        evo_agc_compute_metadata_t *m = &g_lsfg.meta[i];
+        memset(m, 0, sizeof(*m));
+        m->cs_isa = p->isa;
+        m->cs_isa_bytes = p->isa_bytes;
+        m->rsrc1 = p->rsrc1;
+        m->rsrc2 = p->rsrc2;
+        m->rsrc3 = p->rsrc3;
+        memcpy(m->num_thread, p->num_thread, sizeof(m->num_thread));
+        m->user_sgpr_count = p->user_sgprs;
+        m->global_table_dword = p->global_slot;
+        for (int k = 0; k < 8; ++k)
+            m->node_dword[k] = -1;
+        m->node_dword[0] = p->table_slot;
+        m->wave32 = p->wave32;
+        m->lds_bytes = p->lds_bytes;
+        used = agc_compute_place(&g_lsfg.pipe[i], m, storage, used, p->name);
+    }
+    g_lsfg.placed = 1;
+    return used;
+}
+
+/* After the frame's fence: fold this slot's LSFG start/end timestamps into a
+ * window and log it every 120 frames. The clock rate is measured against the
+ * CPU clock across the window rather than assumed. */
+static void agc_lsfg_ts_check(uint32_t slot)
+{
+    static uint64_t s_sum, s_max, s_first_ts;
+    static int64_t  s_first_us;
+    static uint32_t s_n;
+    if (slot >= 3u || !g_cs_ts_pending[slot])
+        return;
+    g_cs_ts_pending[slot] = 0;
+    evo_agc_runtime_cache_flush((const void *)&g_cs_ts[slot * 2u], 16);
+    const uint64_t t0 = g_cs_ts[slot * 2u], t1 = g_cs_ts[slot * 2u + 1u];
+    if (!t0 || t1 <= t0)
+        return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const int64_t now_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+    if (!s_first_ts) {
+        s_first_ts = t0;
+        s_first_us = now_us;
+    }
+    const uint64_t d = t1 - t0;
+    s_sum += d;
+    if (d > s_max)
+        s_max = d;
+    if (++s_n < 120u)
+        return;
+    const double el_us = (double)(now_us - s_first_us);
+    const double mhz = el_us > 1e5 ? (double)(t0 - s_first_ts) / el_us : 0.0;
+    evo_boot_log("lsfg gpu: n=%u avg=%llu max=%llu ticks, clock=%.2f MHz -> avg=%.3f ms max=%.3f ms"
+                 " | phase clamps lo=%u hi=%u",
+                 s_n, (unsigned long long)(s_sum / s_n), (unsigned long long)s_max, mhz,
+                 mhz > 0.0 ? (double)s_sum / s_n / mhz / 1000.0 : 0.0,
+                 mhz > 0.0 ? (double)s_max / mhz / 1000.0 : 0.0,
+                 g_lsfg.clamp_lo, g_lsfg.clamp_hi);
+    g_lsfg.clamp_lo = g_lsfg.clamp_hi = 0;
+    s_sum = s_max = 0;
+    s_n = 0;
+}
+
+/* -------------------------------------------------------------------------
  * Target & Surface Defaults Setup
  * ------------------------------------------------------------------------- */
 
@@ -1208,6 +1690,13 @@ int evo_agc_runtime_init(int width, int height, int hdr)
     evo_agc_runtime_cache_flush((const void *)g_agc_dev.up.bar_label, 4);
     g_agc_dev.up.bar_value = 0;
     g_agc_dev.up.bar_state = 0;
+    /* #376 compute barrier label, its own 256 bytes after the #123 one. */
+    g_cs_label = (volatile uint32_t *)(fence_base + 0x1100);
+    *g_cs_label = 0;
+    evo_agc_runtime_cache_flush((const void *)g_cs_label, 4);
+    g_cs_ts = (volatile uint64_t *)(fence_base + 0x1200);
+    memset((void *)g_cs_ts, 0, 6 * sizeof(uint64_t));
+    evo_agc_runtime_cache_flush((const void *)g_cs_ts, 6 * sizeof(uint64_t));
     cur_offset += EVO_AGC_FENCE_STORAGE_SIZE;
 
     /* GPU-mapped registers for color targets and pipeline states */
@@ -1283,6 +1772,10 @@ int evo_agc_runtime_init(int width, int height, int hdr)
     }
 
     g_agc_dev.agc_defaults = agc_defaults;
+    /* Until Settings calls evo_agc_motion_smoothing_set_mode the GPU budget
+     * allows everything; only the budget itself lowers this (#376: the LSFG
+     * trigger does not go through Settings). */
+    g_agc_dev.interp.cap = EVO_AGC_MOTION_SMOOTH_HIGH;
 
     /* 4. Setup MRT0 Color Targets for Scanouts */
     /* A failure here leaves the MRT0 registers partly zeroed, which the GPU
@@ -1466,6 +1959,21 @@ int evo_agc_runtime_init(int width, int height, int hdr)
             evo_boot_log("agc pipe ui_sdf_pq_out unavailable (rc=%d); kit UI over HDR10 "
                          "keeps SDR colours", prc);
     }
+
+    /* #376 compute pipelines: machine code only, 256-byte aligned for
+     * COMPUTE_PGM_LO (address >> 8). No sceAgcCreateShader object - the
+     * dispatch programs the COMPUTE_* registers itself. */
+    shader_storage_used = agc_compute_place(&g_agc_cs_canary, &cs_canary_metadata,
+                                            shader_storage, shader_storage_used,
+                                            "cs_canary");
+    shader_storage_used = agc_compute_place(&g_agc_cs_img_write, &cs_img_write_metadata,
+                                            shader_storage, shader_storage_used,
+                                            "cs_img_write");
+    shader_storage_used = agc_compute_place(&g_agc_cs_img_read, &cs_img_read_metadata,
+                                            shader_storage, shader_storage_used,
+                                            "cs_img_read");
+    /* The user's LSFG pack, if there is one (/data/evoplayer/lsfg/lsfg31.bin). */
+    shader_storage_used = agc_lsfg_place(shader_storage, shader_storage_used);
 
     /* Quad index buffer for fullscreen video drawing */
     size_t qat = (shader_storage_used + 255u) & ~255u;
@@ -2247,6 +2755,14 @@ void evo_agc_runtime_frame_end(void)
                      evo_agc_writer_dwords_written(&g_agc_dev.current_cb));
     }
 
+    /* #376: the compute canaries ride on a frame that is submitted anyway -
+     * the buffer one first, the image one on a later frame. */
+    if (g_cs_canary_state == 3 && g_img_canary_state == 0)
+        g_img_canary_state = 1;
+    else
+        agc_img_canary_emit();
+    agc_cs_canary_emit();
+
     /* Prepare this frame's fence marker up front; every mode below uses it. */
     if (++g_agc_dev.fence_marker == 0u)
         g_agc_dev.fence_marker = 1u;
@@ -2389,6 +2905,10 @@ void evo_agc_runtime_frame_end(void)
                     break;
                 sceKernelUsleep(step_us);
             }
+            agc_cs_canary_check(waits < 500000u / step_us);
+            agc_img_canary_check();
+            agc_lsfg_ts_check(slot);
+            agc_lsfg_dump();
             if (has_timed_work) {
                 struct timespec up_t1;
                 clock_gettime(CLOCK_MONOTONIC, &up_t1);
@@ -3856,7 +4376,8 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
         /* #105: Anime4K UL's accumulators are slots 7..12, i.e. the extended
          * block, which is where interpolation keeps Frame A/B, the vectors and
          * the pyramid. Step down to Large (block 0 only) while smoothing is on. */
-        if (g_agc_dev.interp.requested != EVO_AGC_MOTION_SMOOTH_OFF && net > 1)
+        if ((g_agc_dev.interp.requested != EVO_AGC_MOTION_SMOOTH_OFF ||
+             g_agc_dev.interp.active_plan) && net > 1)   /* #376: LSFG runs without the setting */
             net = 1;
         if (net == 2 && !(up_pipes_valid(EVO_AGC_PIPE_UP_UL_CONV0, EVO_AGC_UP_UL_CONVS) &&
                           up_pipes_valid(EVO_AGC_PIPE_UP_UL_ACC0, EVO_AGC_UP_UL_ACCS) &&
@@ -4368,7 +4889,10 @@ typedef struct {
     uint32_t src_w, src_h;
     int      x0, y0, x1, y1;
     float    uv[4];
+    int      lsfg;                        /* #376: the LSFG 3.1 backend runs this pair */
 } agc_interp_plan_t;
+
+static int agc_lsfg_wanted(uint32_t src_w, uint32_t src_h);
 
 static void agc_interp_note_gpu_time(uint64_t us)
 {
@@ -4389,6 +4913,13 @@ static void agc_interp_note_gpu_time(uint64_t us)
     if (++g_agc_dev.interp.over_budget_windows < 2)
         return;
     g_agc_dev.interp.over_budget_windows = 0;
+    /* #376: the trigger file means "measure LSFG": this submit-to-retire time
+     * includes the wait for the scanout buffer, so it does not decide here. */
+    if (g_lsfg.forced && g_agc_dev.interp.label && !strcmp(g_agc_dev.interp.label, "LSFG")) {
+        evo_boot_log("agc interp: over budget (us=%llu) but LSFG is forced - kept",
+                     (unsigned long long)avg);
+        return;
+    }
 
     const int from = g_agc_dev.interp.cap;
     const int to = (from > EVO_AGC_MOTION_SMOOTH_OFF) ? from - 1 : EVO_AGC_MOTION_SMOOTH_OFF;
@@ -4467,8 +4998,14 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
                                     float sx, float sy, agc_interp_plan_t *pl)
 {
     int mode = g_agc_dev.interp.requested;
+    /* #376: LSFG counts as High, so the GPU budget's first step down (High ->
+     * Low) hands the pair back to the built-in passes. */
+    const int lsfg_want = agc_lsfg_wanted(src_w, src_h);
+    if (lsfg_want)
+        mode = EVO_AGC_MOTION_SMOOTH_HIGH;
     if (mode > g_agc_dev.interp.cap)
         mode = g_agc_dev.interp.cap;
+    const int lsfg = lsfg_want && mode == EVO_AGC_MOTION_SMOOTH_HIGH;
     const char *reason = NULL;
 
     const float W = (float)g_agc_dev.width, H = (float)g_agc_dev.height;
@@ -4488,14 +5025,14 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
             reason = "10-bit/HDR";
         else if (g_agc_dev.interp.source_fps >= 49.0)
             reason = ">= 50 fps";
-        else if (src_w > 1920 || src_h > 1080)
+        else if (!lsfg && (src_w > 1920 || src_h > 1080))
             reason = "source > 1080p";
         else if (x1 <= x0 || y1 <= y0 || !up_fits(src_w, src_h, 4u))
             reason = "size";
-        else if (!(g_agc_dev.pipelines[EVO_AGC_PIPE_INTERP_PYR].valid &&
-                   g_agc_dev.pipelines[EVO_AGC_PIPE_INTERP_ME].valid &&
-                   g_agc_dev.pipelines[EVO_AGC_PIPE_INTERP_MEDIAN].valid &&
-                   g_agc_dev.pipelines[EVO_AGC_PIPE_INTERP_WARP].valid))
+        else if (!g_agc_dev.pipelines[EVO_AGC_PIPE_INTERP_WARP].valid ||
+                 (!lsfg && !(g_agc_dev.pipelines[EVO_AGC_PIPE_INTERP_PYR].valid &&
+                             g_agc_dev.pipelines[EVO_AGC_PIPE_INTERP_ME].valid &&
+                             g_agc_dev.pipelines[EVO_AGC_PIPE_INTERP_MEDIAN].valid)))
             reason = "unavailable";
         else if (agc_upscale_alloc(1) != 0)
             reason = "scratch alloc failed";
@@ -4513,7 +5050,8 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
             g_agc_dev.interp.label = "Off (GPU over budget)";
         mode = EVO_AGC_MOTION_SMOOTH_OFF;
     } else {
-        g_agc_dev.interp.label = (mode == EVO_AGC_MOTION_SMOOTH_HIGH) ? "High" : "Low";
+        g_agc_dev.interp.label = lsfg ? "LSFG" :
+                                 (mode == EVO_AGC_MOTION_SMOOTH_HIGH) ? "High" : "Low";
     }
 
     /* The phase is deliberately NOT in the key: it changes every vsync, so
@@ -4522,7 +5060,7 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
                          (int)(g_agc_dev.interp.source_fps * 100) };
     if (memcmp(key, g_agc_dev.interp.last_key, sizeof(key)) != 0) {
         memcpy(g_agc_dev.interp.last_key, key, sizeof(key));
-        if (g_agc_dev.interp.requested != EVO_AGC_MOTION_SMOOTH_OFF) {
+        if (g_agc_dev.interp.requested != EVO_AGC_MOTION_SMOOTH_OFF || lsfg_want) {
             if (reason)
                 evo_boot_log("agc interp: bypass requested=%d reason=%s src=%ux%u fps=%.2f",
                              g_agc_dev.interp.requested, reason, src_w, src_h,
@@ -4565,6 +5103,7 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
     }
 
     pl->mode = mode;
+    pl->lsfg = lsfg;
     pl->phase = g_agc_dev.interp.phase;
     pl->src_w = src_w;
     pl->src_h = src_h;
@@ -4737,11 +5276,588 @@ static int agc_interp_run_warp(const agc_interp_plan_t *ipl, const agc_up_plan_t
     return rc;
 }
 
+static int agc_interp_present_surface(const agc_up_surface_t *surf_in,
+                                      const agc_interp_plan_t *ipl, const agc_up_plan_t *upl);
+
 static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, const agc_up_plan_t *upl)
+{
+    agc_up_surface_t surf = up_surface(slot, ipl->src_w, ipl->src_h, 0);
+    return agc_interp_present_surface(&surf, ipl, upl);
+}
+
+/* ---- #376 LSFG 3.1 backend: run ----------------------------------------- */
+
+/* Wanted for this source? (the plan still applies every other rule) */
+static int agc_lsfg_wanted(uint32_t src_w, uint32_t src_h)
+{
+    /* Re-read about every 2 s (one call per presented frame), so an A/B
+     * recording can switch LSFG by adding / deleting the file over FTP. */
+    static int s_read, s_calls;
+    if (!s_read || ++s_calls >= 120) {
+        s_calls = 0;
+        FILE *flag = fopen("/mnt/usb0/evo_lsfg", "r");
+        const int forced = flag != NULL;
+        if (flag)
+            fclose(flag);
+        if (!s_read || forced != g_lsfg.forced)
+            evo_boot_log("lsfg: state pack_rc=%d placed=%d forced=%d failed=%d label_ok=%d "
+                         "dll=%s passes=%u", g_lsfg_load_rc, g_lsfg.placed, forced,
+                         g_lsfg.failed, g_cs_label_ok, g_lsfg.pack.dll_version,
+                         g_lsfg.pack.n_passes);
+        g_lsfg.forced = forced;
+        s_read = 1;
+    }
+    return g_lsfg.placed && g_lsfg.forced && !g_lsfg.failed && g_cs_label_ok >= 0 &&
+           src_w >= 256u && src_h >= 256u && src_w <= 3840u && src_h <= 2160u;
+}
+
+/* LSFG's clock: presents x refresh period. While smoothing runs EVO presents
+ * once per vsync (agc health: flip_waits == presents), so this is a vsync
+ * clock. The CPU clock at the blit call wandered by up to a vsync (the render
+ * loop is not vsync-aligned), which is +-0.4 of phase - a whole step. */
+static int64_t agc_lsfg_vsync_us(void)
+{
+    const double hz = g_agc_dev.is_120hz ? 119.88 : 59.94;
+    return (int64_t)((double)g_agc_dev.flip_arg * 1e6 / hz);
+}
+
+static void agc_lsfg_fail(const char *why)
+{
+    g_lsfg.failed = 1;
+    evo_boot_log("lsfg: OFF for this session - %s", why);
+}
+
+static int agc_lsfg_prepare(uint32_t sw, uint32_t sh)
+{
+    if (!g_lsfg.logged) {
+        g_lsfg.logged = 1;
+        evo_boot_log("lsfg: pack dll=%s passes=%u isa=%u B precision=%s placed=%d",
+                     g_lsfg.pack.dll_version, g_lsfg.pack.n_passes, g_lsfg.pack.isa_total,
+                     g_lsfg.pack.precision ? "fp16" : "fp32", g_lsfg.placed);
+    }
+    if (g_lsfg.graph_ok && g_lsfg.graph.src_w == sw && g_lsfg.graph.src_h == sh)
+        return 0;
+    g_lsfg.graph_ok = 0;
+    const float fs = sh > 1080u ? 1080.0f / (float)sh : 1.0f;
+    int rc = evo_lsfg_graph_build(&g_lsfg.graph, &g_lsfg.pack, sw, sh, fs);
+    if (rc != 0) {
+        evo_boot_log("lsfg: graph build rc=%d for %ux%u", rc, sw, sh);
+        agc_lsfg_fail("graph");
+        return -1;
+    }
+    g_lsfg.out_offset = g_lsfg.graph.block_bytes;
+    const uint64_t out_bytes = (uint64_t)((sw + 127u) / 128u) * ((sh + 127u) / 128u) * 0x10000u;
+    const uint64_t total = g_lsfg.out_offset + out_bytes;
+    if (!g_lsfg.mem) {
+        g_lsfg.mem = agc_alloc_block(EVO_LSFG_BLOCK_BYTES, NULL);
+        g_lsfg.mem_bytes = g_lsfg.mem ? EVO_LSFG_BLOCK_BYTES : 0u;
+    }
+    if (!g_lsfg.mem || total > g_lsfg.mem_bytes) {
+        evo_boot_log("lsfg: needs %llu MB of images, block is %zu MB",
+                     (unsigned long long)(total >> 20), g_lsfg.mem_bytes >> 20);
+        agc_lsfg_fail("image memory");
+        return -1;
+    }
+    /* Recycled direct memory is not zero; LSFG's history images are read
+     * before they are first written. Streamed stores, nothing left in cache. */
+    evo_agc_runtime_stream_fill(g_lsfg.mem, 0u, (size_t)total);
+    g_lsfg.graph_ok = 1;
+    g_lsfg.frame = 0;
+    g_lsfg.have_analysis = 0;
+    g_lsfg.cadence = 0.0;
+    g_lsfg.pair_idx = 0;
+    g_lsfg.clk_ok = 0;
+    evo_boot_log("lsfg: graph %ux%u flow=%ux%u (scale %.3f) images=%d memory=%llu MB at %p",
+                 sw, sh, g_lsfg.graph.flow_w, g_lsfg.graph.flow_h, (double)fs,
+                 g_lsfg.graph.n_img, (unsigned long long)(total >> 20), (void *)g_lsfg.mem);
+    evo_boot_log_flush();
+    return 0;
+}
+
+static int agc_lsfg_tsharp(uint32_t *out, int ref)
+{
+    const evo_lsfg_graph_t *g = &g_lsfg.graph;
+    const uint64_t base = (uint64_t)(uintptr_t)g_lsfg.mem;
+    switch (ref) {
+    case EVO_LSFG_REF_NULL:
+        memset(out, 0, 8 * 4);
+        return 0;
+    case EVO_LSFG_REF_PREV:
+    case EVO_LSFG_REF_CURR: {
+        const int slot = ref == EVO_LSFG_REF_PREV ? g_agc_dev.interp.resident_slot_a
+                                                  : g_agc_dev.interp.resident_slot_b;
+        agc_up_surface_t s = up_surface(slot, g->src_w, g->src_h, 0);
+        return evo_agc_build_tsharp_render_target(out, s.addr, g->src_w, g->src_h, 0);
+    }
+    case EVO_LSFG_REF_OUT:
+        return evo_agc_build_tsharp_render_target(out, base + g_lsfg.out_offset,
+                                                  g->src_w, g->src_h, 0);
+    default:
+        break;
+    }
+    if (ref < 0 || ref >= g->n_img)
+        return -1;
+    const evo_lsfg_image_t *im = &g->img[ref];
+    return evo_agc_build_tsharp_linear(out, base + im->offset, im->w, im->h, im->pitch, im->fmt);
+}
+
+/* Descriptors + dispatch + barrier for each entry of a list. */
+static int agc_lsfg_emit(const evo_lsfg_disp_t *list, int n, float phase)
+{
+    evo_agc_transient_ring_t *ring = &g_agc_dev.transient_ring;
+    const uint32_t slot = g_agc_dev.current_slot;
+    struct { evo_lsfg_cb_key_t key; uint64_t gpu; } cbs[8];
+    int n_cb = 0;
+
+    if (g_cs_ts_armed != (uint32_t)g_agc_dev.flip_arg || !g_cs_ts_pending[slot]) {
+        if (agc_cs_timestamp(0) == 0) {
+            g_cs_ts_armed = (uint32_t)g_agc_dev.flip_arg;
+            g_cs_ts_pending[slot] = 1;
+        }
+    }
+
+    for (int i = 0; i < n; ++i) {
+        const evo_lsfg_disp_t *d = &list[i];
+        const evo_lsfg_pass_t *p = &g_lsfg.pack.passes[d->pass];
+        evo_agc_transient_slice_t tab;
+        const size_t tab_bytes = p->table_dwords ? p->table_dwords * 4u : 16u;
+        if (evo_agc_transient_ring_alloc(ring, slot, tab_bytes, 64, &tab) != EVO_AGC_TRANSIENT_OK) {
+            g_agc_dev.ring_alloc_fail++;
+            return -1;
+        }
+        uint32_t *t = (uint32_t *)tab.cpu;
+        memset(t, 0, tab_bytes);
+        int k = 0;
+        for (int b = 0; b < p->n_bindings; ++b) {
+            for (int c = 0; c < p->bind[b].count; ++c, ++k) {
+                if (k >= d->n || d->d[k].kind != p->bind[b].kind) {
+                    evo_boot_log("lsfg: %s descriptor %d: graph has kind %d, pack wants %d",
+                                 p->name, k, k < d->n ? d->d[k].kind : -1, p->bind[b].kind);
+                    return -2;
+                }
+                const uint32_t step = (p->bind[b].kind == EVO_LSFG_BIND_TEXTURE ||
+                                       p->bind[b].kind == EVO_LSFG_BIND_STORAGE) ? 8u : 4u;
+                uint32_t *slot_dw = t + p->bind[b].offset_dw + (uint32_t)c * step;
+                int rc = 0;
+                switch (d->d[k].kind) {
+                case EVO_LSFG_BIND_CBUFFER: {
+                    int j = 0;
+                    while (j < n_cb && memcmp(&cbs[j].key, &d->cb, sizeof(d->cb)) != 0)
+                        ++j;
+                    if (j == n_cb) {
+                        evo_agc_transient_slice_t cs;
+                        if (n_cb >= 8 ||
+                            evo_agc_transient_ring_alloc(ring, slot, sizeof(evo_lsfg_constants_t),
+                                                         256, &cs) != EVO_AGC_TRANSIENT_OK)
+                            return -1;
+                        evo_lsfg_constants((evo_lsfg_constants_t *)cs.cpu, &g_lsfg.graph,
+                                           d->cb, phase, 0);
+                        cbs[n_cb].key = d->cb;
+                        cbs[n_cb].gpu = cs.gpu_addr;
+                        n_cb++;
+                    }
+                    rc = evo_agc_build_constant_vsharp(slot_dw, cbs[j].gpu,
+                                                       sizeof(evo_lsfg_constants_t));
+                    break;
+                }
+                case EVO_LSFG_BIND_SAMPLER:
+                    rc = evo_agc_build_ssharp_border(slot_dw, d->d[k].ref);
+                    break;
+                default:
+                    rc = agc_lsfg_tsharp(slot_dw, d->d[k].ref);
+                    break;
+                }
+                if (rc != 0) {
+                    evo_boot_log("lsfg: %s descriptor %d (kind %d ref %d) rejected",
+                                 p->name, k, d->d[k].kind, d->d[k].ref);
+                    return -3;
+                }
+            }
+        }
+        if (k != d->n) {
+            evo_boot_log("lsfg: %s: graph gives %d descriptors, pack has %d", p->name, d->n, k);
+            return -2;
+        }
+        const uint64_t tables[1] = { tab.gpu_addr };
+        if (agc_dispatch(&g_lsfg.pipe[d->pass], tables, 1, d->gx, d->gy, 1) != 0 ||
+            agc_cs_barrier() != 0)
+            return -4;
+    }
+    agc_cs_timestamp(1);
+    return 0;
+}
+
+/* Once per new real frame (the pair A,B just completed with B). */
+static int agc_lsfg_run_analysis(uint32_t sw, uint32_t sh)
+{
+    if (agc_lsfg_prepare(sw, sh) != 0)
+        return -1;
+    /* The YUV pass rendered B; make it visible to the compute reads. */
+    if (agc_cs_barrier() != 0) {
+        agc_lsfg_fail("barrier probe failed");
+        return -1;
+    }
+    const int n = evo_lsfg_analysis(&g_lsfg.graph, g_lsfg.frame, g_lsfg.list, 128);
+    int rc = n > 0 ? agc_lsfg_emit(g_lsfg.list, n, 0.0f) : -5;
+    if (rc != 0) {
+        evo_boot_log("lsfg: analysis rc=%d (n=%d)", rc, n);
+        agc_lsfg_fail("analysis");
+        return -1;
+    }
+    g_lsfg.last = g_lsfg.frame++;
+    g_lsfg.have_analysis = 1;
+    g_lsfg.pair_idx++;
+
+    /* Media clock. The player releases a frame on the first vsync at or
+     * after its pts, so arrivals are on time or up to a vsync LATE, never
+     * early: the clock follows their earliest edge. An arrival earlier than
+     * the clock predicts moves the clock up at once; a late one lets it drift
+     * back slowly. (Locking to the average put the clock half a vsync late:
+     * every on-time frame then gave t < 0, a hold and a jump - 26 of them per
+     * 2 s on hardware.) Re-lock outright on a big miss (start, seek, stall). */
+    {
+        const int64_t now = agc_lsfg_vsync_us();
+        const int64_t pts_b = g_agc_dev.interp.pts_b;
+        const int64_t pred = g_lsfg.clk_pts + (now - g_lsfg.clk_cpu);
+        const int64_t err = pts_b - pred;
+        if (!g_lsfg.clk_ok || err > 150000 || err < -150000) {
+            g_lsfg.clk_pts = pts_b;
+            g_lsfg.clk_cpu = now;
+            g_lsfg.clk_ok = 1;
+        } else if (err > 0) {
+            g_lsfg.clk_pts += err;          /* earlier than predicted: move up */
+        } else {
+            g_lsfg.clk_pts += err / 32;     /* late: drift back slowly */
+        }
+    }
+    return 0;
+}
+
+/* Every vsync while the pair is resident. */
+static int agc_lsfg_run_synth(const agc_interp_plan_t *ipl, const agc_up_plan_t *upl)
+{
+    /* /mnt/usb0/evo_lsfg_t: a fixed phase (debug), re-read about every 2 s. */
+    static float s_t_override = -2.0f;
+    static int s_t_calls;
+    if (s_t_override < -1.5f || ++s_t_calls >= 120) {
+        s_t_calls = 0;
+        float v = -1.0f;
+        FILE *f = fopen("/mnt/usb0/evo_lsfg_t", "r");
+        if (f) {
+            if (fscanf(f, "%f", &v) != 1)
+                v = -1.0f;
+            fclose(f);
+        }
+        if (v != s_t_override && s_t_override > -1.5f)
+            evo_boot_log("lsfg: phase override %.3f", (double)v);
+        s_t_override = v;
+    }
+    const int forced_t = s_t_override >= 0.0f && s_t_override <= 1.0f;
+
+    /* The presentation clock's phase is coarse: it holds one value for all
+     * 2-3 vsyncs of a source frame (seen on hardware: 0.605, 0.605, 0.628,
+     * 0.628 ...), so every generated frame of a pair came out the same. A
+     * per-call counter fixed that but stuttered: it clamped whenever frames
+     * arrived off its rhythm (holds, jumps, even a step backwards in a
+     * captured pan). So: a media clock of our own on the CPU's monotonic
+     * clock, nudged toward each new frame's arrival (agc_lsfg_clock_lock), and
+     * t = (now - pts_B) / (pts_B - pts_A): frame A shows as B arrives and
+     * the picture reaches B one frame duration later. */
+    float cad = ipl->phase;
+    {
+        const int64_t dur = g_agc_dev.interp.pts_b - g_agc_dev.interp.pts_a;
+        if (dur >= 8000 && dur <= 120000 && g_lsfg.clk_ok) {
+            const int64_t now = agc_lsfg_vsync_us();
+            const double m = (double)g_lsfg.clk_pts + (double)(now - g_lsfg.clk_cpu);
+            double tt = (m - (double)g_agc_dev.interp.pts_b) / (double)dur;
+            if (tt < 0.0) {
+                tt = 0.0;
+                g_lsfg.clamp_lo++;
+            } else if (tt > 1.0) {
+                tt = 1.0;
+                g_lsfg.clamp_hi++;
+            }
+            cad = (float)tt;
+        }
+    }
+    const float t = forced_t ? s_t_override : cad;
+
+    /* Cadence trace: 40 consecutive vsyncs' phase and pair, once. */
+    static int s_trace_n = -1;
+    static char s_trace[40][24];
+    if (s_trace_n < 0 && g_lsfg.synth_runs > 600u)
+        s_trace_n = 0;
+    if (s_trace_n >= 0 && s_trace_n < 40) {
+        snprintf(s_trace[s_trace_n], sizeof(s_trace[0]), "%.3f/%lld", (double)t,
+                 (long long)((g_agc_dev.interp.pts_b / 1000) % 100000));
+        if (++s_trace_n == 40) {
+            char line[1024];
+            size_t at = 0;
+            for (int i = 0; i < 40 && at + 26 < sizeof(line); ++i)
+                at += (size_t)snprintf(line + at, sizeof(line) - at, "%s ", s_trace[i]);
+            evo_boot_log("lsfg cadence (phase/pts_b ms): %s", line);
+        }
+    }
+    if (!g_lsfg.graph_ok || !g_lsfg.have_analysis || (!forced_t && t >= 0.999f))
+        return agc_interp_present_single(g_agc_dev.interp.resident_slot_b, ipl, upl);
+    if (!forced_t && t <= 0.001f)
+        return agc_interp_present_single(g_agc_dev.interp.resident_slot_a, ipl, upl);
+    if (agc_cs_barrier() != 0)
+        return -1;
+    const int n = evo_lsfg_synthesis(&g_lsfg.graph, g_lsfg.last, g_lsfg.list, 128);
+    int rc = n > 0 ? agc_lsfg_emit(g_lsfg.list, n, t) : -5;
+    if (rc != 0) {
+        evo_boot_log("lsfg: synthesis rc=%d (n=%d)", rc, n);
+        agc_lsfg_fail("synthesis");
+        return agc_interp_present_single(g_agc_dev.interp.resident_slot_b, ipl, upl);
+    }
+    if (++g_lsfg.synth_runs == 1u)
+        evo_boot_log("lsfg: first generated frame t=%.3f (%d dispatches)", (double)t, n);
+    if (g_lsfg.synth_runs == 60u && !g_lsfg_dump_armed)
+        g_lsfg_dump_armed = 1;
+
+    /* /mnt/usb0/evo_lsfg_view: 1 gamma[6].out, 2 delta[2].out1, 3 delta[2].out2,
+     * 4 alpha[0].out0, 5 beta.t1 - shown instead of the generated frame. */
+    static int s_view = -1, s_view_calls;
+    if (s_view < 0 || ++s_view_calls >= 120) {
+        s_view_calls = 0;
+        int v = 0;
+        FILE *f = fopen("/mnt/usb0/evo_lsfg_view", "r");
+        if (f) {
+            if (fscanf(f, "%d", &v) != 1)
+                v = 0;
+            fclose(f);
+        }
+        if (v != s_view && s_view >= 0)
+            evo_boot_log("lsfg: view %d", v);
+        s_view = v;
+    }
+    agc_up_surface_t out;
+    memset(&out, 0, sizeof(out));
+    out.addr = (uint64_t)(uintptr_t)g_lsfg.mem + g_lsfg.out_offset;
+    out.width = ipl->src_w;
+    out.height = ipl->src_h;
+    /* The views sample through tiled descriptors; the LSFG images are linear
+     * now, so they are off (the raw dump replaces them). */
+    if (0 && s_view >= 1 && s_view <= 5) {
+        const evo_lsfg_graph_t *g = &g_lsfg.graph;
+        const int ids[6] = { 0, g->gamma[6].out, g->delta[2].out1, g->delta[2].out2,
+                             g->alpha[0].out[g_lsfg.last % 3u][0], g->beta.t1[0] };
+        const evo_lsfg_image_t *im = &g->img[ids[s_view]];
+        out.addr = (uint64_t)(uintptr_t)g_lsfg.mem + im->offset;
+        out.width = im->w;
+        out.height = im->h;
+        out.fp16 = im->fmt == EVO_LSFG_FMT_RGBA16F;
+        agc_interp_plan_t vp = *ipl;
+        vp.src_w = im->w;
+        vp.src_h = im->h;
+        return agc_interp_present_surface(&out, &vp, NULL);
+    }
+    return agc_interp_present_surface(&out, ipl, upl);
+}
+
+/* ---- #376 LSFG debug: statistics of the intermediate images ------------- */
+
+static float agc_half_to_float(uint16_t h)
+{
+    const uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 0x1fu, m = h & 0x3ffu;
+    uint32_t bits;
+    if (e == 0u)
+        bits = s;                                  /* zero / denormal -> 0 */
+    else if (e == 31u)
+        bits = s | 0x7f800000u | (m << 13);        /* inf / nan */
+    else
+        bits = s | ((e + 112u) << 23) | (m << 13);
+    float f;
+    memcpy(&f, &bits, 4);
+    return f;
+}
+
+/* Sampled statistics of one image (tiling does not matter for these). */
+static void agc_lsfg_stat(const char *tag, int id)
+{
+    const evo_lsfg_graph_t *g = &g_lsfg.graph;
+    uint64_t off, bytes, px;
+    uint32_t w = g->src_w, pitch = 0;
+    int fmt;
+    const uint8_t *base = g_lsfg.mem;
+    if (id == EVO_LSFG_REF_OUT || id == EVO_LSFG_REF_PREV || id == EVO_LSFG_REF_CURR) {
+        off = g_lsfg.out_offset;
+        if (id != EVO_LSFG_REF_OUT) {
+            const int slot = id == EVO_LSFG_REF_PREV ? g_agc_dev.interp.resident_slot_a
+                                                     : g_agc_dev.interp.resident_slot_b;
+            base = (const uint8_t *)(uintptr_t)up_surface(slot, g->src_w, g->src_h, 0).addr;
+            off = 0;
+        }
+        px = (uint64_t)g->src_w * g->src_h;
+        fmt = EVO_LSFG_FMT_RGBA8;
+        bytes = px * 4u;
+    } else {
+        const evo_lsfg_image_t *im = &g->img[id];
+        off = im->offset;
+        fmt = im->fmt;
+        px = (uint64_t)im->w * im->h;
+        w = im->w;
+        pitch = im->pitch;
+        bytes = im->bytes;
+    }
+    const uint8_t *p = base + off;
+    evo_agc_runtime_cache_flush(p, (size_t)bytes);
+    const uint32_t bpp = fmt == EVO_LSFG_FMT_R8 ? 1u : fmt == EVO_LSFG_FMT_RGBA8 ? 4u : 8u;
+    /* Linear images: visit real pixels only (row padding skipped). The
+     * tiled ones (frames, OUT): every pixel-sized cell of the footprint. */
+    const uint64_t n = px;
+    const uint64_t step = n > 65536u ? n / 65536u : 1u;
+    double sum[4] = {0}, mn[4], mx[4];
+    uint64_t cnt = 0, zero = 0, nan = 0;
+    for (int c = 0; c < 4; ++c) { mn[c] = 1e30; mx[c] = -1e30; }
+    for (uint64_t i = 0; i < n; i += step) {
+        double v[4] = {0};
+        int nc = 1;
+        const uint64_t at = pitch ? (i / w) * pitch + (i % w) * bpp : i * bpp;
+        if (bpp == 1u) {
+            v[0] = p[at];
+        } else if (bpp == 4u) {
+            nc = 4;
+            for (int c = 0; c < 4; ++c) v[c] = p[at + (uint64_t)c];
+        } else {
+            nc = 4;
+            const uint16_t *h = (const uint16_t *)(p + at);
+            for (int c = 0; c < 4; ++c) {
+                float f = agc_half_to_float(h[c]);
+                if (f != f || f > 65504.0f || f < -65504.0f) { nan++; f = 0.0f; }
+                v[c] = f;
+            }
+        }
+        int allz = 1;
+        for (int c = 0; c < nc; ++c) {
+            sum[c] += v[c];
+            if (v[c] < mn[c]) mn[c] = v[c];
+            if (v[c] > mx[c]) mx[c] = v[c];
+            if (v[c] != 0.0) allz = 0;
+        }
+        zero += (uint64_t)allz;
+        cnt++;
+    }
+    if (!cnt)
+        return;
+    if (bpp == 1u)
+        evo_boot_log("lsfg stat %-10s r8    mean=%.1f min=%.0f max=%.0f zero=%.0f%%",
+                     tag, sum[0] / cnt, mn[0], mx[0], 100.0 * zero / cnt);
+    else
+        evo_boot_log("lsfg stat %-10s %s mean=%.3g/%.3g/%.3g/%.3g range=[%.3g,%.3g] zero=%.0f%% nan=%llu",
+                     tag, bpp == 4u ? "rgba8" : "fp16 ",
+                     sum[0] / cnt, sum[1] / cnt, sum[2] / cnt, sum[3] / cnt,
+                     mn[0] < mn[1] ? mn[0] : mn[1], mx[0] > mx[1] ? mx[0] : mx[1],
+                     100.0 * zero / cnt, (unsigned long long)nan);
+}
+
+/* One linear image, raw, to the USB stick: "LSFD", w, h, fmt, pitch, rows. */
+static void agc_lsfg_write_raw(const char *tag, int id)
+{
+    const evo_lsfg_image_t *im = &g_lsfg.graph.img[id];
+    char path[64];
+    snprintf(path, sizeof(path), "/mnt/usb0/lsfgd_%s.raw", tag);
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return;
+    const uint32_t hdr[5] = { 0x4446534cu, im->w, im->h, im->fmt, im->pitch };
+    fwrite(hdr, sizeof(hdr), 1, f);
+    fwrite(g_lsfg.mem + im->offset, 1, (size_t)im->bytes, f);
+    fclose(f);
+}
+
+/* mip[0] (linear R8, the current frame's luma at flow size) as text. */
+static void agc_lsfg_thumb(int id)
+{
+    static const char ramp[] = " .:-=+*#%@";
+    const evo_lsfg_image_t *im = &g_lsfg.graph.img[id];
+    const uint32_t pitch = im->pitch;
+    const uint8_t *p = g_lsfg.mem + im->offset;
+    for (int y = 0; y < 12; ++y) {
+        char row[41];
+        for (int x = 0; x < 40; ++x)
+            row[x] = ramp[(p[(uint64_t)(y * im->h / 12u) * pitch + x * im->w / 40u] * 9u) / 255u];
+        row[40] = 0;
+        evo_boot_log("lsfg mip0 |%s|", row);
+    }
+}
+
+static void agc_lsfg_dump(void)
+{
+    if (g_lsfg_dump_armed != 1)
+        return;
+    g_lsfg_dump_armed = 2;
+    const evo_lsfg_graph_t *g = &g_lsfg.graph;
+    const int f3 = (int)(g_lsfg.last % 3u);
+    char tag[16];
+    evo_boot_log("lsfg dump: frame=%llu (f%%3=%d)", (unsigned long long)g_lsfg.last, f3);
+    for (int l = 0; l < 7; ++l) {
+        snprintf(tag, sizeof(tag), "mip%d", l);
+        agc_lsfg_stat(tag, g->mip[l]);
+    }
+    agc_lsfg_thumb(g->mip[0]);
+    agc_lsfg_stat("a0.t1", g->alpha[0].t1[0]);
+    agc_lsfg_stat("a0.t2", g->alpha[0].t2[0]);
+    agc_lsfg_stat("a0.t3", g->alpha[0].t3[0]);
+    for (int k = 0; k < 4; ++k) {
+        snprintf(tag, sizeof(tag), "a0.out%d", k);
+        agc_lsfg_stat(tag, g->alpha[0].out[f3][k]);
+    }
+    agc_lsfg_stat("a6.out0", g->alpha[6].out[f3][0]);
+    agc_lsfg_stat("b.t1", g->beta.t1[0]);
+    agc_lsfg_stat("b.t2", g->beta.t2[0]);
+    for (int k = 0; k < 6; ++k) {
+        snprintf(tag, sizeof(tag), "b.out%d", k);
+        agc_lsfg_stat(tag, g->beta.out[k]);
+    }
+    for (int i = 0; i < 7; ++i) {
+        snprintf(tag, sizeof(tag), "g%d.t1", i);
+        agc_lsfg_stat(tag, g->gamma[i].t1[0]);
+        snprintf(tag, sizeof(tag), "g%d.out", i);
+        agc_lsfg_stat(tag, g->gamma[i].out);
+    }
+    for (int k = 0; k < 3; ++k) {
+        snprintf(tag, sizeof(tag), "d%d.out1", k);
+        agc_lsfg_stat(tag, g->delta[k].out1);
+        snprintf(tag, sizeof(tag), "d%d.out2", k);
+        agc_lsfg_stat(tag, g->delta[k].out2);
+    }
+    /* Raw copies to the stick for a look on the PC (tools: output/lsfg-research). */
+    agc_lsfg_write_raw("mip0", g->mip[0]);
+    agc_lsfg_write_raw("mip3", g->mip[3]);
+    agc_lsfg_write_raw("a0t1_0", g->alpha[0].t1[0]);
+    agc_lsfg_write_raw("a0t2_0", g->alpha[0].t2[0]);
+    agc_lsfg_write_raw("a0t3_0", g->alpha[0].t3[0]);
+    for (int k = 0; k < 4; ++k) {
+        snprintf(tag, sizeof(tag), "a0out%d", k);
+        agc_lsfg_write_raw(tag, g->alpha[0].out[f3][k]);
+    }
+    agc_lsfg_write_raw("a2out0", g->alpha[2].out[f3][0]);
+    agc_lsfg_write_raw("bt1_0", g->beta.t1[0]);
+    agc_lsfg_write_raw("bt2_0", g->beta.t2[0]);
+    agc_lsfg_write_raw("bout0", g->beta.out[0]);
+    agc_lsfg_write_raw("bout2", g->beta.out[2]);
+    agc_lsfg_write_raw("g0out", g->gamma[0].out);
+    agc_lsfg_write_raw("g3out", g->gamma[3].out);
+    agc_lsfg_write_raw("g6t1_0", g->gamma[6].t1[0]);
+    agc_lsfg_write_raw("g6t2_0", g->gamma[6].t2[0]);
+    agc_lsfg_write_raw("g6out", g->gamma[6].out);
+    agc_lsfg_write_raw("d2out1", g->delta[2].out1);
+    agc_lsfg_write_raw("d2out2", g->delta[2].out2);
+    evo_boot_log("lsfg dump: raw images written to /mnt/usb0/lsfgd_*.raw");
+    agc_lsfg_stat("PREV(A)", EVO_LSFG_REF_PREV);
+    agc_lsfg_stat("CURR(B)", EVO_LSFG_REF_CURR);
+    agc_lsfg_stat("OUT", EVO_LSFG_REF_OUT);
+    evo_boot_log_flush();
+}
+
+static int agc_interp_present_surface(const agc_up_surface_t *surf_in,
+                                      const agc_interp_plan_t *ipl, const agc_up_plan_t *upl)
 {
     static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     const uint32_t sw = ipl->src_w, sh = ipl->src_h;
-    agc_up_surface_t surf = up_surface(slot, sw, sh, 0);
+    agc_up_surface_t surf = *surf_in;
     const agc_up_tex_t tex = up_tex(&surf, 1);
     const agc_up_tex_t tex3[3] = { tex, tex, tex };
     float params[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -4766,6 +5882,12 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
         agc_up_restore_scanout();
     }
     return rc;
+}
+
+/* The per-vsync step for a resident pair: LSFG synthesis or the built-in warp. */
+static int agc_interp_pair(const agc_interp_plan_t *ipl, const agc_up_plan_t *upl)
+{
+    return ipl->lsfg ? agc_lsfg_run_synth(ipl, upl) : agc_interp_run_warp(ipl, upl);
 }
 
 /* ---- HDR peak mapping ------------------------------------------------- */
@@ -4914,7 +6036,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
     if (interp_active && pts_us == g_agc_dev.interp.pts_b && g_agc_dev.interp.have_b) {
         /* Resident frames Frame A and Frame B are already in GPU memory.
          * Run warp with the new vsync phase and present. */
-        if (agc_interp_run_warp(&interp_plan, upscale ? &up_plan : NULL) == 0) {
+        if (agc_interp_pair(&interp_plan, upscale ? &up_plan : NULL) == 0) {
             g_agc_dev.interp.this_frame = 1;
             evo_agc_runtime_note_draw();
             evo_agc_runtime_note_video_pts(pts_us);
@@ -5169,10 +6291,13 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
     if (interp_active) {
         if (g_agc_dev.interp.have_a && g_agc_dev.interp.have_b) {
             if (!g_agc_dev.interp.me_done) {
-                agc_interp_run_me(src_w, src_h, interp_plan.mode);
+                if (interp_plan.lsfg)
+                    agc_lsfg_run_analysis(src_w, src_h);
+                else
+                    agc_interp_run_me(src_w, src_h, interp_plan.mode);
                 g_agc_dev.interp.me_done = 1;
             }
-            if (agc_interp_run_warp(&interp_plan, upscale ? &up_plan : NULL) != 0)
+            if (agc_interp_pair(&interp_plan, upscale ? &up_plan : NULL) != 0)
                 return -1;
             g_agc_dev.interp.this_frame = 1;
         } else {

@@ -64,6 +64,15 @@ int evo_agc_build_tsharp_bgra8(uint32_t out[EVO_AGC_TSHARP_DWORDS], uint64_t gpu
 
 int evo_agc_build_ssharp(uint32_t out[EVO_AGC_SSHARP_DWORDS], int clamp_to_edge, int bilinear);
 
+/* #376: a linear 2D image, fmt 0 = R8, 1 = RGBA8, 2 = RGBA16F; pitch in bytes
+ * (a multiple of 256 here). */
+int evo_agc_build_tsharp_linear(uint32_t out[EVO_AGC_TSHARP_DWORDS], uint64_t gpu_address,
+                                uint32_t width, uint32_t height, uint32_t pitch_bytes, int fmt);
+
+/* #376: bilinear sampler, kind 0 = clamp to border (transparent black),
+ * 1 = clamp to border (opaque white), 2 = clamp to edge. */
+int evo_agc_build_ssharp_border(uint32_t out[EVO_AGC_SSHARP_DWORDS], int kind);
+
 /* DCB packet writers.
  *
  * GFX10's *RegistersIndirect packets (set_target / set_viewport / set_scissor
@@ -159,6 +168,20 @@ int evo_agc_writer_wait_label(SceAgcCommandBuffer *cb, uint64_t label_address,
  * checks it is the WAIT_REG_MEM expected (opcode 0x3C, memory, equal, this
  * address and value). 1 = safe to use; 0 = not, with the dwords logged. */
 int evo_agc_writer_wait_probe(uint64_t label_address);
+
+/* #376 compute. PM4 written straight into the DCB (no sceAgc import):
+ *   raw()               copies `count` dwords; -1 (and counted as out of
+ *                       space) if they do not fit.
+ *   dispatch()          DISPATCH_DIRECT (opcode 0x15, compute shader type, as
+ *                       Mesa emits it on the graphics ring). Initiator =
+ *                       COMPUTE_SHADER_EN | ORDER_MODE, plus CS_W32_EN for a
+ *                       wave32 shader - it must match how it was compiled.
+ *   cs_partial_flush()  EVENT_WRITE CS_PARTIAL_FLUSH: later packets wait for
+ *                       every dispatched wave to finish. */
+int evo_agc_writer_raw(SceAgcCommandBuffer *cb, const uint32_t *words, uint32_t count);
+int evo_agc_writer_dispatch(SceAgcCommandBuffer *cb, uint32_t groups_x, uint32_t groups_y,
+                            uint32_t groups_z, int wave32);
+int evo_agc_writer_cs_partial_flush(SceAgcCommandBuffer *cb);
 
 #ifdef __cplusplus
 }

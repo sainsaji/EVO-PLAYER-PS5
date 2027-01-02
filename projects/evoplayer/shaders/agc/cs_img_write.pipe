@@ -1,0 +1,49 @@
+; cs_img_write - #376 image canary, pass 1: storage-image writes to a tiled
+; RGBA8, a tiled RGBA16F and a linear R8 64x64 image (the three layouts the
+; LSFG backend uses). cs_img_read reads them back into a buffer.
+
+[Version]
+version = 65
+
+[CsGlsl]
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D oA;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D oB;
+layout(set = 0, binding = 2, r8) uniform writeonly image2D oC;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    imageStore(oA, p, vec4(float(p.x) / 63.0, float(p.y) / 63.0,
+                           float((p.x ^ p.y) & 63) / 63.0, 1.0));
+    imageStore(oB, p, vec4(float(p.x), float(p.y), float(p.x + p.y), 0.5));
+    imageStore(oC, p, vec4(float((p.x + 2 * p.y) & 63) / 63.0));
+}
+
+[CsInfo]
+entryPoint = main
+
+[ResourceMapping]
+userDataNode[0].visibility = 0xffffffff
+userDataNode[0].type = DescriptorTableVaPtr
+userDataNode[0].offsetInDwords = 0
+userDataNode[0].sizeInDwords = 1
+userDataNode[0].next[0].type = DescriptorResource
+userDataNode[0].next[0].offsetInDwords = 0
+userDataNode[0].next[0].sizeInDwords = 8
+userDataNode[0].next[0].set = 0
+userDataNode[0].next[0].binding = 0
+userDataNode[0].next[1].type = DescriptorResource
+userDataNode[0].next[1].offsetInDwords = 8
+userDataNode[0].next[1].sizeInDwords = 8
+userDataNode[0].next[1].set = 0
+userDataNode[0].next[1].binding = 1
+userDataNode[0].next[2].type = DescriptorResource
+userDataNode[0].next[2].offsetInDwords = 16
+userDataNode[0].next[2].sizeInDwords = 8
+userDataNode[0].next[2].set = 0
+userDataNode[0].next[2].binding = 2
+
+[ComputePipelineState]
+deviceIndex = 0
