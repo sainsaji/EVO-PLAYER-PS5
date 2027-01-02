@@ -29,12 +29,7 @@ its real effect (#158). A row can be disabled by another setting, and then says 
 | | HDR output | Auto (HDR10 for HDR video), Off (tone-map to SDR) |
 | | HDR peak | Off (the TV tone-maps), 800, 1000, 1500, 2000, 3000 nits. On a HDR10 output, fits Dolby Vision shot by shot from its L1 metadata and HDR10 from MaxCLL to that peak ([../hardware/video-decode.md](../hardware/video-decode.md#hdr-peak-mapping)) |
 | | Network buffer | 30 s, 1 min, 2 min, 5 min. Sized when a network file opens, so it applies from the next file; high-bitrate files get less than you pick |
-| **Audio** | Volume boost | Off, +50, +100, +200, +300 % ([../hardware/audio.md](../hardware/audio.md)) |
-| | Audio delay | 0, in 50 ms steps from -500 to +500 ms. When it is not 0 the player shows it beside the audio track (`Audio: ...  -  Delay +150 ms`) |
-| | Output channels | Auto, Stereo (downmix 5.1/7.1) |
-| | Audio passthrough | off, on (Dolby and DTS bitstream to a receiver) |
-| | Audio language | Auto, Italiano, English, Español, Français, Deutsch, Português, Japanese: the track a file opens with (Auto: the first decodable one) |
-| | Surround sound test | action: opens Surround Studio ([surround-studio.md](surround-studio.md)) |
+| **Audio** | Audio language | Auto, Italiano, English, Español, Français, Deutsch, Português, Japanese: the track a file opens with (Auto: the first decodable one) |
 | | Navigation sounds | on, off |
 | **Subtitles** | Auto subtitles | on, off (read when a file opens) |
 | | Subtitle language | Auto (English), Italiano, English, Español, Français, Deutsch, Português, Japanese: the embedded track chosen, then online subtitles from Stremio addons ([../providers/media-servers.md](../providers/media-servers.md#online-subtitles)) |
@@ -65,6 +60,9 @@ its real effect (#158). A row can be disabled by another setting, and then says 
 | **Experimental** (unfinished, default off) | Motion smoothing | Off, Low, High ([../hardware/motion-smoothing.md](../hardware/motion-smoothing.md)) |
 | | Match video frame rate | off, on ([../hardware/refresh-rate-modes.md](../hardware/refresh-rate-modes.md)) |
 | | Deep blacks | Off, Low, High (pulls raised shadows to true black on OLED) |
+
+> Output channels, upmix, passthrough, boost and delay have no rows: playback is
+> neutral PCM ([../build/pcm-playback.md](../build/pcm-playback.md)). Their lines stay in the settings file, so an older build still reads them.
 
 Defaults: the first listed choice, except Default font style (Rounded, the second), Subtitle size (Medium, the second) and Skip intros & credits (Ask, the second); Phone & log port defaults to 9780; toggles that default on are Resume playback, Auto subtitles, Navigation sounds, Controller lightbar, Folders first and Ask which live stream. Everything in Experimental, Audio passthrough and the Debug overlay defaults off. Upscaling defaults to Sharp. A fresh install uses the MIDNIGHT theme.
 

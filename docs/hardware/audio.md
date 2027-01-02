@@ -4,6 +4,10 @@ How sound gets from a file to the speakers or a receiver: decode, the output por
 the gain and timing controls, and bitstream passthrough. The codec list is in
 [codec-support.md](codec-support.md).
 
+> Playback now always uses neutral PCM: no passthrough, upmix, boost, delay, speaker
+> calibration or audio-plugin presets ([../build/pcm-playback.md](../build/pcm-playback.md)).
+> The sections on those below describe code that playback no longer calls.
+
 ## Decode and the output port
 
 - **AAC and MP3** decode on the console's own `libSceAudiodec` (AJM-backed) where it
