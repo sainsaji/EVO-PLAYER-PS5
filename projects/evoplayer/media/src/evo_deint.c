@@ -148,6 +148,7 @@ int evo_deint_combed(const uint8_t *luma, int stride, int width, int rows, int s
     enum { MAX_BLOCKS = 256 };
     const ptrdiff_t s = stride / (sixteen_bit ? 2 : 1);
     const int blocks = imin(width / 32, MAX_BLOCKS);
+    const int limit = blocks * (rows / 16) / 1000;      /* 4 blocks at 1080 lines */
     int found = 0;
     for (int top = 0; top + 18 <= rows; top += 16) {
         uint8_t votes[MAX_BLOCKS] = { 0 };
@@ -161,7 +162,7 @@ int evo_deint_combed(const uint8_t *luma, int stride, int width, int rows, int s
         /* A lone thin line convinces one of the four lines, not three. */
         for (int b = 0; b < blocks; ++b)
             found += votes[b] >= 3;
-        if (found > 3)
+        if (found > limit)
             return 1;
     }
     return 0;
