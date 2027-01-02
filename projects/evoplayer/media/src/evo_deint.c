@@ -127,41 +127,40 @@ void evo_deint_plane(uint8_t *dst, int dst_stride, const uint8_t *prev, const ui
  * two away (its own field). In a film frame it is the other way round. Compared
  * per block of 32 x 16 samples, so that a small moving caption is enough and
  * fine detail elsewhere does not hide it. */
-#define BLOCK_SUMS(NAME, T)                                                             \
-static void NAME(const T *c, ptrdiff_t s, int blocks, unsigned *near, unsigned *own)    \
+#define BLOCK_VOTES(NAME, T, MARGIN)                                                    \
+static void NAME(const T *c, ptrdiff_t s, int blocks, uint8_t *votes)                   \
 {                                                                                       \
     for (int b = 0; b < blocks; ++b, c += 32) {                                         \
-        unsigned n = 0, o = 0;                                                          \
+        unsigned near = 0, own = 0;                                                     \
         for (int x = 0; x < 32; ++x) {                                                  \
             const int v = c[x];                                                         \
-            n += (unsigned)(iabs(v - c[x - s]) + iabs(v - c[x + s]));                   \
-            o += (unsigned)(iabs(v - c[x - 2 * s]) + iabs(v - c[x + 2 * s]));           \
+            near += (unsigned)(iabs(v - c[x - s]) + iabs(v - c[x + s]));                \
+            own += (unsigned)(iabs(v - c[x - 2 * s]) + iabs(v - c[x + 2 * s]));         \
         }                                                                               \
-        near[b] += n;                                                                   \
-        own[b] += o;                                                                    \
+        votes[b] += 4u * near > 5u * own + (MARGIN);                                    \
     }                                                                                   \
 }
-BLOCK_SUMS(sums8, uint8_t)
-BLOCK_SUMS(sums16, uint16_t)
+BLOCK_VOTES(votes8, uint8_t, 512u)
+BLOCK_VOTES(votes16, uint16_t, 2048u)
 
 int evo_deint_combed(const uint8_t *luma, int stride, int width, int rows, int sixteen_bit)
 {
     enum { MAX_BLOCKS = 256 };
     const ptrdiff_t s = stride / (sixteen_bit ? 2 : 1);
     const int blocks = imin(width / 32, MAX_BLOCKS);
-    const unsigned margin = sixteen_bit ? 8192u : 2048u;
     int found = 0;
     for (int top = 0; top + 18 <= rows; top += 16) {
-        unsigned near[MAX_BLOCKS] = { 0 }, own[MAX_BLOCKS] = { 0 };
+        uint8_t votes[MAX_BLOCKS] = { 0 };
         for (int y = top + 3; y < top + 16; y += 4) {
             const uint8_t *p = luma + (ptrdiff_t)y * stride;
             if (sixteen_bit)
-                sums16((const uint16_t *)p, s, blocks, near, own);
+                votes16((const uint16_t *)p, s, blocks, votes);
             else
-                sums8(p, s, blocks, near, own);
+                votes8(p, s, blocks, votes);
         }
+        /* A lone thin line convinces one of the four lines, not three. */
         for (int b = 0; b < blocks; ++b)
-            found += 4u * near[b] > 5u * own[b] + margin;
+            found += votes[b] >= 3;
         if (found > 3)
             return 1;
     }

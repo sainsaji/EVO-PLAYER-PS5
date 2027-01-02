@@ -116,13 +116,14 @@ void test_film()
             in[n].f.planes[1] = in[n].mem.data() + S * H;
             evo_deint_push(d, &in[n].f);
         }
-        while (evo_deint_pull(d, &out, n == 5)) {
+        while (made < 5 && evo_deint_pull(d, &out, n == 5)) {
             for (int y = 0; y < H; ++y)
                 same &= !std::memcmp(out.planes[0] + y * out.strides[0], &in[made].mem[y * S], W);
             same &= out.pts_us == made * 40000;
             ++made;
         }
     }
+    same &= !evo_deint_pull(d, &out, 1);
     evo_deint_destroy(d);
     TEST_ASSERT(made == 5 && same, "count, pixels and timestamps");
     TEST_PASS();
