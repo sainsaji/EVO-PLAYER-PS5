@@ -259,10 +259,8 @@ const SettingKey kVideoKeys[] = {
     SettingKey::HdrOutput, SettingKey::HdrPeak, SettingKey::NetworkBuffer,
 };
 const SettingKey kAudioKeys[] = {
-    SettingKey::VolumeBoost, SettingKey::AudioDelay,
-    SettingKey::OutputChannels, SettingKey::StereoUpmix, SettingKey::AudioPassthrough,
     SettingKey::PhoneSpeaker, SettingKey::AudioLanguage,
-    SettingKey::SurroundTest, SettingKey::NavigationSounds,
+    SettingKey::NavigationSounds,
 };
 const SettingKey kSubtitleKeys[] = {
     SettingKey::AutoSubtitles, SettingKey::SubtitleLanguage, SettingKey::SubtitleFont,
@@ -311,7 +309,7 @@ constexpr SectionSpec makeSection(const char* title, const char* subtitle, const
 const SectionSpec kSections[] = {
     makeSection("Video & Display", "DECODER, UPSCALING, 120 HZ & HDR",
                 "SettingsPlaybackScreen", ScreenId::SettingsPlayback, kVideoKeys),
-    makeSection("Audio", "OUTPUT CHANNELS, SPEAKERS & SOUNDS",
+    makeSection("Audio", "LANGUAGE, CONTROLLER & SOUNDS",
                 "SettingsAudioScreen", ScreenId::SettingsAudio, kAudioKeys),
     makeSection("Subtitles", "PREFERENCES & APPEARANCE",
                 "SettingsSubtitlesScreen", ScreenId::SettingsSubtitles, kSubtitleKeys),

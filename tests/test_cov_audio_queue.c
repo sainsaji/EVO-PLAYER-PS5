@@ -6,6 +6,7 @@
  * Pure host test: no FFmpeg headers and no SCE calls.
  */
 #include "evo_audio_queue.h"
+#include "evo_pcm_block.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -455,8 +456,35 @@ static void test_aq_stress_producer_consumer_seeker(void)
     TEST_PASS();
 }
 
+static void test_pcm_submission(void)
+{
+    TEST_START("PCM: exact samples, tail padding and rejected blocks");
+    static evo_pcm_block block;
+    static int16_t samples[AUDIO_BLOCK_SAMPLES * EVO_AUDIO_MAX_CH];
+    for (unsigned ch = 1; ch <= 8; ch *= 2) {
+        memset(&block, 0x55, sizeof block);
+        memset(samples, 0, sizeof samples);
+        samples[0] = INT16_MIN;
+        samples[17 * ch - 1] = INT16_MAX;
+        TEST_ASSERT(evo_pcm_append(&block, 0, samples, 17, ch) == 17, "short input");
+        evo_pcm_pad(&block, ch);
+        TEST_ASSERT(!memcmp(block.data, samples, AUDIO_BLOCK_SAMPLES * ch * sizeof(int16_t)), "exact zero padding");
+        TEST_ASSERT(!evo_pcm_accepted(&block, -1) && !evo_pcm_accepted(NULL, 0), "rejection and underrun");
+        TEST_ASSERT(evo_pcm_accepted(&block, 0) == 17, "padding never advances time");
+        TEST_ASSERT(evo_pcm_append(&block, 17, samples, AUDIO_BLOCK_SAMPLES, ch) == AUDIO_BLOCK_SAMPLES - 17, "split");
+        TEST_ASSERT(evo_pcm_accepted(&block, 0) == AUDIO_BLOCK_SAMPLES, "complete block");
+    }
+    TEST_ASSERT(evo_pcm_position(10, 42677, 100, 99, 2048) == 10, "before acceptance");
+    TEST_ASSERT(evo_pcm_position(10, 42677, 100, 20100, 2048) == 20010, "interpolated clock");
+    TEST_ASSERT(evo_pcm_position(10, 42677, 100, 9000000, 2048) == 42677, "underrun freezes");
+    TEST_ASSERT(evo_pcm_position(0, 1000, 0, 1000, 48) == 1000, "tail duration");
+    TEST_ASSERT(!evo_pcm_append(&block, 0, samples, 1, 9), "invalid layout");
+    TEST_PASS();
+}
+
 void test_cov_audio_queue(void)
 {
+    test_pcm_submission();
     test_aq_basic_fifo_and_drops();
     test_aq_park_timeout_skips_reset();
     test_aq_stress_producer_consumer_seeker();

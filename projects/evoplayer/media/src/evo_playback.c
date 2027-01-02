@@ -161,7 +161,7 @@ static void prospero_video_queue_drain_nonkey(int max_packets);
 
 double prospero_media_clock_seconds(void)
 {
-    double audio_rel = audio_clock_seconds;
+    double audio_rel = (double)evo_audio_position_us() / 1000000.0;
     double video_rel = 0.0;
 
     if (first_video_pts_seconds >= 0.0)
@@ -198,12 +198,13 @@ int evo_av_get_audio_delay_ms(void)
 int64_t evo_audio_master_media_us(void *user)
 {
     (void)user;
-    if (audio_stream_index < 0 || audio_handle < 1 || audio_clock_seconds < 0.05)
+    int64_t position = evo_audio_position_us();
+    if (audio_stream_index < 0 || audio_handle < 1 || position < 50000)
         return -1;
     if (first_video_pts_seconds < 0.0)
         return -1;
     int64_t us = (int64_t)(first_video_pts_seconds * 1000000.0) +
-                 (int64_t)(audio_clock_seconds * 1000000.0) +
+                 position +
                  ((int64_t)s_audio_delay_ms * 1000);
     return (us < 0) ? 0 : us;
 }
