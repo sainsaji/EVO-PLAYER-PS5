@@ -4,6 +4,7 @@
 #include "pp_video_geometry.h"
 #include "evo_agc_shader_header.h"
 #include "evo_agc_pipes.h"
+#include <libavutil/pixfmt.h>
 #include "evo_boot_log.h"
 #include "evo_direct_mem.h"
 #include "evo_dovi.h"
@@ -329,6 +330,8 @@ typedef struct evo_agc_device {
     uint32_t                clip_mask_calls;    /* RenderToClipMask this frame */
     uint32_t                clip_enable_calls;  /* EnableClipMask this frame   */
     int                     frame_active;
+    int                     flip_pending;
+    unsigned               *native_refs[EVO_AGC_FRAME_SLOTS];
     /* Whether any draw was emitted into the current frame's DCB. */
     int                     frame_has_draws;
     /* Health counters. Content silently vanishing as a frame gets busier looks
@@ -356,6 +359,7 @@ typedef struct evo_agc_device {
         int          downgrade_notice; /* -1, or the mode just capped to */
         int          net_pref;         /* EVO_AGC_UPNET_* from Settings */
         int          net_cap;          /* largest network GPU time allows: 0 S, 1 M, 2 UL */
+        int          fx_cap;           /* the same for FSRCNNX: 4 wide, 3 narrow, 0 none */
         int          restore_req;      /* AI RESTORE from Settings */
         int          restore_cap;      /* 0 once GPU time dropped it for the session */
         int          restore_on;       /* the last plan ran it */
@@ -1140,6 +1144,7 @@ int evo_agc_runtime_init(int width, int height, int hdr)
     g_agc_dev.up.cap = EVO_AGC_UPSCALE_AI;
     g_agc_dev.up.downgrade_notice = -1;
     g_agc_dev.up.net_cap = 2;
+    g_agc_dev.up.fx_cap = 4;
     g_agc_dev.up.restore_cap = 1;
     g_agc_dev.up.label = "Off";
     g_agc_dev.up.mem_offset[0] = g_agc_dev.up.mem_offset[1] = -1;
@@ -1388,6 +1393,7 @@ int evo_agc_runtime_init(int width, int height, int hdr)
         {EVO_AGC_PIPE_UP_M_ACC0 + 6, &upscale_a4k_m_acc6_metadata, "upscale_a4k_m_acc6"},
         {EVO_AGC_PIPE_UP_RGB_FINAL, &upscale_a4k_rgb_final_metadata, "upscale_a4k_rgb_final"},
 #include "upscale_wide_pipes.inc"
+#include "upscale_fsrcnnx16_pipes.inc"
         /* #123 FSRCNNX ("Live action") */
         {EVO_AGC_PIPE_UP_FX_P0 + 0,  &upscale_fsrcnnx8_p00_metadata, "upscale_fsrcnnx8_p00"},
         {EVO_AGC_PIPE_UP_FX_P0 + 1,  &upscale_fsrcnnx8_p01_metadata, "upscale_fsrcnnx8_p01"},
@@ -1711,15 +1717,36 @@ cleanup_fail:
  *
  * Bounded, and deliberately so: if the GPU is already wedged then no amount of
  * waiting will retire the fence, and hanging here would turn a panic on exit
- * into a hang on exit. Past the deadline we give up and release anyway, which
- * is no worse than the behaviour this replaces.
+ * into a hang on exit. Leave busy storage mapped if the deadline expires.
  */
 static void agc_mode_switch_presented(void); /* #114, defined by set_hdr_output */
 
-static void agc_wait_gpu_idle(unsigned timeout_ms)
+static void release_native(unsigned slot)
+{
+    if (g_agc_dev.native_refs[slot]) {
+        __atomic_sub_fetch(g_agc_dev.native_refs[slot], 1, __ATOMIC_RELEASE);
+        g_agc_dev.native_refs[slot] = NULL;
+    }
+}
+
+static int retire_pending_flip(void)
+{
+    if (!g_agc_dev.flip_pending)
+        return 1;
+    uint64_t status[16] = {0};
+    if (sceVideoOutGetFlipStatus(g_agc_dev.video_handle, status) != 0 ||
+        status[3] != (uint64_t)g_agc_dev.flip_arg)
+        return 0;
+    g_agc_dev.flip_pending = 0;
+    g_agc_dev.active_backbuffer = 1 - g_agc_dev.active_backbuffer;
+    agc_mode_switch_presented();
+    return 1;
+}
+
+static int agc_wait_gpu_idle(unsigned timeout_ms)
 {
     if (!g_agc_dev.initialized)
-        return;
+        return 1;
 
     int waited_any = 0;
     for (int slot = 0; slot < EVO_AGC_FRAME_SLOTS; ++slot) {
@@ -1736,16 +1763,20 @@ static void agc_wait_gpu_idle(unsigned timeout_ms)
         }
 
         evo_boot_log("agc shutdown: slot=%d %s after %ums (fence=%u expect=%u)",
-                     slot, waited >= timeout_ms ? "STILL BUSY - releasing anyway"
+                     slot, waited >= timeout_ms ? "STILL BUSY - retaining resources"
                                                 : "idle",
                      waited,
                      (unsigned)*g_agc_dev.fences[slot],
                      (unsigned)g_agc_dev.fence_expect[slot]);
+        if (waited >= timeout_ms)
+            return 0;
+        release_native(slot);
         g_agc_dev.fence_expect[slot] = 0;
     }
     if (!waited_any)
         evo_boot_log("agc drain: no submits outstanding");
     evo_boot_log_flush();
+    return retire_pending_flip();
 }
 
 void evo_agc_runtime_wait_idle(unsigned timeout_ms)
@@ -1757,7 +1788,8 @@ void evo_agc_runtime_shutdown(void)
 {
     /* Order matters: drain first, then drop the scanout registration, then
      * unmap, then hand the physical pages back. */
-    agc_wait_gpu_idle(500);
+    if (!agc_wait_gpu_idle(500))
+        return;
 
     evo_boot_log("agc shutdown: drained, video_handle=%d base=%p",
                  g_agc_dev.video_handle, (void *)g_agc_dev.direct_mem_base);
@@ -1805,7 +1837,7 @@ int evo_agc_runtime_is_active(void)
 
 void evo_agc_runtime_frame_begin(void)
 {
-    if (!g_agc_dev.initialized || g_agc_dev.frame_active)
+    if (!g_agc_dev.initialized || g_agc_dev.frame_active || !retire_pending_flip())
         return;
 
     const uint32_t slot = g_agc_dev.current_slot;
@@ -1845,7 +1877,11 @@ void evo_agc_runtime_frame_begin(void)
                              slot, (unsigned)*g_agc_dev.fences[slot],
                              (unsigned)g_agc_dev.fence_expect[slot]);
             }
-        } else if (tracing) {
+            return;
+        }
+        release_native(slot);
+        g_agc_dev.fence_expect[slot] = 0;
+        if (tracing) {
             evo_boot_log("agc frame_begin slot=%u retired after %u waits", slot, waits);
         }
     }
@@ -2231,6 +2267,7 @@ void evo_agc_runtime_frame_end(void)
          * call meant for a frame that is discarded rather than submitted: it
          * drops the slot straight back to EMPTY. */
         evo_agc_transient_ring_abort(&g_agc_dev.transient_ring, slot);
+        release_native(slot);
         g_agc_dev.ring_token[slot] = 0u;   /* nothing outstanding on this slot */
         g_agc_dev.frame_active = 0;
         return;
@@ -2353,7 +2390,12 @@ void evo_agc_runtime_frame_end(void)
     if (tracing)
         evo_boot_log("agc frame_end slot=%u submit_rc=%d", slot, submit_rc);
     if (submit_rc != 0) {
-        printf(EVO_AGC_LOG_PREFIX "sceAgcDriverSubmitDcb failed: %d\n", submit_rc);
+        release_native(slot);
+        g_agc_dev.fence_expect[slot] = 0;
+        g_agc_dev.frame_active = 0;
+        g_agc_dev.video_pts[g_agc_dev.active_backbuffer] = INT64_MIN;
+        evo_boot_log("agc submission refused: %d", submit_rc);
+        return;
     } else {
         /* Cooperative yield the platform's GPU scheduler requires: go too long
          * between suspend points and the OS force-kills the process as a GPU
@@ -2402,6 +2444,15 @@ void evo_agc_runtime_frame_end(void)
                     g_agc_dev.interp.this_frame = 0;
                 }
             }
+            if (waits >= 500000u / step_us) {
+                /* No flip, buffer advance, lease release or token reuse.
+                 * frame_begin will check this same marker again. */
+                g_agc_dev.video_pts[g_agc_dev.active_backbuffer] = INT64_MIN;
+                g_agc_dev.frame_active = 0;
+                evo_boot_log("agc frame_end: holding slot %u for fence %u", slot, marker);
+                return;
+            }
+            release_native(slot);
             int32_t fliprc = sceVideoOutSubmitFlip(g_agc_dev.video_handle,
                                                    g_agc_dev.active_backbuffer,
                                                    1 /* VSYNC */,
@@ -2424,7 +2475,7 @@ void evo_agc_runtime_frame_end(void)
              * ps5-opengl's native runtime does exactly this poll
              * (wait_for_flip_marker: get_flip_status until status[3] == marker).
              * status[3] carries the flip_arg of the last completed flip.
-             * Bounded so a stalled display degrades to tearing, not a hang.
+             * On timeout the next frame must retire this flip before reuse.
              */
             if (fliprc == 0) {
                 uint64_t status[16];
@@ -2437,9 +2488,17 @@ void evo_agc_runtime_frame_end(void)
                     sceVideoOutWaitVblank(g_agc_dev.video_handle);
                 }
                 g_agc_dev.flip_waits += fwaits;
-                if (fwaits >= 120u)
+                if (fwaits >= 120u) {
                     g_agc_dev.flip_timeouts++;
+                    g_agc_dev.flip_pending = 1;
+                    g_agc_dev.frame_active = 0;
+                    return;
+                }
                 agc_mode_switch_presented();
+            } else {
+                g_agc_dev.frame_active = 0;
+                g_agc_dev.video_pts[g_agc_dev.active_backbuffer] = INT64_MIN;
+                return;
             }
 
             /* Frame 40: late enough that RmlUi has drawn a real screen, and the
@@ -2941,7 +3000,8 @@ int evo_agc_runtime_set_hdr_output(int enable)
     const int64_t switch_t0 = agc_now_us();
 
     /* No GPU write in the old format may land after the retype. */
-    agc_wait_gpu_idle(200);
+    if (!agc_wait_gpu_idle(200))
+        return -1;
 
     /*
      * Retype the registered set in place, applied by VideoOut at the next
@@ -3073,7 +3133,8 @@ int evo_agc_runtime_set_output_rate(evo_vo_rate rate)
                  (unsigned long long)k_vo_rates[rate].mode);
 
     const int64_t switch_t0 = agc_now_us();
-    agc_wait_gpu_idle(200);
+    if (!agc_wait_gpu_idle(200))
+        return -1;
 
     /*
      * The plain call reaches only the default and 119.88 Hz modes from a
@@ -3447,7 +3508,7 @@ void evo_agc_composite_bgra(const uint32_t *fb, int w, int h, int upload)
  * ========================================================================= */
 
 #define EVO_AGC_UP_SURFACES   7
-#define EVO_AGC_UP_EXT_SURFACES 8   /* Anime4K UL only */
+#define EVO_AGC_UP_EXT_SURFACES 8   /* Anime4K UL and FSRCNNX 16 */
 /* 36 MB: colour targets are 64KB_R_X tiled, so a 4K RGBA8 image takes
  * 30 x 17 blocks of 64 KB = 33.4 MB, not its 31.6 MB linear size. */
 #define EVO_AGC_UP_SLOT_BYTES UINT64_C(0x02400000)
@@ -3620,6 +3681,14 @@ static void up_viewport_scissor(int x, int y, int w, int h, int lim_w, int lim_h
     g_agc_dev.scissor_h = b - t;
 }
 
+/* CB_COLOR0_INFO for an RGBA16F target: FORMAT = COLOR_16_16_16_16 (12),
+ * NUMBER_TYPE = FLOAT (7), ROUND_MODE = 1 and no BLEND_CLAMP, as Mesa programs
+ * a float target. setup_color_target wrote the 8_8_8_8 UNORM encoding. */
+static uint32_t up_fp16_color_info(uint32_t info)
+{
+    return (info & ~(0x7cu | 0x700u | 0x8000u)) | (12u << 2) | (7u << 8) | 0x40000u;
+}
+
 /* Point MRT0 at `t` and the viewport at (x, y, w, h) inside it. A scratch
  * target's registers are built per call into the transient ring, because its
  * size follows the source; the scanout reuses its prebuilt block. */
@@ -3640,16 +3709,42 @@ static int agc_up_bind_target(const agc_up_surface_t *t, int x, int y, int w, in
         g_agc_dev.ring_alloc_fail++;
         return -1;
     }
-    if (t->fp16) {
-        /* CB_COLOR0_INFO: FORMAT = COLOR_16_16_16_16 (12), NUMBER_TYPE = FLOAT
-         * (7), ROUND_MODE = 1 and no BLEND_CLAMP, as Mesa programs a float
-         * target. setup_color_target wrote the 8_8_8_8 UNORM encoding. */
-        mrt[2].value = (mrt[2].value & ~(0x7cu | 0x700u | 0x8000u)) |
-                       (12u << 2) | (7u << 8) | 0x40000u;
-    }
+    if (t->fp16)
+        mrt[2].value = up_fp16_color_info(mrt[2].value);
     evo_agc_writer_set_target(&g_agc_dev.current_cb, mrt, 16);
     g_agc_dev.current_layer_target = &s_up_target_sentinel;
     up_viewport_scissor(x, y, w, h, (int)t->width, (int)t->height);
+    return 0;
+}
+
+/* Bind `t` as MRT1..n, next to the MRT0 agc_up_bind_target set, and open the
+ * write mask for them. Call it after set_blend, which closes the mask to MRT0
+ * again on the next pass. Each target has the same registers as MRT0: 15 apart
+ * up to CB_COLOR0_DCC_BASE (0x325), 1 apart from there. */
+static int agc_up_bind_more_targets(const agc_up_surface_t *t, int n)
+{
+    for (int k = 1; k <= n; ++k) {
+        const agc_up_surface_t *s = &t[k - 1];
+        SceAgcRegister *mrt = alloc_transient_cx(16);
+        if (!mrt || setup_color_target(mrt, g_agc_dev.agc_defaults, (void *)(uintptr_t)s->addr,
+                                       s->width, s->height, 0) != 0) {
+            g_agc_dev.ring_alloc_fail++;
+            return -1;
+        }
+        mrt[2].value = up_fp16_color_info(mrt[2].value);
+        for (int i = 0; i < 16; ++i)
+            mrt[i].offset += (mrt[i].offset <= 0x325 ? 15 : 1) * k;
+        evo_agc_writer_set_target(&g_agc_dev.current_cb, mrt, 16);
+    }
+    SceAgcRegister *st = alloc_transient_cx((uint32_t)n + 1u);
+    if (!st) {
+        g_agc_dev.ring_alloc_fail++;
+        return -1;
+    }
+    for (int k = 1; k <= n; ++k)
+        st[k] = (SceAgcRegister){0x01e0 + k, 0u};               /* CB_BLENDk_CONTROL */
+    st[0] = (SceAgcRegister){0x008e, (1u << (4 * (n + 1))) - 1u};   /* CB_TARGET_MASK */
+    evo_agc_writer_set_cx_indirect(&g_agc_dev.current_cb, st, (uint32_t)n + 1u);
     return 0;
 }
 
@@ -3697,8 +3792,9 @@ static void agc_up_barrier(void)
 
 /* One fullscreen pass of an upscale or interpolation pipe: shares the vertex stage
  * (vec4 source-UV rect plus optional vec4 params) and reads `n`
- * combined textures from one fragment table. */
-static int agc_up_pass_params(int pipe_id, const agc_up_surface_t *dst,
+ * combined textures from one fragment table. Writes dst[0..targets-1]; more
+ * than one target needs RGBA16F surfaces of the same size. */
+static int agc_up_pass_params(int pipe_id, const agc_up_surface_t *dst, int targets,
                               int x, int y, int w, int h, const float uv[4],
                               const float params[4],
                               const agc_up_tex_t *tex, int n)
@@ -3746,6 +3842,8 @@ static int agc_up_pass_params(int pipe_id, const agc_up_surface_t *dst,
         return -1;
     evo_agc_runtime_bind_pipeline(pipe_id);
     evo_agc_runtime_set_blend(EVO_AGC_BLEND_NONE);
+    if (targets > 1 && agc_up_bind_more_targets(dst + 1, targets - 1) != 0)
+        return -1;
 
     uint32_t vs_user[16] = {0};
     vs_user[ud.vs_const_table_dword] = (uint32_t)vsh.gpu_addr;
@@ -3766,7 +3864,7 @@ static int agc_up_pass(int pipe_id, const agc_up_surface_t *dst,
                        int x, int y, int w, int h, const float uv[4],
                        const agc_up_tex_t *tex, int n)
 {
-    return agc_up_pass_params(pipe_id, dst, x, y, w, h, uv, NULL, tex, n);
+    return agc_up_pass_params(pipe_id, dst, 1, x, y, w, h, uv, NULL, tex, n);
 }
 
 /* Hand the UI back a full-canvas scanout target. */
@@ -3833,7 +3931,23 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
             reason = "size";
     }
     /* AI: Anime4K only engages above 1.2x, and needs its feature maps to fit. */
-    if (!reason && mode == EVO_AGC_UPSCALE_AI && g_agc_dev.up.net_pref == EVO_AGC_UPNET_LIVE) {
+    if (!reason && mode == EVO_AGC_UPSCALE_AI && g_agc_dev.up.net_pref == EVO_AGC_UPNET_BEST) {
+        /* The wide network, then the narrow one, then the plain bicubic quad.
+         * Never Sharp: against 4K originals it scores below no upscaler. */
+        net = g_agc_dev.up.fx_cap;
+        if (net == 4 && !(up_pipes_valid(EVO_AGC_PIPE_UP_FX16_P0, EVO_AGC_UP_FX16_PASSES) &&
+                          up_fits(src_w, src_h, 8u) && agc_upscale_alloc(1) == 0))
+            net = 3;
+        if (ratio < 1.2f)
+            reason = "small enlargement";
+        else if (net < 3)
+            reason = "GPU time";
+        else if (!up_fits(src_w, src_h, 8u))
+            reason = "size";
+        else if (!up_pipes_valid(EVO_AGC_PIPE_UP_FX_FINAL, 1) ||
+                 (net == 3 && !up_pipes_valid(EVO_AGC_PIPE_UP_FX_P0, EVO_AGC_UP_FX_PASSES)))
+            reason = "pipeline missing";
+    } else if (!reason && mode == EVO_AGC_UPSCALE_AI && g_agc_dev.up.net_pref == EVO_AGC_UPNET_LIVE) {
         /* #123 FSRCNNX: its own network, not a size of Anime4K, so it never
          * steps down to another network - it gives way to Sharp. */
         net = 3;
@@ -3886,7 +4000,7 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
         mode = EVO_AGC_UPSCALE_OFF;
     } else {
         static const char *const k_net_label[] = { "AI (Standard)", "AI (Large)", "AI (Maximum)",
-                                                   "AI (Live action)" };
+                                                   "AI (Live action)", "AI (Live action wide)" };
         static const char *const k_net_rst_label[] = { "AI (Standard) + Restore",
                                                        "AI (Large) + Restore",
                                                        "AI (Maximum) + Restore" };
@@ -3923,7 +4037,7 @@ static int agc_upscale_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
                              "(image %dx%d, %.2fx) cap=%s",
                              k_up_mode_name[mode], /* NOSONAR: mode is one of the 3 EVO_AGC_UPSCALE_* values */
                              mode != EVO_AGC_UPSCALE_AI ? "fsr1"
-                             : net == 3 ? (g_agc_dev.up.bar_state > 0 && !agc_fx_plain_barrier()
+                             : net == 4 ? "fsrcnnx16" : net == 3 ? (g_agc_dev.up.bar_state > 0 && !agc_fx_plain_barrier()
                                                ? "fsrcnnx (wait barrier)"
                                                : "fsrcnnx (plain barrier)")
                              : net == 2 ? "anime4k-UL" : net ? "anime4k-M" : "anime4k-S",
@@ -4029,10 +4143,11 @@ static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
     static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     const int s_plain = agc_fx_plain_barrier();
     const uint32_t sw = pl->src_w, sh = pl->src_h;
-    agc_up_surface_t s[7];
-    for (int i = 1; i < 7; ++i)
+    const int wide = pl->net == 4;
+    agc_up_surface_t s[13];
+    for (int i = 1; i < (wide ? 13 : 7); ++i)
         s[i] = up_surface(i, sw, sh, 1);
-    enum { F1 = 1, F2 = 2, M21 = 3, M22 = 4, M1 = 5, M2 = 6, RES1 = 3, RES2 = 4, SUB = 1 };
+    enum { F1 = 1, F2 = 2, M21 = 3, M22 = 4, M1 = 5, M2 = 6, RES1 = 3, RES2 = 4, FX_SUB = 1 };
     /* {output slot, inputs (0 = L0)} per pass, in draw order. */
     static const struct { int out; int in[3]; int n; } k_pass[EVO_AGC_UP_FX_PASSES] = {
         { F1,   { 0 },            1 },  /* feature map 1     <- LUMA */
@@ -4047,11 +4162,30 @@ static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
         { M2,   { M21, M22 },     2 },  /* mapping 4_2 */
         { RES1, { M1, M2, F1 },   3 },  /* sub-band residuals 1 */
         { RES2, { M1, M2, F2 },   3 },  /* sub-band residuals 2 */
-        { SUB,  { RES1, RES2 },   2 },  /* sub-pixel convolution */
+        { FX_SUB, { RES1, RES2 }, 2 },  /* sub-pixel convolution */
     };
+    /* 16-0-4-1: the same shape, four textures wide, each layer one pass with a
+     * render target per texture. Slots 1-4 hold the feature maps, 5-8 and 9-12
+     * alternate. Residuals reuse 5-8, SUBCONV1 slot 1. */
     g_agc_dev.up.strong_bar = !s_plain;
     int rc = 0;
-    for (int p = 0; !reuse && p < EVO_AGC_UP_FX_PASSES && rc == 0; ++p) {
+    for (int p = 0; !reuse && wide && p < EVO_AGC_UP_FX16_PASSES && rc == 0; ++p) {
+        const int last = EVO_AGC_UP_FX16_PASSES - 1;     /* features, 4 mappings, residuals, sub-pixel */
+        const int from = p == 1 ? 1 : (p & 1) ? 9 : 5;
+        const int out = p == 0 || p == last ? 1 : (p & 1) ? 5 : 9;
+        agc_up_tex_t in[8];
+        int n = 0;
+        if (p == 0)
+            in[n++] = *l0_tex;
+        else
+            for (; n < 4; ++n)
+                in[n] = up_tex(&s[from + n], 0);
+        for (int j = 0; p == last - 1 && j < 4; ++j)
+            in[n++] = up_tex(&s[1 + j], 0);
+        rc = agc_up_pass_params(EVO_AGC_PIPE_UP_FX16_P0 + p, &s[out], p == last ? 1 : 4, 0, 0,
+                                (int)sw, (int)sh, full, NULL, in, n);
+    }
+    for (int p = 0; !reuse && !wide && p < EVO_AGC_UP_FX_PASSES && rc == 0; ++p) {
         agc_up_tex_t in[3];
         for (int j = 0; j < k_pass[p].n; ++j)
             in[j] = k_pass[p].in[j] ? up_tex(&s[k_pass[p].in[j]], 0) : *l0_tex;
@@ -4060,7 +4194,7 @@ static int agc_upscale_run_fx(const agc_up_plan_t *pl, const agc_up_tex_t *l0_te
     }
     g_agc_dev.up.strong_bar = 0;
     if (rc == 0) {
-        const agc_up_tex_t fin[2] = { *l0_tex, up_tex(&s[SUB], 0) };
+        const agc_up_tex_t fin[2] = { *l0_tex, up_tex(&s[FX_SUB], 0) };
         rc = agc_up_pass(EVO_AGC_PIPE_UP_FX_FINAL, scan, pl->x0, pl->y0,
                          pl->x1 - pl->x0, pl->y1 - pl->y0, pl->uv, fin, 2);
     }
@@ -4113,7 +4247,7 @@ static int agc_upscale_run(const agc_up_plan_t *pl, int pipe_id, int ten_bit,
 
     /* #293: order L0 and all dependent writes, including optional Restore.
      * Keep Standard redraws uncached until verified on hardware. */
-    if (!reuse && pl->mode == EVO_AGC_UPSCALE_AI && pl->net < 2) {
+    if (!reuse && pl->mode == EVO_AGC_UPSCALE_AI && pl->net != 2) {
         g_agc_dev.up.strong_bar = 1;
         agc_up_barrier();
     }
@@ -4165,7 +4299,7 @@ static int agc_upscale_run(const agc_up_plan_t *pl, int pipe_id, int ten_bit,
             rc = agc_upscale_run_ul(pl, &l0_tex, &scan, reuse);
             goto done;
         }
-        if (pl->net == 3) {
+        if (pl->net >= 3) {
             rc = agc_upscale_run_fx(pl, &l0_tex, &scan, reuse);
             goto done;
         }
@@ -4254,6 +4388,12 @@ static void agc_upscale_note_gpu_time(uint64_t us)
                      "for this session", (unsigned long long)avg, EVO_AGC_UP_BUDGET_US);
         return;
     }
+    if (g_agc_dev.up.net_pref == EVO_AGC_UPNET_BEST) {
+        g_agc_dev.up.fx_cap = g_agc_dev.up.last_key[2] == 4 ? 3 : 0;
+        evo_boot_log("agc upscale: over budget (us=%llu > %u) - network %d for this session",
+                     (unsigned long long)avg, EVO_AGC_UP_BUDGET_US, g_agc_dev.up.fx_cap);
+        return;
+    }
     /* A big network steps down one size before AI gives way to Sharp. */
     /* FSRCNNX (net 3) has no smaller size: it goes straight to Sharp below. */
     if (g_agc_dev.up.last_key[1] == EVO_AGC_UPSCALE_AI && g_agc_dev.up.last_key[2] > 0 &&
@@ -4313,6 +4453,7 @@ void evo_agc_upscale_set_mode(int mode)
     g_agc_dev.up.requested = mode;
     g_agc_dev.up.cap = EVO_AGC_UPSCALE_AI;
     g_agc_dev.up.net_cap = 2;
+    g_agc_dev.up.fx_cap = 4;
     g_agc_dev.up.restore_cap = 1;
     g_agc_dev.up.over_budget_windows = 0;
     g_agc_dev.up.window_frames = 0;
@@ -4321,12 +4462,13 @@ void evo_agc_upscale_set_mode(int mode)
 
 void evo_agc_upscale_set_network(int pref)
 {
-    if (pref < EVO_AGC_UPNET_AUTO || pref > EVO_AGC_UPNET_LIVE)
+    if (pref < EVO_AGC_UPNET_AUTO || pref > EVO_AGC_UPNET_BEST)
         pref = EVO_AGC_UPNET_AUTO;
     if (pref == g_agc_dev.up.net_pref)
         return;
     g_agc_dev.up.net_pref = pref;
     g_agc_dev.up.net_cap = 2;
+    g_agc_dev.up.fx_cap = 4;
     g_agc_dev.up.restore_cap = 1;
     g_agc_dev.up.over_budget_windows = 0;
     g_agc_dev.up.window_frames = 0;
@@ -4645,7 +4787,7 @@ static int agc_interp_run_me(uint32_t src_w, uint32_t src_h, int mode)
     }
 
     /* Pass 1: quarter-res prefiltered luma for both frames in one target. */
-    int rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_PYR, &surf_pyr, 0, 0,
+    int rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_PYR, &surf_pyr, 1, 0, 0,
                                 (int)pyr_w, (int)pyr_h, full, NULL, tex_frames, 2);
     if (rc != 0 || stage < 2)
         return rc;
@@ -4655,14 +4797,14 @@ static int agc_interp_run_me(uint32_t src_w, uint32_t src_h, int mode)
     const agc_up_tex_t tex_me[3] = {
         up_tex(&surf_a, 1), up_tex(&surf_b, 1), up_tex(&surf_pyr, 1)
     };
-    rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_ME, &surf_mv0, 0, 0,
+    rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_ME, &surf_mv0, 1, 0, 0,
                             (int)mv_w, (int)mv_h, full, params, tex_me, 3);
     if (rc != 0 || stage < 3)
         return rc;
 
     /* Pass 3: vector median + 5x5 mean residual. */
     const agc_up_tex_t tex_mv0 = up_tex(&surf_mv0, 0);
-    rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_MEDIAN, &surf_mv1, 0, 0,
+    rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_MEDIAN, &surf_mv1, 1, 0, 0,
                             (int)mv_w, (int)mv_h, full, NULL, &tex_mv0, 1);
     return rc;
 }
@@ -4718,7 +4860,7 @@ static int agc_interp_run_warp(const agc_interp_plan_t *ipl, const agc_up_plan_t
     if (upl) {
         agc_up_surface_t l0 = up_surface(UP_SLOT_L0, sw, sh, 0);
         g_agc_dev.up.net_valid = 0;
-        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 0, 0,
+        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 1, 0, 0,
                                 (int)sw, (int)sh, full, params, tex_warp, 3);
         if (rc == 0) {
             evo_agc_flush_color_target();
@@ -4728,7 +4870,7 @@ static int agc_interp_run_warp(const agc_interp_plan_t *ipl, const agc_up_plan_t
         agc_up_surface_t scan;
         memset(&scan, 0, sizeof(scan));
         scan.scanout = 1;
-        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &scan,
+        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &scan, 1,
                                 ipl->x0, ipl->y0, ipl->x1 - ipl->x0, ipl->y1 - ipl->y0,
                                 ipl->uv, params, tex_warp, 3);
         agc_up_restore_scanout();
@@ -4749,7 +4891,7 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
     if (upl) {
         agc_up_surface_t l0 = up_surface(UP_SLOT_L0, sw, sh, 0);
         g_agc_dev.up.net_valid = 0;
-        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 0, 0,
+        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &l0, 1, 0, 0,
                                 (int)sw, (int)sh, full, params, tex3, 3);
         if (rc == 0) {
             evo_agc_flush_color_target();
@@ -4759,7 +4901,7 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
         agc_up_surface_t scan;
         memset(&scan, 0, sizeof(scan));
         scan.scanout = 1;
-        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &scan,
+        rc = agc_up_pass_params(EVO_AGC_PIPE_INTERP_WARP, &scan, 1,
                                 ipl->x0, ipl->y0, ipl->x1 - ipl->x0, ipl->y1 - ipl->y0,
                                 ipl->uv, params, tex3, 3);
         agc_up_restore_scanout();
@@ -4793,6 +4935,16 @@ void evo_agc_runtime_set_hdr_static_peak(int nits)
 
 int evo_agc_runtime_hdr_map_mode(void) { return g_hdr_map_mode; }
 
+/* Where 4:2:0 chroma sits, as an offset from the centre of its 2x2 luma block
+ * (AVChromaLocation). Unspecified means left, the H.264 and HEVC default. */
+static void evo_chroma_site(int loc, float site[2])
+{
+    site[0] = (loc == AVCHROMA_LOC_CENTER || loc == AVCHROMA_LOC_TOP ||
+               loc == AVCHROMA_LOC_BOTTOM) ? 0.0f : 0.25f;
+    site[1] = (loc == AVCHROMA_LOC_TOPLEFT || loc == AVCHROMA_LOC_TOP) ? 0.25f
+            : (loc == AVCHROMA_LOC_BOTTOMLEFT || loc == AVCHROMA_LOC_BOTTOM) ? -0.25f : 0.0f;
+}
+
 int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                       const uint8_t *uv, int uv_pitch,
                       const uint8_t *u,  int u_pitch,
@@ -4800,7 +4952,8 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                       int coded_w, int coded_h,
                       int disp_w, int disp_h, float sample_aspect,
                       int view_mode, int ten_bit, int color_trc, int color_space,
-                      int is_direct, int64_t pts_us, const void *dovi)
+                      int chroma_loc,
+                      unsigned *native_refs, int64_t pts_us, int64_t serial, const void *dovi)
 {
     if (!g_agc_dev.initialized || !y || y_pitch <= 0 || coded_w <= 0 || coded_h <= 0)
         return -1;
@@ -4809,8 +4962,17 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         return -1;
 
     evo_agc_runtime_frame_begin();
+    if (!g_agc_dev.frame_active)
+        return -1;
 
+    const int is_direct = native_refs != NULL;
     const uint32_t slot = g_agc_dev.current_slot;
+    if (is_direct) {
+        if (g_agc_dev.native_refs[slot])
+            return -1;
+        __atomic_add_fetch(native_refs, 1, __ATOMIC_RELAXED);
+        g_agc_dev.native_refs[slot] = native_refs;
+    }
     evo_agc_transient_ring_t *ring = &g_agc_dev.transient_ring;
 
     /* HDR is the transfer, not the bit depth: 8-bit HEVC does carry HLG
@@ -4916,7 +5078,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         if (agc_interp_run_warp(&interp_plan, upscale ? &up_plan : NULL) == 0) {
             g_agc_dev.interp.this_frame = 1;
             evo_agc_runtime_note_draw();
-            evo_agc_runtime_note_video_pts(pts_us);
+            evo_agc_runtime_note_video_pts(serial);
             return 0;
         }
     }
@@ -4973,11 +5135,13 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         float knee;
         float slope;
         float pad;
+        float site[2];  /* chroma sample offset, in chroma texels */
     } constants;
     constants.black = k_deep_black[g_deep_black_mode][0];
     constants.knee  = k_deep_black[g_deep_black_mode][1];
     constants.slope = k_deep_black[g_deep_black_mode][2];
     constants.pad   = 0.0f;
+    evo_chroma_site(chroma_loc, constants.site);
 
     float cx = (disp_w > 0 && disp_w <= coded_w) ? (float)disp_w / (float)coded_w : 1.0f;
     float cy = (disp_h > 0 && disp_h <= coded_h) ? (float)disp_h / (float)coded_h : 1.0f;
@@ -5022,7 +5186,7 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
     const uint32_t bpp = ten_bit ? 2u : 1u;
     uint32_t y_pitch_gpu = 0;
     uint64_t y_gpu = 0;
-    if (stage_plane(ring, slot, y, y_pitch, coded_w, coded_h, bpp, is_direct, 0, pts_us,
+    if (stage_plane(ring, slot, y, y_pitch, coded_w, coded_h, bpp, is_direct, 0, serial,
                     &y_pitch_gpu, &y_gpu) != 0) {
         evo_boot_log("agc_blit_yuv: stage Y plane failed");
         evo_boot_log_flush();
@@ -5046,13 +5210,13 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         uint64_t u_gpu = 0, v_gpu = 0;
         uint32_t cw2 = (uint32_t)(coded_w / 2);
         uint32_t ch2 = (uint32_t)(coded_h / 2);
-        if (stage_plane(ring, slot, u, u_pitch, cw2, ch2, 1u, is_direct, 1, pts_us,
+        if (stage_plane(ring, slot, u, u_pitch, cw2, ch2, 1u, is_direct, 1, serial,
                         &u_pitch_gpu, &u_gpu) != 0) {
             evo_boot_log("agc_blit_yuv: stage U plane failed");
             evo_boot_log_flush();
             return -1;
         }
-        if (stage_plane(ring, slot, v, v_pitch, cw2, ch2, 1u, is_direct, 2, pts_us,
+        if (stage_plane(ring, slot, v, v_pitch, cw2, ch2, 1u, is_direct, 2, serial,
                         &v_pitch_gpu, &v_gpu) != 0) {
             evo_boot_log("agc_blit_yuv: stage V plane failed");
             evo_boot_log_flush();
@@ -5108,14 +5272,14 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
 
         if (planar) {
             if (stage_planar_uv(ring, slot, ten_bit, u, u_pitch, v, v_pitch,
-                                cw2, ch2, pts_us, &uv_pitch_gpu, &uv_gpu) != 0) {
+                                cw2, ch2, serial, &uv_pitch_gpu, &uv_gpu) != 0) {
                 evo_boot_log("agc_blit_yuv: stage planar UV failed");
                 evo_boot_log_flush();
                 return -1;
             }
         } else {
             uint32_t uv_bpp = bpp * 2u;
-            if (stage_plane(ring, slot, uv, uv_pitch, cw2, ch2, uv_bpp, is_direct, 1, pts_us,
+            if (stage_plane(ring, slot, uv, uv_pitch, cw2, ch2, uv_bpp, is_direct, 1, serial,
                             &uv_pitch_gpu, &uv_gpu) != 0) {
                 evo_boot_log("agc_blit_yuv: stage UV plane failed");
                 evo_boot_log_flush();
@@ -5181,12 +5345,12 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                 return -1;
         }
     } else if (upscale) {
-        if (agc_upscale_run(&up_plan, pipe_id, ten_bit, color_trc, dovi != NULL, pts_us) != 0)
+        if (agc_upscale_run(&up_plan, pipe_id, ten_bit, color_trc, dovi != NULL, serial) != 0)
             return -1;
     }
 
     /* This buffer now holds this frame; the render loop stops redrawing the
      * quad until the buffer it is about to draw into holds something else. */
-    evo_agc_runtime_note_video_pts(pts_us);
+    evo_agc_runtime_note_video_pts(serial);
     return 0;
 }

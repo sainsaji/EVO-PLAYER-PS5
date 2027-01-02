@@ -313,15 +313,10 @@ LUMA709 = "vec3(0.2126, 0.7152, 0.0722)"
 _OFF = r"_texOff\(vec2\((-?\d+),\s*(-?\d+)\)\)"
 
 
-def fsrcnnx_pass_fs(p: dict) -> str:
-    """An FSRCNNX hook -> fragment shader over texelFetch.
-
-    Same fetch model as conv_pass_fs, with literal offsets, several inputs, and
-    LUMA read as the BT.709 luma of the RGB source (the runtime's L0 is RGB).
-    """
-    n = len(p["binds"])
+def fsrcnnx_body(p: dict, binds: list[str]) -> str:
+    """A hook's GLSL with its texture reads turned into T<i>(x, y)."""
     body = p["body"]
-    for i, src in enumerate(p["binds"]):
+    for i, src in enumerate(binds):
         if src == "LUMA":
             body = re.sub(r"float\(LUMA" + _OFF + r"\)", rf"dot(T{i}(\1, \2).rgb, {LUMA709})", body)
         else:
@@ -329,6 +324,53 @@ def fsrcnnx_pass_fs(p: dict) -> str:
             body = body.replace(f"{src}_texOff(0)", f"T{i}(0, 0)")
     if "_texOff" in body or "_tex(" in body:
         raise SystemExit(f"untranslated texture access in {p['desc']}")
+    return body
+
+
+def fsrcnnx_mrt_fs(passes: list[dict]) -> tuple[str, int]:
+    """Several hooks of one layer as one pass with a render target each.
+
+    They read the same textures, so the compiler fetches each texel once.
+    """
+    binds = list(dict.fromkeys(b for p in passes for b in p["binds"]))
+    n = len(binds)
+    fetch = "\n".join(
+        f"#define T{i}(x, y) texelFetch(uIn{i}, "
+        f"clamp(g_ip + ivec2(x, y), ivec2(0), g_sz - 1), 0)"
+        for i in range(n))
+    bodies = []
+    for k, p in enumerate(passes):
+        body, hits = re.subn(r"\bhook\(\)", f"hook{k}()", fsrcnnx_body(p, binds))
+        if hits != 1:
+            raise SystemExit(f"{p['desc']}: expected one hook()")
+        bodies.append(f"/* {p['desc']} <- {', '.join(p['binds'])} */\n{body}")
+    outs = "\n".join(f"layout(location = {k}) out vec4 out{k};" for k in range(1, len(passes)))
+    calls = "\n".join(f"    {'out_color' if k == 0 else f'out{k}'} = hook{k}();"
+                      for k in range(len(passes)))
+    nl = "\n\n"
+    return fs_header(n) + f"""{outs}
+ivec2 g_ip;
+ivec2 g_sz;
+{fetch}
+
+{nl.join(bodies)}
+
+void main() {{
+    g_sz = textureSize(uIn0, 0);
+    g_ip = clamp(ivec2(vUV * vec2(g_sz)), ivec2(0), g_sz - 1);
+{calls}
+}}
+""", n
+
+
+def fsrcnnx_pass_fs(p: dict) -> str:
+    """An FSRCNNX hook -> fragment shader over texelFetch.
+
+    Same fetch model as conv_pass_fs, with literal offsets, several inputs, and
+    LUMA read as the BT.709 luma of the RGB source (the runtime's L0 is RGB).
+    """
+    n = len(p["binds"])
+    body = fsrcnnx_body(p, p["binds"])
     fetch = "\n".join(
         f"#define T{i}(x, y) texelFetch(uIn{i}, "
         f"clamp(g_ip + ivec2(x, y), ivec2(0), g_sz - 1), 0)"
@@ -350,6 +392,10 @@ void main() {{
 
 # uIn0 = RGB source, uIn1 = SUBCONV1. The network gives luma itself, not a
 # residual, and packs the 2x2 block x-major (mpv: res[index.x * 2 + index.y]).
+#
+# Catmull-Rom on both inputs. At exactly 2x every output pixel falls on a
+# network sample and the luma is one fetch. Other ratios (720p to 4K) gain up to
+# 0.5 dB over a bilinear resample of the network's output.
 FSRCNNX_FINAL_FS = fs_header(2) + f"""
 ivec2 g_sz;
 
@@ -359,15 +405,45 @@ float R(ivec2 v) {{
     return t[(v.x & 1) * 2 + (v.y & 1)];
 }}
 
+vec4 catmull(float t) {{
+    float t2 = t * t, t3 = t2 * t;
+    return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0,
+                -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+}}
+
+void split(vec2 q, out ivec2 p, out vec2 f) {{
+    vec2 b = floor(q + 0.002);
+    f = clamp(q - b, 0.0, 1.0);
+    f *= step(vec2(0.004), f);
+    p = ivec2(b);
+}}
+
 void main() {{
     g_sz = textureSize(uIn1, 0);
-    vec3 base = texture(uIn0, vUV).rgb;
+    ivec2 p;
+    vec2 f;
+    vec4 wx, wy;
 
-    vec2 q = vUV * vec2(g_sz * 2) - vec2(0.5);
-    vec2 f = fract(q);
-    ivec2 i0 = ivec2(floor(q));
-    float y = mix(mix(R(i0),               R(i0 + ivec2(1, 0)), f.x),
-                  mix(R(i0 + ivec2(0, 1)), R(i0 + ivec2(1, 1)), f.x), f.y);
+    split(vUV * vec2(g_sz) - 0.5, p, f);
+    wx = catmull(f.x);
+    wy = catmull(f.y);
+    vec3 base = vec3(0.0);
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i)
+            base += texelFetch(uIn0, clamp(p + ivec2(i - 1, j - 1), ivec2(0), g_sz - 1), 0).rgb
+                    * (wx[i] * wy[j]);
+
+    split(vUV * vec2(g_sz * 2) - 0.5, p, f);
+    float y = 0.0;
+    if (f.x + f.y == 0.0) {{
+        y = R(p);
+    }} else {{
+        wx = catmull(f.x);
+        wy = catmull(f.y);
+        for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < 4; ++i)
+                y += R(p + ivec2(i - 1, j - 1)) * (wx[i] * wy[j]);
+    }}
     out_color = vec4(clamp(base + vec3(y - dot(base, {LUMA709})), 0.0, 1.0), 1.0);
 }}
 """
@@ -613,7 +689,12 @@ def resource_mapping(samplers: int) -> str:
     return "\n".join(lines)
 
 
-def write_pipe(name: str, fs: str, samplers: int, fmt: str, comment: str) -> None:
+def write_pipe(name: str, fs: str, samplers: int, fmt: str, comment: str,
+               targets: int = 1) -> None:
+    buffers = "\n".join(
+        f"colorBuffer[{i}].format = {fmt}\n"
+        f"colorBuffer[{i}].channelWriteMask = 15\n"
+        f"colorBuffer[{i}].blendEnable = 0" for i in range(targets))
     text = f"""; {name} - {comment}
 ; Generated by tools/gen_upscale_pipes.py. Edit the generator, not this file.
 
@@ -637,9 +718,7 @@ entryPoint = main
 topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
 nggState.enableNgg = 1
 nggState.enableGsUse = 0
-colorBuffer[0].format = {fmt}
-colorBuffer[0].channelWriteMask = 15
-colorBuffer[0].blendEnable = 0
+{buffers}
 """
     path = SHADER_DIR / f"{name}.pipe"
     path.write_text(text, encoding="utf-8", newline="\n")
@@ -671,7 +750,21 @@ def main() -> int:
         write_pipe(f"upscale_fsrcnnx8_p{i:02d}", fsrcnnx_pass_fs(p), len(p["binds"]), RGBA16F,
                    f"FSRCNNX 8-0-4-1 {p['desc']}: {', '.join(p['binds'])} -> {p['save']}")
     write_pipe("upscale_fsrcnnx_final", FSRCNNX_FINAL_FS, 2, RGBA8,
-               "FSRCNNX 2x luma into a bilinear RGB base -> scanout")
+               "FSRCNNX 2x luma into a bicubic RGB base -> scanout")
+    rows = ["/* Generated by tools/gen_upscale_pipes.py - DO NOT EDIT. Rows of the",
+            " * runtime's pipeline table for FSRCNNX 16-0-4-1. */"]
+    hooks = fsrcnnx_passes("FSRCNNX_x2_16-0-4-1.glsl")
+    if len(hooks) != 25:
+        raise SystemExit("FSRCNNX 16-0-4-1: expected 6 layers of 4 hooks and one more")
+    for i in range(7):      # features, 4 mappings, residuals, sub-pixel
+        layer = hooks[4 * i:4 * i + 4]
+        name = f"upscale_fsrcnnx16_p{i:02d}"
+        fs, samplers = fsrcnnx_mrt_fs(layer)
+        write_pipe(name, fs, samplers, RGBA16F,
+                   f"FSRCNNX 16-0-4-1 {layer[0]['desc']}, {len(layer)} target(s)", len(layer))
+        rows.append(f'{{EVO_AGC_PIPE_UP_FX16_P0 + {i}, &{name}_metadata, "{name}"}},')
+    (SHADER_DIR / "upscale_fsrcnnx16_pipes.inc").write_text("\n".join(rows) + "\n",
+                                                          encoding="utf-8", newline="\n")
 
     gen_restore()
     write_pipe("upscale_a4k_rgb_final", RGB_FINAL_FS, 4, RGBA8,

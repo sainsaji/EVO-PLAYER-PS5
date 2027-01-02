@@ -24,9 +24,6 @@ extern "C" {
 
 #include <libavcodec/avcodec.h>
 
-/* Planar fallback slots for display, conversion and one frame in flight. */
-#define VIDEO_ROTATE_BUFFERS 3
-
 /* ---- §4 playback façade — the stable interface ---- */
 int    evo_pb_is_active(void);        /* a video decode session is running   */
 int    evo_pb_is_paused(void);        /* was: player_paused                  */

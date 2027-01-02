@@ -1,12 +1,7 @@
 /*
  * pp_playback — product session façade over the presentation clock.
  *
- * Since GL-4 (#80) this is decode + pace + clock + seek and nothing else. The
- * decoded frame's planes are published as-is (borrowed, no copy); the GL render
- * loop uploads them as R8/RG8 textures and a GLSL shader does YUV->RGB on the
- * quad. The CPU converters, the tiled VideoOut present, the V8/V3/1080 backend
- * enum and the `display` BGRA double buffer are all gone.
- *
+ * Session-owned presentation surfaces shared with one renderer.
  * No FFmpeg types in this header.
  */
 #ifndef PP_PLAYBACK_H
@@ -43,6 +38,30 @@ typedef struct pp_playback_stats {
     int aspect;
 } pp_playback_stats;
 
+typedef struct pp_video_frame {
+    const uint8_t *y, *uv, *u, *v;
+    int      y_pitch, uv_pitch, u_pitch, v_pitch;   /* bytes (2x samples when ten_bit) */
+    uint32_t coded_w, coded_h;   /* padded luma plane = R8/R16 texture size */
+    uint32_t disp_w, disp_h;     /* valid (cropped) region              */
+    int64_t pts_us;
+    unsigned *native_refs;
+    int64_t serial;             /* unique publication, even at repeated PTS */
+    int      ready;
+    int      held;               /* 1 = the frozen mid-seek snapshot    */
+    int      ten_bit;            /* GL-5 (#81): planar 16-bit (yuv420p10le), sample as GL_R16 */
+    int      color_trc;
+    int      color_space;
+    int      chroma_loc;
+    float    sample_aspect;
+    const void *dovi;            /* evo_dovi_params for Dolby Vision P5, else NULL */
+} pp_video_frame;
+
+typedef struct pp_surface {
+    uint8_t *storage;
+    size_t capacity;
+    pp_video_frame view;
+} pp_surface;
+
 typedef struct pp_playback {
     pp_clock clock;
     pp_aspect_mode aspect;
@@ -67,50 +86,14 @@ typedef struct pp_playback {
      */
     int late_drop_streak;
 
-    /*
-     * GL-4 (#80): the decoded frame's planes, borrowed from the decoder's frame
-     * pool (or FFmpeg's AVFrame) — valid because push_frame pace-sleeps on this
-     * frame's PTS before returning, so the decoder can't recycle the slot until
-     * the render thread has had its turn. pp_playback_get_video_frame() hands these
-     * straight out (under the lock, no pixel copy); the GL uploader reads them.
-     * gl_src_uv != NULL => NV12 (RG8 chroma); else gl_src_u/_v are planar I420.
-     */
-    const uint8_t *gl_src_y, *gl_src_uv, *gl_src_u, *gl_src_v;
-    int      gl_src_ypitch, gl_src_uvpitch, gl_src_upitch, gl_src_vpitch;
-    uint32_t gl_cw, gl_ch;      /* coded (padded) luma w/h = texture size */
-    uint32_t gl_dw, gl_dh;      /* display (cropped) w/h                  */
-    int      gl_ready;
-    int      gl_ten_bit;        /* GL-5 (#81): planar source is 16-bit (yuv420p10le) */
-    int      gl_color_trc;
-    int      gl_color_space;
-    float    gl_sample_aspect;
-    const void *gl_dovi;        /* pp_frame.dovi, borrowed like the planes */
-    uint32_t gl_dovi_size;
-
-    /*
-     * GL-4 Stage 2d: a seek's discard window is the one time the borrowed
-     * pointers go bad — the decode thread runs flat out into the same pool with
-     * nothing published, so the slot under gl_src_y is overwritten mid-upload
-     * and the "held" frame tears into garbage for the seconds a long-GOP 4K
-     * seek takes. Snapshot the last published frame into memory pp_playback
-     * owns when the seek starts, serve that until the first post-seek frame
-     * lands, and the picture behind the scrub OSD simply freezes. One copy per
-     * seek, not per frame — the steady state stays zero-copy.
-     */
-    uint8_t *hold_buf;
-    size_t   hold_cap;
-    int      hold_valid;        /* serve hold_buf from get_nv12           */
-    int      hold_planar;
-    int      hold_ten_bit;
-    int      hold_color_trc;
-    int      hold_color_space;
-    float    hold_sample_aspect;
-    void    *hold_dovi;         /* own copy of gl_dovi, or NULL */
-    uint32_t hold_dovi_cap;
-    int      hold_has_dovi;
-    int      hold_ypitch, hold_uvpitch, hold_upitch, hold_vpitch;
-    size_t   hold_uv_off, hold_u_off, hold_v_off;
-    uint32_t hold_cw, hold_ch, hold_dw, hold_dh;
+    /* One decoder writes outside the lock. The latest publication and
+     * the renderer's last acquisition may both still be in use. */
+    pp_surface surfaces[3];
+    int latest, acquired;
+    int gl_ready, hold_valid;
+    int64_t serial;
+    uint64_t generation;
+    uint64_t staged_bytes;
 
     void *lock;
     pp_playback_stats stats;
@@ -143,28 +126,9 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src);
 int pp_playback_has_display(const pp_playback *pb);
 
 /**
- * The ready frame's planes — normally borrowed from the decoder (no pixel
- * copy). During a seek's discard window these point at pp_playback's own
- * snapshot of the last published frame instead, so the picture holds still.
- * For an FFmpeg planar source `uv` is NULL and `u`/`v` are the chroma planes.
- */
-typedef struct pp_video_frame {
-    const uint8_t *y, *uv, *u, *v;
-    int      y_pitch, uv_pitch, u_pitch, v_pitch;   /* bytes (2x samples when ten_bit) */
-    uint32_t coded_w, coded_h;   /* padded luma plane = R8/R16 texture size */
-    uint32_t disp_w, disp_h;     /* valid (cropped) region              */
-    int      ready;
-    int      held;               /* 1 = the frozen mid-seek snapshot    */
-    int      ten_bit;            /* GL-5 (#81): planar 16-bit (yuv420p10le), sample as GL_R16 */
-    int      color_trc;
-    int      color_space;
-    float    sample_aspect;
-    const void *dovi;            /* evo_dovi_params for Dolby Vision P5, else NULL */
-} pp_video_frame;
-
-/**
  * Fill *f with the ready frame's planes under the display lock (a pointer/int
- * copy, no pixels). Returns 1 if ready, 0 otherwise.
+ * copy, no pixels). Valid until the single renderer acquires again or shuts down.
+ * Returns 1 if ready, 0 otherwise.
  */
 int pp_playback_get_video_frame(pp_playback *pb, pp_video_frame *f);
 

@@ -32,6 +32,7 @@ typedef int64_t (*pp_clock_source_fn)(void *user);
 
 typedef struct pp_clock {
     int started;
+    int master_valid; /* callback supplied a position for the last decision */
     int paused;
     uint64_t host_start_us;
     uint64_t pause_host_us;      /* host time when pause began */

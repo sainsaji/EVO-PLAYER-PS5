@@ -53,7 +53,6 @@ struct evo_vdec {
      * RPU as side data; converted per ring slot so it lives as long as the
      * borrowed planes do. */
     int              dovi_p5;
-    int              deint_noted;     /* #188: logged the first interlaced frame */
     int              dovi_map;        /* profile 7/8: per-shot peak only */
     evo_dovi_params  dovi[FFMPEG_FRAME_RING];
 
@@ -64,6 +63,11 @@ struct evo_vdec {
      * near-zero per-frame times. */
     evo_vdec_stats stats;
     uint64_t       pending_us;
+
+    /* #188: interlaced pictures become one picture per field. Created with
+     * the first one. `ended` is set by the NULL access unit. */
+    evo_deint     *deint;
+    int            ended;
 };
 
 /* ---------------------------------------------------------------------------
@@ -185,6 +189,7 @@ static int pp_map_avframe(const AVFrame *frame, pp_frame *out, int64_t pts_us)
     out->pts_us = pts_us;
     out->color_trc = (int)frame->color_trc;
     out->color_space = (int)frame->colorspace;
+    out->chroma_loc = (int)frame->chroma_location;
     if (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P) {
         out->format = PP_FRAME_YUV420P;
         out->planes[0] = frame->data[0];
@@ -342,6 +347,7 @@ int evo_vdec_send_ts(evo_vdec *v, const uint8_t *data, int size,
     if (!v)
         return -1;
     uint64_t t0 = vdec_now_us();
+    v->ended = !(data && size > 0);
     int r = vdec_send_inner(v, data, size, pts_us, dts_us);
     vdec_note(v, vdec_now_us() - t0, 0);
     v->stats.send_calls++;
@@ -390,12 +396,37 @@ static int vdec_send_inner(evo_vdec *v, const uint8_t *data, int size,
     return -1;
 }
 
+/* vdec_receive_inner() behind the deinterlacer. Progressive streams never
+ * reach it: their frames pass through without a copy. */
+static int vdec_receive_fields(evo_vdec *v, pp_frame *out)
+{
+    for (;;) {
+        if (evo_deint_active(v->deint) && evo_deint_pull(v->deint, out, 0))
+            return 1;
+        int r = vdec_receive_inner(v, out);
+        if (r == 0 && v->ended && evo_deint_active(v->deint) &&
+            (v->backend != EVO_VDEC_BACKEND_NATIVE || evo_vdec_native_drained(v->nat)))
+            return evo_deint_pull(v->deint, out, 1);
+        if (r != 1 || (!out->interlaced && !evo_deint_active(v->deint)))
+            return r;
+        if (!v->deint) {
+            v->deint = evo_deint_create();
+            evo_boot_log("vdec: interlaced %ux%u %s field first, deinterlacing at the field rate",
+                         out->width, out->height, out->interlaced == 2 ? "bottom" : "top");
+        }
+        if (evo_deint_push(v->deint, out) != 0) {
+            evo_deint_reset(v->deint);
+            return 1;
+        }
+    }
+}
+
 int evo_vdec_receive(evo_vdec *v, pp_frame *out)
 {
     if (!v || !out)
         return -1;
     uint64_t t0 = vdec_now_us();
-    int r = vdec_receive_inner(v, out);
+    int r = vdec_receive_fields(v, out);
     vdec_note(v, vdec_now_us() - t0, r > 0);
     if (r > 0) {
         /* Prefer explicit container geometry. A software frame can carry its
@@ -439,31 +470,9 @@ static int vdec_receive_inner(evo_vdec *v, pp_frame *out)
     else if (frame->pts != AV_NOPTS_VALUE)
         pts_us = frame->pts;
 
-    /* #188: an interlaced 8-bit 4:2:0 frame (1080i MPEG-2 / H.264 on IPTV and
-     * DVB) shows its two fields as a comb on motion. Rebuild the bottom field
-     * where it combs. The decoder may still hold the frame as a reference, so
-     * it is made writable (copied if shared) before it is changed. */
-    if ((frame->flags & AV_FRAME_FLAG_INTERLACED) &&
-        (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P ||
-         frame->format == AV_PIX_FMT_NV12) &&
-        av_frame_make_writable(frame) == 0) {
-        const int ch = (frame->height + 1) / 2;
-        evo_deint_plane(frame->data[0], frame->linesize[0], frame->width, frame->height, 1);
-        if (frame->format == AV_PIX_FMT_NV12) {
-            evo_deint_plane(frame->data[1], frame->linesize[1], frame->width & ~1, ch, 2);
-        } else {
-            const int cw = (frame->width + 1) / 2;
-            evo_deint_plane(frame->data[1], frame->linesize[1], cw, ch, 1);
-            evo_deint_plane(frame->data[2], frame->linesize[2], cw, ch, 1);
-        }
-        if (!v->deint_noted) {
-            v->deint_noted = 1;
-            evo_boot_log("vdec: interlaced %dx%d frames, deinterlacing (evo_deint)",
-                    frame->width, frame->height);
-        }
-    }
-
     if (pp_map_avframe(frame, out, pts_us) == 0) {
+        if (frame->flags & AV_FRAME_FLAG_INTERLACED)
+            out->interlaced = (frame->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST) ? 1 : 2;
         if (v->dovi_p5) {
             const AVFrameSideData *sd =
                 av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA);
@@ -500,6 +509,8 @@ void evo_vdec_flush(evo_vdec *v)
 {
     if (!v)
         return;
+    evo_deint_reset(v->deint);
+    v->ended = 0;
     v->pending_us = 0;   /* #8: don't charge pre-seek work to the next frame */
     if (v->backend == EVO_VDEC_BACKEND_NATIVE) {
         evo_vdec_native_flush(v->nat);
@@ -519,6 +530,7 @@ void evo_vdec_close(evo_vdec *v)
 {
     if (!v)
         return;
+    evo_deint_destroy(v->deint);
     if (v->backend == EVO_VDEC_BACKEND_NATIVE) {
         evo_vdec_native_close(v->nat);
         free(v);

@@ -9,6 +9,7 @@
 #include "pp_p95.h"
 #include "pp_playback.h"
 #include "evo_sdr_matrix.h"
+#include "evo_frame_slots.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -180,10 +181,23 @@ static void pp_publish_tests(void)
     TEST_ASSERT(!evo_sdr_use_709(AVCOL_SPC_UNSPECIFIED, 576) &&
                 evo_sdr_use_709(AVCOL_SPC_UNSPECIFIED, 720), "untagged fallback");
     TEST_ASSERT(pb.stats.sample_luma == 77 && pb.stats.frames_published == 1, "first luma byte sampled");
-    TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && vf.ready && !vf.held && vf.y == s_y && vf.uv == s_uv, "borrowed planes");
+    TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && vf.ready && !vf.held && vf.y != s_y && vf.uv != s_uv && vf.y[0] == 77, "owned planes");
     TEST_ASSERT(vf.coded_w == W && vf.coded_h == CH && vf.disp_w == W - 1 && vf.disp_h == H && vf.y_pitch == W &&
                 vf.color_trc == 16 && vf.color_space == AVCOL_SPC_BT709 && !vf.ten_bit, "sizes");
 
+    const int64_t first_serial = vf.serial;
+    for (int i = 0; i < 12; ++i) {
+        s_y[0] = (uint8_t)i;
+        TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && vf.y[0] == 77, "reader survives decoder wrap");
+    }
+    TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && vf.serial != first_serial &&
+                vf.y[0] == 11 && vf.pts_us == 0, "new publication at repeated zero");
+    f.strides[0] = W - 2;
+    TEST_ASSERT(pp_playback_push_frame(&pb, &f) == -4, "short pitch");
+    f.strides[0] = -W;
+    f.planes[0] = s_y + (H - 1) * W;
+    TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && pp_playback_get_video_frame(&pb, &vf) &&
+                vf.y[(H - 1) * W] == 11, "bottom-up luma");
     g_now = 40000;
     f = nv12(40000);
     TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && pb.display_pts_us == 40000 && pb.prev_pts_us == 0, "on time");
@@ -231,7 +245,7 @@ static void pp_publish_tests(void)
     f.planes[2] = s_v;
     g_now = 0;
     TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && pp_playback_get_video_frame(&pb, &vf), "10-bit planar");
-    TEST_ASSERT(vf.ten_bit && !vf.uv && vf.u == s_u && vf.v == s_v && vf.y_pitch == W * 2 && vf.u_pitch == W &&
+    TEST_ASSERT(vf.ten_bit && !vf.uv && vf.u && vf.u != s_u && vf.v && vf.v != s_v && vf.y_pitch == W * 2 && vf.u_pitch == W &&
                 vf.v_pitch == W && vf.coded_h == H + 2 && vf.disp_h == H + 1, "planar pitches");
 
     pp_playback_on_file_close(&pb);
@@ -271,7 +285,9 @@ static void pp_hold_tests(void)
     pp_playback_pause(&pb);
     TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && vf.held && vf.y != s_y && vf.uv && vf.uv != s_uv, "held copy");
     TEST_ASSERT(vf.color_space == AVCOL_SPC_BT709, "held frame keeps the matrix");
-    TEST_ASSERT(!memcmp(vf.y, s_y, (size_t)W * CH) && !memcmp(vf.uv, s_uv, (size_t)W * CH / 2), "same pixels");
+    for (unsigned row = 0; row < H; ++row)
+        TEST_ASSERT(!memcmp(vf.y + row * W, s_y + row * W, W - 1), "visible samples");
+    TEST_ASSERT(!memcmp(vf.uv, s_uv, (size_t)W * H / 2), "same chroma");
     TEST_ASSERT(vf.dovi && vf.dovi != rpu && !memcmp(vf.dovi, rpu, sizeof rpu), "RPU copied too");
     TEST_ASSERT(!pp_playback_get_interp_phase(&pb, &ph), "no interpolation while paused");
     memset(s_y, 0xEE, sizeof s_y);          /* the decoder reuses its slot */
@@ -291,7 +307,7 @@ static void pp_hold_tests(void)
     f = nv12(5000000);
     TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && !pb.seek_discarding && !pb.hold_valid, "first frame after the seek");
     TEST_ASSERT(pb.clock.started && pb.clock.media_start_pts_us == 5000000, "clock from the new position");
-    TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && !vf.held && vf.y == s_y, "live again");
+    TEST_ASSERT(pp_playback_get_video_frame(&pb, &vf) && !vf.held && vf.y != s_y, "live again");
     pp_playback_notify_seek_end(&pb, 1, 3, 10);
     TEST_ASSERT(pb.stats.seek_successes == 1, "success counted");
 
@@ -344,8 +360,123 @@ static void pp_stats_tests(void)
     TEST_PASS();
 }
 
+static void pp_native_tests(void)
+{
+    TEST_START("pp native: retain reader and GPU until independent retirement");
+    static _Alignas(256) uint8_t buffers[3][256 * CH * 3 / 2];
+    unsigned refs[3] = {0};
+    pp_playback pb;
+    pp_video_frame view;
+    pp_playback_init(&pb);
+    pp_playback_on_file_open(&pb);
+    pp_playback_set_clock_source(&pb, src_now, NULL);
+    g_now = 0;
+    for (int i = 0; i < 3; ++i) {
+        pp_frame f = nv12(0);
+        f.planes[0] = buffers[i];
+        f.planes[1] = buffers[i] + 256 * CH;
+        f.strides[0] = f.strides[1] = 256;
+        f.native_refs = &refs[i];
+        TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && refs[i] == 1, "retained");
+        if (!i) {
+            TEST_ASSERT(pp_playback_get_video_frame(&pb, &view) && view.y == buffers[0], "direct");
+            __atomic_add_fetch(view.native_refs, 1, __ATOMIC_RELAXED);
+        }
+    }
+    TEST_ASSERT(refs[0] == 2 && !refs[1] && refs[2] == 1 && !pb.staged_bytes, "only active leases");
+    TEST_ASSERT(pp_playback_get_video_frame(&pb, &view) && refs[0] == 1, "GPU still owns the old image");
+    __atomic_sub_fetch(&refs[0], 1, __ATOMIC_RELEASE);
+    pp_playback_notify_seek_begin(&pb, 1000);
+    pp_playback_notify_seek_begin(&pb, 2000);
+    pp_frame early = nv12(1500);
+    TEST_ASSERT(pp_playback_push_frame(&pb, &early) == 1 && refs[2] == 1, "latest seek wins");
+    pp_playback_shutdown(&pb);
+    TEST_ASSERT(!refs[0] && !refs[1] && !refs[2], "no leaked leases");
+    TEST_PASS();
+}
+
+/* A decoder that returns each picture `latency` submissions late, behind a
+ * four-picture reorder window and a renderer that keeps the shown picture and
+ * the one before it. Every surface carries the number of the picture last
+ * written to it, so an early reuse shows up as a wrong number.
+ * 1 = all pictures intact, 0 = ran out of surfaces, -1 = one was overwritten. */
+static int slots_replay(unsigned depth, unsigned latency, unsigned lost_every)
+{
+    evo_frame_slots s;
+    unsigned content[EVO_FRAME_SLOTS] = {0};
+    int pending[8], window[5], shown = -1, before = -1;
+    unsigned id_pending[8], id_window[5], id_shown = 0, id_before = 0;
+    unsigned np = 0, nw = 0;
+    memset(&s, 0, sizeof s);
+    for (unsigned pic = 1; pic <= 5000; ++pic) {
+        unsigned mask = 0;
+        for (unsigned i = 0; i < nw; ++i)
+            mask |= 1u << window[i];
+        const int idx = evo_frame_slots_take(&s, mask, depth);
+        if (idx < 0)
+            return 0;
+        content[idx] = pic;
+        for (unsigned i = 0; i < np; ++i)
+            if (content[pending[i]] != id_pending[i])
+                return -1;
+        for (unsigned i = 0; i < nw; ++i)
+            if (content[window[i]] != id_window[i])
+                return -1;
+        if ((shown >= 0 && content[shown] != id_shown) || (before >= 0 && content[before] != id_before))
+            return -1;
+        if (lost_every && pic % lost_every == 0)
+            continue;                       /* the decoder never returns it */
+        pending[np] = idx;
+        id_pending[np++] = pic;
+        if (np <= latency)
+            continue;
+        evo_frame_slots_returned(&s, pending[0]);
+        window[nw] = pending[0];
+        id_window[nw++] = id_pending[0];
+        memmove(pending, pending + 1, --np * sizeof pending[0]);
+        memmove(id_pending, id_pending + 1, np * sizeof id_pending[0]);
+        if (nw <= 4)
+            continue;
+        if (before >= 0)
+            __atomic_sub_fetch(&s.refs[before], 1, __ATOMIC_RELEASE);
+        before = shown;
+        id_before = id_shown;
+        shown = window[0];
+        id_shown = id_window[0];
+        __atomic_add_fetch(&s.refs[shown], 1, __ATOMIC_RELAXED);
+        memmove(window, window + 1, --nw * sizeof window[0]);
+        memmove(id_window, id_window + 1, nw * sizeof id_window[0]);
+    }
+    return 1;
+}
+
+static void frame_slot_tests(void)
+{
+    TEST_START("decoder surfaces: none reused while in flight, queued or shown");
+    TEST_ASSERT(slots_replay(4, 0, 0) == 1 && slots_replay(1, 0, 0) == 1, "returned in the same call");
+    TEST_ASSERT(slots_replay(4, 1, 0) == 1, "one surface kept");
+    for (unsigned latency = 2; latency < 4; ++latency)
+        TEST_ASSERT(slots_replay(4, latency, 0) == 0, "refuse rather than overwrite");
+    TEST_ASSERT(slots_replay(4, 0, 7) == 1, "a lost picture does not leak its surface");
+
+    evo_frame_slots s;
+    memset(&s, 0, sizeof s);
+    for (int i = 0; i < EVO_FRAME_SLOTS; ++i)
+        s.refs[i] = 1;
+    TEST_ASSERT(evo_frame_slots_take(&s, 0, 4) == -1 && evo_frame_slots_leased(&s), "refuse when all are leased");
+    s.refs[6] = 0;
+    TEST_ASSERT(evo_frame_slots_take(&s, 0, 4) == 6 && evo_frame_slots_take(&s, 0, 4) == -1, "pending is not free");
+    evo_frame_slots_reset(&s);
+    TEST_ASSERT(evo_frame_slots_take(&s, 1u << 6, 4) == -1 && evo_frame_slots_take(&s, 0, 4) == 6, "a reset ends it");
+    memset(s.refs, 0, sizeof s.refs);
+    TEST_ASSERT(!evo_frame_slots_leased(&s), "released");
+    TEST_PASS();
+}
+
 void test_cov_pp(void)
 {
+    frame_slot_tests();
+    pp_native_tests();
     pp_clock_tests();
     pp_clock_pause_tests();
     pp_publish_tests();

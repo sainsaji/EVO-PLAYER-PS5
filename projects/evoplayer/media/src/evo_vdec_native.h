@@ -88,6 +88,8 @@ int evo_vdec_native_send(evo_vdec_native *v, const uint8_t *data, int size,
 int evo_vdec_native_receive(evo_vdec_native *v, pp_frame *out);
 
 void evo_vdec_native_flush(evo_vdec_native *v);   /* seek: drop buffered state */
+/* 1 once the end-of-stream flush has returned every picture. */
+int  evo_vdec_native_drained(const evo_vdec_native *v);
 void evo_vdec_native_close(evo_vdec_native *v);
 
 #ifdef __cplusplus

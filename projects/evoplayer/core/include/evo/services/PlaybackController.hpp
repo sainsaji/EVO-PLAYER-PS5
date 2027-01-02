@@ -81,6 +81,7 @@ public:
     std::vector<AudioTrackInfo> getAudioTracks() const override;
     int  getActiveAudioStream() const override;
     bool switchAudioTrack(int streamIndex) override;
+    bool retryInSoftware() override;
 
     std::vector<VideoVariantInfo> getVideoVariants() const override;
     int  getActiveVideoStream() const override;
@@ -145,6 +146,7 @@ private:
     /* Stream the next open() should pick, or -1 for "first decodable". Set
      * only across a switchAudioTrack() reopen and cleared by startPlayback. */
     int m_requestedAudioStream = -1;
+    bool reopenHere(int audioStream);
 
     /* The video quality the user pinned in the Quality & Audio picker, and the
      * URL it was pinned for. Unlike m_requestedAudioStream this outlives one

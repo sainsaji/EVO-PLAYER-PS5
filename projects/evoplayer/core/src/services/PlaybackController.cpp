@@ -732,6 +732,7 @@ void PlaybackController::stopPlayback() {
         evo_sweep_file_end(g_vdec, &ps);
     }
 
+    pp_playback_on_file_close(&g_pp_pb);
     if (g_vdec) {
         evo_vdec_close(g_vdec);
         g_vdec = nullptr;
@@ -799,7 +800,6 @@ void PlaybackController::stopPlayback() {
     /* Don't let the next file's scrub previews reuse this file's demuxer. */
     prospero_thumbnail_close_context();
 
-    pp_playback_on_file_close(&g_pp_pb);
     pp_playback_log_stats(&g_pp_pb);
     evo_log_alloc_state("stop");
 }
@@ -1332,20 +1332,11 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
 
         evo_vdec_open_params vp;
         std::memset(&vp, 0, sizeof(vp));
-        /* Settings -> VIDEO DECODER. It was never read here - this always
-         * resolved AUTO, so choosing SOFTWARE still decoded on the hardware.
-         * The two enums order their values differently; map, don't cast. */
-        evo_vdec_pref pref = EVO_VDEC_PREF_AUTO;
-        if (ISettingsService *settings = Application::getInstance().getSettingsService()) {
-            switch (settings->getVideoDecoderPreference()) {
-                case DecoderPreference::FFmpegSoftware: pref = EVO_VDEC_PREF_FFMPEG; break;
-                case DecoderPreference::NativeHardware: pref = EVO_VDEC_PREF_NATIVE; break;
-                default:                                pref = EVO_VDEC_PREF_AUTO;   break;
-            }
-        }
+        /* Legacy preferences remain serialized for downgrades. Resolve
+         * from the input codec and native capabilities on every open. */
         vp.backend = g_vdec_force_ffmpeg
                          ? EVO_VDEC_BACKEND_FFMPEG
-                         : evo_vdec_pref_resolve(pref, vStream->codecpar->codec_id);
+                         : evo_vdec_pref_resolve(EVO_VDEC_PREF_AUTO, vStream->codecpar->codec_id);
         vp.codec_id = vStream->codecpar->codec_id;
         vp.width = vStream->codecpar->width;
         vp.height = vStream->codecpar->height;
@@ -1860,9 +1851,7 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
     {
         const bool network_source =
             filePath.rfind("http://", 0) == 0 || filePath.rfind("https://", 0) == 0;
-        double ringSeconds = kRingReadAheadSeconds;
-        if (ISettingsService *settings = Application::getInstance().getSettingsService())
-            ringSeconds = getNetworkBufferSeconds(settings->getNetworkBuffer());
+        const double ringSeconds = kRingReadAheadSeconds;
         sizeReadAhead(network_source, play_fmt, video_stream_index, video_fps, ringSeconds);
         pb_prebuffer_hold   = network_source ? 1 : 0;
         pb_rebuffer_enabled = network_source ? 1 : 0;
@@ -2512,7 +2501,22 @@ int PlaybackController::getActiveAudioStream() const {
 bool PlaybackController::switchAudioTrack(int streamIndex) {
     if (m_currentFilePath.empty() || streamIndex < 0) return false;
     if (streamIndex == audio_stream_index) return true;
+    return reopenHere(streamIndex);
+}
 
+bool PlaybackController::retryInSoftware() {
+    if (m_currentFilePath.empty() || evo_vdec_native_hung() ||
+        evo_vdec_active(g_vdec) != EVO_VDEC_BACKEND_NATIVE)
+        return false;
+    evo_boot_log("playback: the hardware decoder refused this video, reopening in software");
+    g_vdec_force_ffmpeg = 1;
+    const bool ok = reopenHere(audio_stream_index);
+    g_vdec_force_ffmpeg = 0;
+    return ok;
+}
+
+/* Open the current media again at the current position. */
+bool PlaybackController::reopenHere(int streamIndex) {
     /*
      * Resume where the picture is, not where the file started: getPositionSeconds()
      * already folds in the resume base, and startPlayback() seeks to whatever it

@@ -54,8 +54,8 @@
  * misbehaves, build with -DEVO_VDEC_NATIVE_DECODE_ORDER=1 and a deeper
  * -DEVO_VDEC_REORDER_DEPTH.
  */
-#include "evo_deint.h"
 #include "evo_vdec_native.h"
+#include "evo_frame_slots.h"
 #include "evo_boot_log.h"
 
 #ifdef EVO_APP_MODULE
@@ -134,15 +134,7 @@ extern int      sceKernelConfiguredFlexibleMemorySize(size_t *);
  * roughly one open-GOP leading run, and far below the playback layer's own
  * 16-failure streak so a stream that cannot be decoded at all still ends. */
 #define POST_FLUSH_ERR_TOLERANCE    32
-/*
- * Output/detile frame ring. These are targets handed to sceVideodec2Decode and
- * consumed immediately - ro_harvest copies out of them - while the decoder
- * keeps its real DPB internally in GpuMemory. The ring only has to stay ahead
- * of the input queue (4) and the reorder window (RO_SLOTS = 5), so 12 slots of
- * a full 4K frame each (~12 MiB) was ~50 MB per decoder of margin nobody was
- * using. 8 keeps three spare slots beyond the deepest consumer.
- */
-#define FRAME_POOL_SLOTS            8
+#define FRAME_POOL_SLOTS            EVO_FRAME_SLOTS   /* see evo_frame_slots.h */
 
 #ifndef EVO_VDEC_REORDER_DEPTH
 #define EVO_VDEC_REORDER_DEPTH      4
@@ -539,6 +531,7 @@ struct dec_slot {
     void    *input_mem;     int64_t input_start;   size_t input_pool;
     void    *frame_mem;     int64_t frame_start;   size_t frame_pool;
     size_t   frame_size;
+    evo_frame_slots frames;
     uint32_t max_w, max_h;
     uint32_t boot_w, boot_h;
     /* What the decoder was created with, so a seek can build it afresh on
@@ -960,6 +953,7 @@ struct nat_slot {
                                /*     realloc or free it                     */
     int      nv12;              /* 1 = data is straight NV12 (GL video path)  */
     int      is_10bit;          /* 1 = P010 format (10-bit NV12)              */
+    int      interlaced;        /* as pp_frame.interlaced                     */
     int64_t  pts;
     uint32_t w, h;              /* display size                             */
     uint32_t coded_h;           /* MB-padded luma rows (UV starts here)      */
@@ -994,6 +988,8 @@ struct evo_vdec_native {
     int      first_err_logged;
     int      first_pic_err_logged;
     int      color_space;
+    int      chroma_loc;
+    int      drained;          /* the end-of-stream flush returned everything */
     int      color_trc;     /* AVColorTransferCharacteristic from demuxer */
 
     /*
@@ -1135,20 +1131,6 @@ static void ro_reset(evo_vdec_native *n)
     n->ro_count = 0;
 }
 
-/* An interlaced H.264 picture (broadcast 1080i) comes out as its two fields
- * woven into one frame (picture_count == 2): two moments on alternate lines,
- * which shows as a comb on motion. evo_deint rebuilds the bottom field where it
- * combs and keeps still areas sharp (#188); this used to blend every line with
- * the one under it, which halved the vertical detail everywhere. In place, on
- * the decoder's own copy; 8-bit NV12 only. */
-static void blend_fields(const SceVideodec2OutputInfo *out, uint32_t pitch)
-{
-    uint8_t *luma = (uint8_t *)out->buffer;
-    evo_deint_plane(luma, (int)pitch, (int)out->width, (int)out->height, 1);
-    evo_deint_plane(luma + (size_t)pitch * out->height, (int)pitch, (int)out->width,
-                    (int)((out->height + 1u) / 2u), 2);
-}
-
 static void ro_harvest(evo_vdec_native *n, const SceVideodec2OutputInfo *out)
 {
     struct nat_slot *s = NULL;
@@ -1167,8 +1149,8 @@ static void ro_harvest(evo_vdec_native *n, const SceVideodec2OutputInfo *out)
         is_10bit = (n->desc->idx == NAT_HEVC10 || n->desc->idx == NAT_VP92);
     s->is_10bit = is_10bit;
 
-    if (out->picture_count == 2 && !is_10bit)
-        blend_fields(out, out->pitch_bytes ? out->pitch_bytes : out->pitch);
+    /* A picture made of two fields. The console gives no parity. */
+    s->interlaced = out->picture_count == 2;
 
     uint32_t cw = out->pitch_bytes ? out->pitch_bytes : out->pitch;
     if (is_10bit && cw < out->pitch * 2u)
@@ -1186,14 +1168,8 @@ static void ro_harvest(evo_vdec_native *n, const SceVideodec2OutputInfo *out)
     const size_t need = y_sz + 2u * c_sz;
 
     if (n->nv12_out || is_10bit) {
-        /* NV12 path: the decoder already laid out contiguous NV12 (Y then the
-         * interleaved UV plane) in the frame-pool slot it just wrote. Borrow
-         * that pointer instead of copying it into an owned buffer - the reorder
-         * window (<= RO_SLOTS frames) is far shorter than the FRAME_POOL_SLOTS
-         * cycle before the decoder reuses the slot, so it stays valid until the
-         * present consumes it. Saves ~62 MiB of heap (RO_SLOTS owned frames)
-         * and a ~12 MiB/frame memcpy - both matter at 4K under the fake-signed
-         * flexible-memory ceiling. The GL video shader samples NV12 directly. */
+        /* The decoder skips outstanding reorder entries and presentation
+         * leases when selecting its next output surface. */
         s->data     = (uint8_t *)out->buffer;
         s->borrowed = 1;
         s->nv12     = 1;
@@ -1317,6 +1293,35 @@ static int drop_undecodable_leading(evo_vdec_native *n, const uint8_t *au, int s
     return 0;
 }
 
+static int frame_index(const evo_vdec_native *n, const void *data)
+{
+    /* The picture may start past the beginning of its surface. */
+    const uintptr_t base = (uintptr_t)n->frame_mem, at = (uintptr_t)data;
+    if (!n->frame_size || at < base || at - base >= n->frame_size * FRAME_POOL_SLOTS)
+        return -1;
+    return (int)((at - base) / n->frame_size);
+}
+
+static int take_frame_slot(evo_vdec_native *n)
+{
+    unsigned reorder = 0;
+    for (int i = 0; i < RO_SLOTS; ++i) {
+        int idx = n->ro[i].used && n->ro[i].borrowed ? frame_index(n, n->ro[i].data) : -1;
+        if (idx >= 0)
+            reorder |= 1u << idx;
+    }
+    /* A lease the renderer is about to drop is worth a short wait: refusing
+     * the submission would lose a reference picture. */
+    for (int wait = 0; wait < 100; ++wait) {
+        int idx = evo_frame_slots_take(&n->slot->frames, reorder, n->slot->cfg.pipeline_depth);
+        if (idx >= 0)
+            return idx;
+        usleep(1000);
+    }
+    note("EVO vdec native: no free output surface (reorder mask 0x%x)", reorder);
+    return -1;
+}
+
 /* `present` == 0 for a VP9 hidden (alt-ref / show_frame=0) coded frame: the
  * decoder still needs it for reference, but its output must not be paired to a
  * PTS or handed to the presenter (research repo, packetization.cpp). Always 1
@@ -1333,7 +1338,9 @@ static int decode_one(evo_vdec_native *n, const uint8_t *au, int au_size,
         return 0;
 
     unsigned islot = n->au_ring % PIPELINE_BUFFER_COUNT;
-    unsigned fslot = n->au_ring % FRAME_POOL_SLOTS;
+    int fslot = take_frame_slot(n);
+    if (fslot < 0)
+        return -1;
     n->au_ring++;
 
     uint8_t *slot_mem = n->input_mem + (size_t)islot * INPUT_SLOT_BYTES;
@@ -1388,6 +1395,10 @@ static int decode_one(evo_vdec_native *n, const uint8_t *au, int au_size,
     int rc = sceVideodec2Decode(n->dec, &in, &fb, &out);
     nwd_leave();
     n->dec_calls++;
+    if (!fb.accepted)
+        evo_frame_slots_returned(&n->slot->frames, fslot);
+    if (rc == 0 && out.valid)
+        evo_frame_slots_returned(&n->slot->frames, frame_index(n, out.buffer));
     if (irap)
         n->need_irap = rc != 0;   /* refused: hold its dependents (see above) */
     if (rc != 0)
@@ -1458,10 +1469,15 @@ static int decode_one(evo_vdec_native *n, const uint8_t *au, int au_size,
     return 0;
 }
 
+/* Collect the pictures the decoder still holds after the last access unit.
+ * Stops while the reorder window is full or every surface is in use; the next
+ * receive() goes on. `drained` is set when the decoder has nothing left. */
 static void drain_decoder(evo_vdec_native *n)
 {
-    for (int guard = 0; guard < 64; guard++) {
-        unsigned slot = n->au_ring % FRAME_POOL_SLOTS;
+    while (!n->drained && n->ro_count < RO_SLOTS) {
+        int slot = take_frame_slot(n);
+        if (slot < 0)
+            break;
         n->au_ring++;
 
         SceVideodec2FrameBuffer fb;
@@ -1476,13 +1492,14 @@ static void drain_decoder(evo_vdec_native *n)
         nwd_enter("Flush", NWD_DECODE_MS);
         int frc = sceVideodec2Flush(n->dec, &fb, &out);
         nwd_leave();
-        if (frc != 0)
+        if (!fb.accepted)
+            evo_frame_slots_returned(&n->slot->frames, slot);
+        if (frc != 0 || !(out.valid && out.picture_count)) {
+            n->drained = 1;
             break;
-        if (!(out.valid && out.picture_count))
-            break;
+        }
+        evo_frame_slots_returned(&n->slot->frames, frame_index(n, out.buffer));
         ro_harvest(n, &out);
-        if (n->ro_count >= RO_SLOTS - 1)
-            break;
     }
 }
 
@@ -1577,6 +1594,13 @@ evo_vdec_native *evo_vdec_native_open(const evo_vdec_open_params *p)
         return NULL;
     }
 
+    /* Interlaced AVC: every access unit is refused with 0x811d0303 (MBAFF, FW
+     * 13.60, 2027-01-02). The FFmpeg path decodes it and deinterlaces. */
+    if (par->codec_id == AV_CODEC_ID_H264 && par->field_order > AV_FIELD_PROGRESSIVE) {
+        note("EVO vdec native: interlaced AVC -> FFmpeg");
+        return NULL;
+    }
+
     struct dec_slot *slot = &g_dec[d->idx];
     if (slot->owned) {
         note("EVO vdec native: %s slot already in use -> FFmpeg", d->tag);
@@ -1659,6 +1683,7 @@ evo_vdec_native *evo_vdec_native_open(const evo_vdec_open_params *p)
     n->disp_w     = par->width  > 0 ? (uint32_t)par->width  : 0;
     n->disp_h     = par->height > 0 ? (uint32_t)par->height : 0;
     n->color_space = (int)par->color_space;
+    n->chroma_loc = (int)par->chroma_location;
     n->color_trc  = (int)par->color_trc;
     /* Dolby Vision Profile 5: no HDR10 base layer, so the picture is only
      * right through the RPU. Its output is BT.2020 PQ, so the rest of EVO
@@ -1738,6 +1763,7 @@ evo_vdec_native *evo_vdec_native_open(const evo_vdec_open_params *p)
     }
 
     slot->owned = 1;             /* released by evo_vdec_native_close() */
+    evo_frame_slots_reset(&slot->frames);
     nwd_enter("Reset", NWD_RESET_MS);
     sceVideodec2Reset(n->dec);   /* fresh state for this stream */
     nwd_leave();
@@ -1771,8 +1797,9 @@ int evo_vdec_native_send(evo_vdec_native *v, const uint8_t *data, int size,
                 if (dr < 0) break;
             }
         }
-        drain_decoder(v);
         v->flushing = 1;
+        v->drained = 0;
+        drain_decoder(v);
         return 0;
     }
 
@@ -1810,7 +1837,10 @@ int evo_vdec_native_receive(evo_vdec_native *v, pp_frame *out)
     if (!v || !out || v->fatal)
         return -1;
 
-    int threshold = v->flushing ? 0 : EVO_VDEC_REORDER_DEPTH;
+    /* Keep the reorder window full until the decoder is empty. */
+    if (v->flushing)
+        drain_decoder(v);
+    int threshold = v->flushing && v->drained ? 0 : EVO_VDEC_REORDER_DEPTH;
     if (v->ro_count <= threshold)
         return 0;
 
@@ -1840,17 +1870,29 @@ int evo_vdec_native_receive(evo_vdec_native *v, pp_frame *out)
     out->strides[0]   = (int)best->y_stride;
     out->strides[1]   = (int)best->c_stride;
     out->strides[2]   = (int)best->c_stride;
+    if (best->borrowed) {
+        int idx = frame_index(v, best->data);
+        if (idx >= 0)
+            out->native_refs = &v->slot->frames.refs[idx];
+    }
     out->pts_us       = best->pts;
     out->color_space  = v->color_space;
+    out->chroma_loc   = v->chroma_loc;
+    out->interlaced   = best->interlaced;
     out->color_trc    = v->color_trc;
     if (v->dovi) {
         out->dovi      = dovi_for_pts(v, best->pts);
-        out->dovi_size = sizeof(evo_dovi_params);
+        out->dovi_size = out->dovi ? sizeof(evo_dovi_params) : 0;
     }
 
     best->used = 0;
     v->ro_count--;
     return 1;
+}
+
+int evo_vdec_native_drained(const evo_vdec_native *v)
+{
+    return !v || v->drained;
 }
 
 void evo_vdec_native_flush(evo_vdec_native *v)   /* seek */
@@ -1868,6 +1910,7 @@ void evo_vdec_native_flush(evo_vdec_native *v)   /* seek */
             v->dovi_ring[i].valid = 0;
     }
     v->flushing       = 0;
+    v->drained        = 0;
     v->fatal          = 0;
     v->first_err_logged = 0;
     v->first_pic_err_logged = 0;
@@ -1910,6 +1953,8 @@ void evo_vdec_native_flush(evo_vdec_native *v)   /* seek */
         else
             { nwd_enter("Reset (seek)", NWD_RESET_MS); sceVideodec2Reset(v->dec); nwd_leave(); }
         v->need_irap = 0;
+        if (v->slot)
+            evo_frame_slots_reset(&v->slot->frames);
         if (!v->bsf && v->annexb_extradata && v->annexb_extradata_size > 0)
             decode_one(v, v->annexb_extradata, v->annexb_extradata_size, INT64_MIN, 0);
     }
@@ -1940,6 +1985,10 @@ void evo_vdec_native_close(evo_vdec_native *v)
 
     if (v->slot) {
         struct dec_slot *slot = v->slot;
+        if (evo_frame_slots_leased(&slot->frames)) {
+            note("EVO vdec native: outstanding display lease, retaining decoder pool");
+            return;
+        }
         if (slot->boot_w > 0 && slot->boot_h > 0 &&
             (slot->max_w > slot->boot_w || slot->max_h > slot->boot_h)) {
             size_t flex_before = 0, flex_after = 0;
@@ -1997,6 +2046,7 @@ int evo_vdec_native_send(evo_vdec_native *v, const uint8_t *d, int s, int64_t p)
 { (void)v; (void)d; (void)s; (void)p; return -1; }
 int evo_vdec_native_receive(evo_vdec_native *v, pp_frame *o) { (void)v; (void)o; return -1; }
 void evo_vdec_native_flush(evo_vdec_native *v) { (void)v; }
+int  evo_vdec_native_drained(const evo_vdec_native *v) { (void)v; return 1; }
 void evo_vdec_native_close(evo_vdec_native *v) { (void)v; }
 int evo_vdec_native_hung(void) { return 0; }
 

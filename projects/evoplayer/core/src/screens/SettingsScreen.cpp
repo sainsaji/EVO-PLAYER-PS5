@@ -254,9 +254,7 @@ const PreviewSpec kPreviews[] = {
 
 const SettingKey kVideoKeys[] = {
     SettingKey::DefaultAspect, SettingKey::ResumePlayback, SettingKey::SkipSegments,
-    SettingKey::AutoPlayNext, SettingKey::VideoDecoder,
-    SettingKey::Upscaling, SettingKey::AiNetwork, SettingKey::AiRestore, SettingKey::RefreshRate,
-    SettingKey::HdrOutput, SettingKey::HdrPeak, SettingKey::NetworkBuffer,
+    SettingKey::AutoPlayNext,
 };
 const SettingKey kAudioKeys[] = {
     SettingKey::VolumeBoost, SettingKey::AudioDelay,
@@ -287,7 +285,6 @@ const SettingKey kSystemKeys[] = {
  * nobody turns one on expecting a shipped feature, and they default to off.
  */
 const SettingKey kExperimentalKeys[] = {
-    SettingKey::MotionSmoothing, SettingKey::MatchVideoRate, SettingKey::DeepBlacks,
     SettingKey::WebBrowser,
 };
 
@@ -309,7 +306,7 @@ constexpr SectionSpec makeSection(const char* title, const char* subtitle, const
 
 /* Order here is the sidebar order in settings.rml (sb-0 .. sb-4). */
 const SectionSpec kSections[] = {
-    makeSection("Video & Display", "DECODER, UPSCALING, 120 HZ & HDR",
+    makeSection("Video & Display", "ASPECT, RESUME & EPISODES",
                 "SettingsPlaybackScreen", ScreenId::SettingsPlayback, kVideoKeys),
     makeSection("Audio", "OUTPUT CHANNELS, SPEAKERS & SOUNDS",
                 "SettingsAudioScreen", ScreenId::SettingsAudio, kAudioKeys),

@@ -22,13 +22,6 @@ its real effect (#158). A row can be disabled by another setting, and then says 
 | **Video & Display** | Default aspect ratio | Fit, Fill, Stretch |
 | | Resume playback | on, off |
 | | Skip intros & credits | Off, Ask, Auto. Off never offers a skip. Ask shows a Skip button during an intro or credits and Triangle presses it. Auto skips by itself once and says so. |
-| | Video decoder | Auto, Hardware (`sceVideodec2`), Software (FFmpeg) ([../hardware/video-decode.md](../hardware/video-decode.md)) |
-| | Upscaling | Off, Sharp (FSR 1), AI (Anime4K) ([../hardware/upscaler.md](../hardware/upscaler.md)) |
-| | AI network | Auto, Standard, Large, Maximum (Pro). Only used when Upscaling is AI |
-| | 120 Hz output | Off, Always, Playback only. Disabled when the display or HDMI sink lacks 120 Hz. The TV goes black briefly at each switch |
-| | HDR output | Auto (HDR10 for HDR video), Off (tone-map to SDR) |
-| | HDR peak | Off (the TV tone-maps), 800, 1000, 1500, 2000, 3000 nits. On a HDR10 output, fits Dolby Vision shot by shot from its L1 metadata and HDR10 from MaxCLL to that peak ([../hardware/video-decode.md](../hardware/video-decode.md#hdr-peak-mapping)) |
-| | Network buffer | 30 s, 1 min, 2 min, 5 min. Sized when a network file opens, so it applies from the next file; high-bitrate files get less than you pick |
 | **Audio** | Volume boost | Off, +50, +100, +200, +300 % ([../hardware/audio.md](../hardware/audio.md)) |
 | | Audio delay | 0, in 50 ms steps from -500 to +500 ms. When it is not 0 the player shows it beside the audio track (`Audio: ...  -  Delay +150 ms`) |
 | | Output channels | Auto, Stereo (downmix 5.1/7.1) |
@@ -62,9 +55,9 @@ its real effect (#158). A row can be disabled by another setting, and then says 
 | | Memory | shows Standard or Pro memory mode ([../hardware/memory-budget.md](../hardware/memory-budget.md)) |
 | | Software update | action: check, download, verify, install ([../build/release.md](../build/release.md#in-app-update)) |
 | | Quit EVO | action: releases everything; close from the switcher |
-| **Experimental** (unfinished, default off) | Motion smoothing | Off, Low, High ([../hardware/motion-smoothing.md](../hardware/motion-smoothing.md)) |
-| | Match video frame rate | off, on ([../hardware/refresh-rate-modes.md](../hardware/refresh-rate-modes.md)) |
-| | Deep blacks | Off, Low, High (pulls raised shadows to true black on OLED) |
+
+> Decoder, upscaling, refresh rate, HDR output and read-ahead have no rows: each
+> file picks them ([../build/video-presentation.md](../build/video-presentation.md)). Their lines stay in the settings file, so an older build still reads them.
 
 Defaults: the first listed choice, except Default font style (Rounded, the second), Subtitle size (Medium, the second) and Skip intros & credits (Ask, the second); Phone & log port defaults to 9780; toggles that default on are Resume playback, Auto subtitles, Navigation sounds, Controller lightbar, Folders first and Ask which live stream. Everything in Experimental, Audio passthrough and the Debug overlay defaults off. Upscaling defaults to Sharp. A fresh install uses the MIDNIGHT theme.
 
