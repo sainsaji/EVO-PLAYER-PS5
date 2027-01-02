@@ -204,6 +204,123 @@ void evo_plugin_events_app_started(const char *evo_version);
 typedef int (*evo_plugin_notify_fn)(const char *kind, const char *fn, const char *args_json);
 void evo_plugin_events_set_sink_for_test(evo_plugin_notify_fn fn);
 
+/* Queues fn(args) with a result on every running plugin that declares `kind`;
+ * cb runs once per queued call (main thread). Returns how many were queued. */
+int  evo_plugins_call_kind(const char *kind, const char *fn, const char *args_json,
+                           evo_plugin_result_cb cb, void *user);
+
+/* #400 Marketplace. reload: (re)read <root>/<id>/ after an install or update
+ * and start it if its switch is on (0, or -1 with err). forget: stop and hide
+ * a plugin whose folder was deleted. Main thread. */
+int  evo_plugins_reload(const char *id, char *err, size_t errcap);
+int  evo_plugins_forget(const char *id);
+/* The plugins folder and the EVO version the registry checks against. */
+const char *evo_plugins_root(void);
+const char *evo_plugins_evo_version(void);
+
+/* 1 if plugin `id`'s manifest lets it reach `url` (for URLs a plugin hands
+ * EVO to fetch, e.g. a subtitle download). */
+int  evo_plugins_url_allowed(const char *id, const char *url);
+
+/* Running plugins that declare `kind`: ids and names (either may be NULL).
+ * Returns how many, up to max. Any thread. */
+int  evo_plugins_list_kind(const char *kind, char ids[][EVO_PLUGIN_ID_MAX], char names[][64], int max);
+
+/* For worker threads that may block (subtitle search, downloads): queue a
+ * call, then wait for its result. Never wait on the main thread: results are
+ * delivered there, in evo_plugins_poll(). call_async returns NULL when the
+ * plugin is not running; pending_wait always frees p, returns 1 with a
+ * malloc'd *out_json on success, 0 with err on failure or timeout. */
+typedef struct evo_plugin_pending evo_plugin_pending_t;
+evo_plugin_pending_t *evo_plugins_call_async(const char *id, const char *fn, const char *args_json);
+int  evo_plugins_pending_wait(evo_plugin_pending_t *p, int timeout_ms, char **out_json, char *err, int errcap);
+
+/* A path or URL safe to hand a plugin: no user:password@, no ?query or #. */
+void evo_plugin_safe_path(const char *in, char *out, size_t cap);
+
+/* #398 subtitles kind (evo_plugin_subs.c): search(media) -> candidates,
+ * download(candidate) -> subtitle text or {url}. */
+typedef struct evo_plugin_sub_cand {
+    char  label[64];               /* label | name | release | title */
+    char  lang[16];                /* lang | language */
+    char  detail[64];              /* detail | info, optional */
+    char *cand_json;               /* the whole candidate, handed back to download(); malloc'd */
+} evo_plugin_sub_cand_t;
+/* The media table for search(): title, query, year, season, episode, file,
+ * path (safe), moviehash (OpenSubtitles hash, "" when unknown). malloc'd. */
+char *evo_plugin_subs_media_json(const char *title, const char *query, int year, int season,
+                                 int episode, const char *path, const char *moviehash);
+/* A search() result -> candidates (rows without a label are dropped). */
+int  evo_plugin_subs_parse(const char *json, evo_plugin_sub_cand_t *out, int max);
+/* A download() result: 1 = subtitle text in *text (malloc'd), 2 = a http(s)
+ * URL for EVO to fetch (zip / gz / srt), 0 = nothing usable. */
+int  evo_plugin_subs_download_parse(const char *json, char **text, size_t *len, char *url, size_t urlcap);
+
+/* #398 playback kind (evo_plugin_playback.c). */
+typedef struct evo_plugin_action {
+    char id[64];
+    char label[96];
+    char detail[96];
+} evo_plugin_action_t;
+/* An actions() result -> menu rows (rows without id or label are dropped). */
+int  evo_plugin_actions_parse(const char *json, evo_plugin_action_t *out, int max);
+/* Player commands an action() or on_tick() may return:
+ * {pause = bool, stop = true, seek = sec, seek_by = sec, next = true, previous = true}. */
+typedef struct evo_plugin_cmds {
+    int    set_pause, pause;
+    int    stop, next, previous;
+    int    set_seek, set_seek_by;
+    double seek, seek_by;
+} evo_plugin_cmds_t;
+/* 1 when the result holds at least one command. */
+int  evo_plugin_cmds_parse(const char *json, evo_plugin_cmds_t *c);
+/* The media table of the file playing now (the watcher's view), malloc'd
+ * JSON; NULL when nothing plays. */
+char *evo_plugin_media_json_now(void);
+
+/* #398 metadata kind (evo_plugin_meta.c): lookup(media) for a file that is
+ * not a media-server item; the first useful answer wins. Main thread. */
+typedef struct evo_plugin_meta {
+    char title[192];               /* what the player shows: "Frieren: Beyond Journey's End" */
+    char show[128];                /* the series, for an episode */
+    int  year, season, episode;    /* 0 = unknown */
+    char plot[512];
+    char imdb[24];                 /* "tt0111161" */
+    char poster[384], backdrop[384];
+} evo_plugin_meta_t;
+/* A lookup() result -> m. 1 when it has a title or show. */
+int  evo_plugin_meta_parse(const char *json, evo_plugin_meta_t *m);
+/* Asks the metadata plugins; returns how many were asked. */
+int  evo_plugin_meta_begin(const char *media_json);
+void evo_plugin_meta_clear(void);
+/* 1 with *out when the current file has an answer; *gen changes with it. */
+int  evo_plugin_meta_get(evo_plugin_meta_t *out, unsigned *gen);
+
+/* #398 skip kind (evo_plugin_skip.c). The watcher asks every `skip` plugin for
+ * markers(media) once a file's duration is known; the answers are merged into
+ * one list for that file, which the player reads next to the server's and the
+ * chapters' (#219). Main thread. */
+typedef struct evo_plugin_skip_mark {
+    int    kind;                   /* 1 intro (also recap), 2 credits: evo_segment_kind_t */
+    double start_sec;
+    double end_sec;                /* 1e9 = to the end when the duration is unknown */
+} evo_plugin_skip_mark_t;
+#define EVO_PLUGIN_SKIP_MAX 16
+/* A markers() result (JSON array of {kind, start, stop}) -> marks. Drops what
+ * it cannot read; returns how many it kept. */
+int  evo_plugin_skip_parse(const char *json, double duration, evo_plugin_skip_mark_t *out, int max);
+/* New file: forgets the old marks, asks the plugins (media_json = the media table). */
+void evo_plugin_skip_begin(const char *media_json, double duration);
+/* No file: forgets the marks; late answers are dropped. */
+void evo_plugin_skip_clear(void);
+/* The current file's marks; *gen changes whenever the list does. */
+int  evo_plugin_skip_get(evo_plugin_skip_mark_t *out, int max, unsigned *gen);
+/* Host tests: where the asks go instead of evo_plugins_call_kind(); NULL restores it. */
+typedef int (*evo_plugin_call_kind_fn)(const char *kind, const char *fn, const char *args_json,
+                                       evo_plugin_result_cb cb, void *user);
+void evo_plugin_skip_set_sink_for_test(evo_plugin_call_kind_fn fn);
+void evo_plugin_meta_set_sink_for_test(evo_plugin_call_kind_fn fn);
+
 /* Registers an embedded plugin; call before evo_plugins_init(). The strings
  * must outlive the registry (string literals). */
 int  evo_plugins_add_builtin(const char *manifest_json, const char *main_lua,

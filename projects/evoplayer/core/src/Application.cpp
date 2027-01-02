@@ -6,6 +6,9 @@
 #include "evo/screens/SubtitlePickerScreen.hpp"
 #include "evo/screens/AudioTrackPickerScreen.hpp"
 #include "evo/screens/ChapterPickerScreen.hpp"
+#include "evo/screens/PlayerMenuScreen.hpp"
+#include "evo/screens/PluginMarketScreen.hpp"
+#include "evo/screens/PluginOptionsScreen.hpp"
 #include "evo/screens/SubtitleFileScreen.hpp"
 #include "evo/screens/TextReaderScreen.hpp"
 #include "evo/screens/MediaInfoScreen.hpp"
@@ -82,6 +85,7 @@ extern "C" int perf_render_fps;
  * includes it now. */
 #include "evo_provider.h"
 #include "evo_plugin.h"
+#include "evo_plugin_source.h"
 #include "evo_provider_bundle.h"
 /* For the provider host's teardown ordering in shutdown(); the C entry points
  * live beside the class that implements them. */
@@ -559,6 +563,9 @@ bool Application::initScreens() {
     m_screenManager->registerScreen(std::make_unique<SubtitlePickerScreen>());
     m_screenManager->registerScreen(std::make_unique<AudioTrackPickerScreen>());
     m_screenManager->registerScreen(std::make_unique<ChapterPickerScreen>());
+    m_screenManager->registerScreen(std::make_unique<PlayerMenuScreen>());
+    m_screenManager->registerScreen(std::make_unique<PluginMarketScreen>());
+    m_screenManager->registerScreen(std::make_unique<PluginOptionsScreen>());
     m_screenManager->registerScreen(std::make_unique<SubtitleFileScreen>());
     m_screenManager->registerScreen(std::make_unique<TextReaderScreen>());
     m_screenManager->registerScreen(std::make_unique<MediaInfoScreen>());
@@ -1497,8 +1504,16 @@ int Application::run() {
 
         evo_net_poll();
         evo_plugins_poll();
-        /* #398: playback changes -> scrobbler / events plugins. */
-        if (evo_plugins_has_kind("scrobbler") || evo_plugins_has_kind("events")) {
+        /* #398: running `source` plugins in the provider list (twice a second is plenty). */
+        {
+            static unsigned s_src_tick;
+            if ((++s_src_tick % 30u) == 0) evo_plugin_source_sync();
+            pluginMarketTick();   /* #400: the once-a-day catalog check */
+        }
+        /* #398: playback changes -> scrobbler / events plugins; skip plugins get markers(). */
+        if (evo_plugins_has_kind("scrobbler") || evo_plugins_has_kind("events") ||
+            evo_plugins_has_kind("skip") || evo_plugins_has_kind("playback") ||
+            evo_plugins_has_kind("metadata")) {
             evo_plugin_playback_t ev{};
             char safe[768];
             if (IPlaybackController* pbc = getPlaybackController(); pbc && pbc->isActive()) {
@@ -1517,7 +1532,22 @@ int Application::run() {
                 ev.live = src.is_live ? 1 : 0;
                 ev.position = pbc->getPositionSeconds();
                 ev.duration = pbc->getDurationSeconds();
-                ev.title = src.title.c_str();
+                /* The title the OSD shows: a local file's is cleaned from
+                 * its name ("The Shawshank Redemption (1994)"), once per file. */
+                static std::string s_titleFor, s_title;
+                const std::string& cur = pbc->getCurrentFilePath();
+                if (!src.title.empty()) {
+                    ev.title = src.title.c_str();
+                } else {
+                    if (cur != s_titleFor) {
+                        s_titleFor = cur;
+                        s_title = pbc->getDisplayTitle();
+                        std::string meta;
+                        if (s_title.empty() && m_mediaMetadataService)
+                            m_mediaMetadataService->cleanMediaTitle(cur, s_title, meta);
+                    }
+                    ev.title = s_title.c_str();
+                }
                 ev.path = safe;
                 ev.provider = src.provider.c_str();
                 ev.item_id = src.item_id.c_str();

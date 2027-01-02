@@ -14,6 +14,7 @@
 #include "evo_net.h"
 #include "evo_data_path.h"
 #include "evo_provider_log.h"
+#include "evo_plugin.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -766,12 +767,179 @@ static int search_opensubtitles(const char *api_key)
 /* ------------------------------------------------------------------ */
 /* search worker                                                      */
 
+/* ------------------------------------------------------------------ */
+/* subtitles plugins (#398): search(media) -> rows, download(candidate)  */
+
+#define PLUG_MAX 8
+
+static int fetch_to(const char *url, char **body, size_t *len);
+#define PLUG_WAIT_MIN_MS 4000
+
+/* A plugin row's candidate, handed back to download(). Rows carry
+ * "plugin:<slot>:<hash>" as their URL: the slot finds the candidate, the
+ * hash (of plugin id + candidate) keeps the download db key stable across
+ * searches. Guarded by g_mu. */
+static struct {
+    char  id[EVO_PLUGIN_ID_MAX];
+    char *cand;
+} g_plug_cand[MAX_RESULTS];
+static int g_plug_cand_count;
+
+static void plug_cand_clear_locked(void)
+{
+    for (int i = 0; i < g_plug_cand_count; ++i) free(g_plug_cand[i].cand);
+    g_plug_cand_count = 0;
+}
+
+static unsigned fnv1a(const char *a, const char *b)
+{
+    unsigned h = 2166136261u;
+    for (const char *p = a; *p; ++p) h = (h ^ (unsigned char)*p) * 16777619u;
+    for (const char *p = b; *p; ++p) h = (h ^ (unsigned char)*p) * 16777619u;
+    return h;
+}
+
+typedef struct {
+    int n;
+    char ids[PLUG_MAX][EVO_PLUGIN_ID_MAX];
+    char names[PLUG_MAX][64];
+    evo_plugin_pending_t *calls[PLUG_MAX];
+} plug_search_t;
+
+/* Queue search(media) on every subtitles plugin; they run while the
+ * built-in sites are asked. */
+static void plug_search_begin(plug_search_t *ps)
+{
+    memset(ps, 0, sizeof *ps);
+    ps->n = evo_plugins_list_kind("subtitles", ps->ids, ps->names, PLUG_MAX);
+    if (ps->n <= 0) return;
+    char title[128], query[128], file[768], hash[24] = {0};
+    int s, e, y;
+    pthread_mutex_lock(&g_mu);
+    snprintf(title, sizeof title, "%s", g_search_title);
+    snprintf(query, sizeof query, "%s", g_search_query);
+    snprintf(file, sizeof file, "%s", g_search_query[0] ? "" : g_search_file);
+    s = g_search_season; e = g_search_episode; y = g_search_year;
+    pthread_mutex_unlock(&g_mu);
+    if (file[0] == '/' && os_hash_file(file, hash) != 0) hash[0] = 0;
+    char *media = evo_plugin_subs_media_json(title, query, y, s, e, file, hash);
+    if (!media) { ps->n = 0; return; }
+    const size_t cap = strlen(media) + 3;
+    char *args = (char *)malloc(cap);
+    if (args) {
+        snprintf(args, cap, "[%s]", media);
+        for (int i = 0; i < ps->n; ++i) ps->calls[i] = evo_plugins_call_async(ps->ids[i], "search", args);
+    }
+    free(args);
+    free(media);
+}
+
+/* Collect the answers (the deadline bounds the wait); returns rows added,
+ * or -1 when every plugin failed. */
+static int plug_search_end(plug_search_t *ps)
+{
+    int added = 0, failed = 0;
+    for (int i = 0; i < ps->n; ++i) {
+        pthread_mutex_lock(&g_mu);
+        const uint64_t spent = now_ms() - g_started_ms;
+        pthread_mutex_unlock(&g_mu);
+        int wait = spent < EVO_WEBSUB_DEADLINE_MS ? (int)(EVO_WEBSUB_DEADLINE_MS - spent) : 0;
+        if (wait < PLUG_WAIT_MIN_MS) wait = PLUG_WAIT_MIN_MS;
+        char stage[64];
+        snprintf(stage, sizeof stage, "%.40s...", ps->names[i]);
+        for (char *p = stage; *p; ++p) *p = (char)toupper((unsigned char)*p);
+        set_stage(stage);
+        char *json = NULL, err[160];
+        if (!evo_plugins_pending_wait(ps->calls[i], wait, &json, err, (int)sizeof err)) {
+            PROV_WARN("websub: plugin %s search failed: %s", ps->ids[i], err);
+            ++failed;
+            continue;
+        }
+        evo_plugin_sub_cand_t c[MAX_RESULTS];
+        const int n = evo_plugin_subs_parse(json, c, MAX_RESULTS);
+        free(json);
+        char site[16];
+        snprintf(site, sizeof site, "%s", ps->names[i]);
+        for (char *p = site; *p; ++p) *p = (char)toupper((unsigned char)*p);
+        pthread_mutex_lock(&g_mu);
+        for (int k = 0; k < n; ++k) {
+            const int before = g_result_count;
+            if (g_plug_cand_count < MAX_RESULTS) {
+                char url[64];
+                snprintf(url, sizeof url, "plugin:%d:%08x", g_plug_cand_count,
+                         fnv1a(ps->ids[i], c[k].cand_json));
+                add_result_locked(c[k].label, c[k].lang, site, url);
+            }
+            if (g_result_count > before) {
+                evo_websub_result_t *r = &g_results[g_result_count - 1];
+                if (c[k].detail[0])
+                    snprintf(r->detail, sizeof r->detail, "%s · %s%s%s", site, c[k].lang,
+                             c[k].lang[0] ? " · " : "", c[k].detail);
+                snprintf(g_plug_cand[g_plug_cand_count].id, EVO_PLUGIN_ID_MAX, "%s", ps->ids[i]);
+                g_plug_cand[g_plug_cand_count++].cand = c[k].cand_json;
+                ++added;
+            } else {
+                free(c[k].cand_json);
+            }
+        }
+        pthread_mutex_unlock(&g_mu);
+        PROV_LOG("websub: plugin %s -> %d rows", ps->ids[i], n);
+    }
+    return ps->n > 0 && failed == ps->n ? -1 : added;
+}
+
+/* download(candidate) for a "plugin:<slot>:<hash>" row: subtitle text, or a
+ * URL fetched like a site's. */
+static int fetch_plugin(const char *url, char **body, size_t *len)
+{
+    *body = NULL;
+    *len = 0;
+    const int slot = atoi(url + 7);
+    char id[EVO_PLUGIN_ID_MAX] = {0};
+    char *cand = NULL;
+    pthread_mutex_lock(&g_mu);
+    if (slot >= 0 && slot < g_plug_cand_count) {
+        snprintf(id, sizeof id, "%s", g_plug_cand[slot].id);
+        cand = strdup(g_plug_cand[slot].cand);
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (!cand) return -1;
+    const size_t cap = strlen(cand) + 3;
+    char *args = (char *)malloc(cap);
+    if (!args) { free(cand); return -1; }
+    snprintf(args, cap, "[%s]", cand);
+    free(cand);
+    char *json = NULL, err[160];
+    const int ok = evo_plugins_pending_wait(evo_plugins_call_async(id, "download", args), 30000,
+                                            &json, err, (int)sizeof err);
+    free(args);
+    if (!ok) {
+        PROV_WARN("websub: plugin %s download failed: %s", id, err);
+        return -1;
+    }
+    char link[EVO_WEBSUB_URL];
+    const int kind = evo_plugin_subs_download_parse(json, body, len, link, sizeof link);
+    free(json);
+    if (kind == 1) return 0;
+    if (kind == 2) {
+        if (!evo_plugins_url_allowed(id, link)) {   /* the same rule as its own evo.http */
+            PROV_WARN("websub: plugin %s download URL not in its network permissions", id);
+            return -1;
+        }
+        return fetch_to(link, body, len);
+    }
+    PROV_WARN("websub: plugin %s download gave no subtitle", id);
+    return -1;
+}
+
 static void *search_worker(void *arg)
 {
     (void)arg;
     char subdl_key[128] = {0}, os_key[128] = {0};
     key_load("subdl.json", "api_key", subdl_key, sizeof subdl_key);
     key_load("opensubtitles.json", "api_key", os_key, sizeof os_key);
+    plug_search_t ps;
+    plug_search_begin(&ps);
 
     /* Podnapisi needs no key - run it first so the picker always has a free
      * source, then the keyed sites. Each stage updates g_stage so the picker
@@ -793,6 +961,7 @@ static void *search_worker(void *arg)
         set_stage("SUBDL...");
         sd = search_subdl(subdl_key);
     }
+    const int pl = plug_search_end(&ps);
 
     pthread_mutex_lock(&g_mu);
     /* Recommend the best rows: language first, then how much of the media
@@ -873,12 +1042,12 @@ static void *search_worker(void *arg)
     if (count > 0) {
         g_status = 2;
         snprintf(g_stage, sizeof g_stage, "%d FOUND", count);
-    } else if (!os_key[0] && !subdl_key[0] && pn < 0) {
+    } else if (!os_key[0] && !subdl_key[0] && pn < 0 && ps.n == 0) {
         /* Podnapisi is the only keyless site and it failed: a key is the fix */
         g_status = 3;
         snprintf(g_stage, sizeof g_stage, "ADD A SUBDL OR OPENSUBTITLES KEY IN SETTINGS");
     } else if (hit_deadline ||
-               (pn < 0 && (!os_key[0] || os < 0) && (!subdl_key[0] || sd < 0))) {
+               (pn < 0 && (!os_key[0] || os < 0) && (!subdl_key[0] || sd < 0) && (ps.n == 0 || pl < 0))) {
         g_status = 3;
         snprintf(g_stage, sizeof g_stage, "SITES DID NOT ANSWER - CHECK THE INTERNET");
     } else {
@@ -887,8 +1056,8 @@ static void *search_worker(void *arg)
     }
     g_search_running = 0;
     pthread_mutex_unlock(&g_mu);
-    PROV_LOG("websub: search done in %" PRIu64 " ms: podnapisi=%d opensubtitles=%d subdl=%d -> %d results",
-             elapsed, pn, os, sd, count);
+    PROV_LOG("websub: search done in %" PRIu64 " ms: podnapisi=%d opensubtitles=%d subdl=%d plugins=%d -> %d results",
+             elapsed, pn, os, sd, pl, count);
     return NULL;
 }
 
@@ -911,6 +1080,7 @@ int evo_websub_begin_search(const char *media_path)
     g_search_running = 1;
     g_status = 1;
     g_result_count = 0;
+    plug_cand_clear_locked();
     snprintf(g_stage, sizeof g_stage, "STARTING...");
     g_started_ms = now_ms();
     /* keep the real path: OpenSubtitles hashes it; Podnapisi/SubDL search
@@ -964,6 +1134,7 @@ int evo_websub_search_query(const char *query)
     g_search_running = 1;
     g_status = 1;
     g_result_count = 0;
+    plug_cand_clear_locked();
     snprintf(g_stage, sizeof g_stage, "STARTING...");
     g_started_ms = now_ms();
     snprintf(g_search_query, sizeof g_search_query, "%s", query);
@@ -1207,6 +1378,8 @@ static void *fetch_worker(void *arg)
     int rc;
     if (strncmp(url, "os-file://", 10) == 0)
         rc = fetch_os(url + 10, &body, &blen);
+    else if (strncmp(url, "plugin:", 7) == 0)
+        rc = fetch_plugin(url, &body, &blen);
     else
         rc = fetch_to(url, &body, &blen);
 

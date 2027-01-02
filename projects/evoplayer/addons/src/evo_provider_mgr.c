@@ -261,12 +261,50 @@ void evo_provider_mgr_shutdown(void)
     g_initialised = 0;
 }
 
-int evo_provider_count(void) { return PROVIDER_COUNT; }
+/*
+ * Providers registered at run time: `source` plugins (#398). They come after
+ * the compiled-in ones, are always enabled while registered, and their
+ * vtables are static slots owned by evo_plugin_source.c, so a pointer a
+ * screen still holds after an unregister stays valid (its calls then fail).
+ * Main thread only.
+ */
+#define DYN_MAX 8
+static const evo_provider_t *g_dyn[DYN_MAX];
+static int g_dyn_count;
+
+int evo_provider_register_dynamic(const evo_provider_t *p)
+{
+    const char *why = NULL;
+    if (!vtable_ok(p, &why)) {
+        PROV_WARN("provider: run-time provider refused: %s", why);
+        return -1;
+    }
+    if (evo_provider_find(p->id)) return -1;   /* the id is taken */
+    if (g_dyn_count >= DYN_MAX) return -1;
+    g_dyn[g_dyn_count++] = p;
+    PROV_LOG("provider: %s (%s) added at run time", p->id, p->name);
+    return 0;
+}
+
+void evo_provider_unregister_dynamic(const char *id)
+{
+    for (int i = 0; id && i < g_dyn_count; ++i) {
+        if (strcmp(g_dyn[i]->id, id) != 0) continue;
+        for (int k = i + 1; k < g_dyn_count; ++k) g_dyn[k - 1] = g_dyn[k];
+        --g_dyn_count;
+        PROV_LOG("provider: %s removed", id);
+        return;
+    }
+}
+
+int evo_provider_count(void) { return PROVIDER_COUNT + g_dyn_count; }
 
 const evo_provider_t *evo_provider_at(int index)
 {
-    if (index < 0 || index >= PROVIDER_COUNT) return NULL;
-    return PROVIDERS[index];
+    if (index < 0) return NULL;
+    if (index < PROVIDER_COUNT) return PROVIDERS[index];
+    index -= PROVIDER_COUNT;
+    return index < g_dyn_count ? g_dyn[index] : NULL;
 }
 
 static int g_play_paused;
@@ -282,6 +320,8 @@ const evo_provider_t *evo_provider_find(const char *id)
     if (!id) return NULL;
     for (int i = 0; i < PROVIDER_COUNT; ++i)
         if (strcmp(PROVIDERS[i]->id, id) == 0) return PROVIDERS[i];
+    for (int i = 0; i < g_dyn_count; ++i)
+        if (strcmp(g_dyn[i]->id, id) == 0) return g_dyn[i];
     return NULL;
 }
 
@@ -296,7 +336,12 @@ static int index_of(const char *id)
 int evo_provider_is_enabled(const char *id)
 {
     int i = index_of(id);
-    return (i < 0) ? 0 : g_enabled[i];
+    if (i < 0) {
+        for (int k = 0; id && k < g_dyn_count; ++k)
+            if (strcmp(g_dyn[k]->id, id) == 0) return 1;
+        return 0;
+    }
+    return g_enabled[i];
 }
 
 void evo_provider_set_enabled(const char *id, int enabled)

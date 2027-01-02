@@ -86,7 +86,8 @@ ones expensive to relearn on real hardware) are in the root [CLAUDE.md](../CLAUD
 | | |
 |---|---|
 | [format.md](plugins/format.md) | A plugin folder, `plugin.json`, the sandbox and its limits, the `evo` table, how EVO calls a plugin |
-| [hooks.md](plugins/hooks.md) | The kinds a plugin can declare and the functions EVO calls: scrobbler, events (more to come) |
+| [hooks.md](plugins/hooks.md) | The kinds a plugin can declare and the functions EVO calls: scrobbler, events, skip, subtitles, source, playback |
+| [marketplace.md](plugins/marketplace.md) | Settings -> Plugins -> Marketplace: the catalog, installing, updating, removing, a local test catalog |
 
 ## [performance/](performance/): measured costs and what to fix
 

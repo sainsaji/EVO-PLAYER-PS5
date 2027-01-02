@@ -32,6 +32,10 @@ static int g_test_sink;
 
 static struct {
     int       active, paused, finished, live;
+    int       skip_asked;   /* markers() asked for this file (#398 skip) */
+    int       meta_asked;   /* lookup() asked for this file (#398 metadata) */
+    int       start_pending;  /* on_start held for the metadata answer */
+    long long start_ms;
     double    pos, dur;
     long long last_progress;
     char      title[256];
@@ -62,7 +66,11 @@ static cJSON *media_json(void)
     if (!o) return NULL;
     char file[256];
     base_name(s.path, file, sizeof file);
-    cJSON_AddStringToObject(o, "title", s.title[0] ? s.title : file);
+    /* a metadata plugin's answer for this file, when there is one */
+    evo_plugin_meta_t mt;
+    const int have = evo_plugin_meta_get(&mt, NULL);
+    const char *title = have && mt.title[0] ? mt.title : s.title[0] ? s.title : file;
+    cJSON_AddStringToObject(o, "title", title);
     cJSON_AddStringToObject(o, "file", file);
     cJSON_AddStringToObject(o, "path", s.path);
     cJSON_AddStringToObject(o, "provider", s.provider);
@@ -72,6 +80,13 @@ static cJSON *media_json(void)
     cJSON_AddNumberToObject(o, "duration", (double)(long long)(s.dur * 10.0) / 10.0);
     cJSON_AddItemToObject(o, "paused", cJSON_CreateBool(s.paused));
     cJSON_AddItemToObject(o, "finished", cJSON_CreateBool(s.finished));
+    if (have) {
+        if (mt.show[0]) cJSON_AddStringToObject(o, "show", mt.show);
+        if (mt.year) cJSON_AddNumberToObject(o, "year", mt.year);
+        if (mt.season) cJSON_AddNumberToObject(o, "season", mt.season);
+        if (mt.episode) cJSON_AddNumberToObject(o, "episode", mt.episode);
+        if (mt.imdb[0]) cJSON_AddStringToObject(o, "imdb", mt.imdb);
+    }
     return o;
 }
 
@@ -109,14 +124,56 @@ static void emit(const char *fn, const char *event)
     free(mt);
 }
 
+/* Metadata answers take a moment; on_start waits for one up to this long, so
+ * a scrobbler's first call already knows the show and episode. */
+#define META_WAIT_MS 3000
+
+static void flush_start(void)
+{
+    if (!s.start_pending) return;
+    s.start_pending = 0;
+    emit("on_start", "playback_started");
+}
+
 static void stop_current(void)
 {
+    flush_start();
     if (!s.finished && !s.live && s.dur > 0.0 && s.pos >= s.dur - FINISH_SLACK_S) {
         s.finished = 1;
         emit("on_finished", "playback_finished");
     }
     emit("on_stop", "playback_stopped");
     s.active = 0;
+    evo_plugin_skip_clear();
+    evo_plugin_meta_clear();
+}
+
+/* metadata plugins: once per file that is not a media-server item (those
+ * come with the server's own metadata). */
+static void ask_meta(void)
+{
+    if (s.meta_asked || s.provider[0]) return;
+    if (!g_test_sink && !evo_plugins_has_kind("metadata")) return;
+    s.meta_asked = 1;
+    cJSON *m = media_json();
+    char *mt = m ? cJSON_PrintUnformatted(m) : NULL;
+    cJSON_Delete(m);
+    s.start_pending = evo_plugin_meta_begin(mt) > 0;
+    free(mt);
+}
+
+/* skip plugins: once per file, when its length is known (a plugin may mark the
+ * credits as the last 90 s). Never for a live stream. */
+static void ask_skip(void)
+{
+    if (s.skip_asked || s.live || s.dur <= 0.0) return;
+    if (!g_test_sink && !evo_plugins_has_kind("skip")) return;
+    s.skip_asked = 1;
+    cJSON *m = media_json();
+    char *mt = m ? cJSON_PrintUnformatted(m) : NULL;
+    cJSON_Delete(m);
+    evo_plugin_skip_begin(mt, s.dur);
+    free(mt);
 }
 
 void evo_plugin_events_tick(const evo_plugin_playback_t *pb, long long now_ms)
@@ -140,16 +197,27 @@ void evo_plugin_events_tick(const evo_plugin_playback_t *pb, long long now_ms)
         copy(s.provider, sizeof s.provider, pb->provider);
         copy(s.item_id, sizeof s.item_id, pb->item_id);
         s.last_progress = now_ms;
-        emit("on_start", "playback_started");
+        s.skip_asked = 0;
+        s.meta_asked = 0;
+        evo_plugin_meta_clear();   /* before on_start: the old file's answer must not leak in */
+        s.start_pending = 0;
+        s.start_ms = now_ms;
+        ask_meta();                /* may hold on_start for its answer */
+        if (!s.start_pending) emit("on_start", "playback_started");
+        ask_skip();
         return;
     }
+    if (s.start_pending && (evo_plugin_meta_get(NULL, NULL) || now_ms - s.start_ms >= META_WAIT_MS))
+        flush_start();
 
     s.pos = pb->position;
     if (pb->duration > 0.0) s.dur = pb->duration;
     if (pb->title && pb->title[0]) copy(s.title, sizeof s.title, pb->title);
+    ask_skip();
 
     const int paused = pb->paused ? 1 : 0;
     if (paused != s.paused) {
+        flush_start();
         s.paused = paused;
         s.last_progress = now_ms;
         emit(paused ? "on_pause" : "on_resume", paused ? "playback_paused" : "playback_resumed");
@@ -158,9 +226,19 @@ void evo_plugin_events_tick(const evo_plugin_playback_t *pb, long long now_ms)
         emit("on_progress", NULL);
     }
     if (pb->eof && !s.finished && !s.live) {
+        flush_start();
         s.finished = 1;
         emit("on_finished", "playback_finished");
     }
+}
+
+char *evo_plugin_media_json_now(void)
+{
+    if (!s.active) return NULL;
+    cJSON *m = media_json();
+    char *txt = m ? cJSON_PrintUnformatted(m) : NULL;
+    cJSON_Delete(m);
+    return txt;
 }
 
 void evo_plugin_events_app_started(const char *evo_version)

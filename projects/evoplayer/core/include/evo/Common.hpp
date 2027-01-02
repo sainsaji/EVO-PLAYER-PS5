@@ -62,7 +62,10 @@ enum class ScreenId : int {
     SubtitleFile = 36,         /* pick a subtitle file anywhere on the console */
     WebHome = 37,              /* #237: the Web section (Prospero Browser's UI, browser/) */
     WebPage = 38,              /* #237: no longer used (was the page view); kept so the ids stay */
-    SettingsPlugins = 39       /* #397: Settings -> Plugins */
+    SettingsPlugins = 39,      /* #397: Settings -> Plugins */
+    PlayerMenu = 40,           /* #398: hold Options in the player - plugin actions */
+    PluginMarket = 41,         /* #400: Settings -> Plugins -> Marketplace */
+    PluginOptions = 42         /* #398: Square on a plugin - its own options */
 };
 
 // Playback Quality Profile

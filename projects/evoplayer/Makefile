@@ -201,6 +201,12 @@ ADDON_SRCS := \
     addons/src/evo_plugin_host.c \
     addons/src/evo_plugin_glue.c \
     addons/src/evo_plugin_events.c \
+    addons/src/evo_plugin_skip.c \
+    addons/src/evo_plugin_subs.c \
+    addons/src/evo_plugin_source.c \
+    addons/src/evo_plugin_playback.c \
+    addons/src/evo_plugin_market.c \
+    addons/src/evo_plugin_meta.c \
     $(LUA_SRCS)
 
 # QuickJS-NG v0.17.0 amalgamation (MIT), unchanged: third-party code, so no
@@ -281,6 +287,9 @@ CORE_SRCS := \
     core/src/screens/SubtitlePickerScreen.cpp \
     core/src/screens/AudioTrackPickerScreen.cpp \
     core/src/screens/ChapterPickerScreen.cpp \
+    core/src/screens/PlayerMenuScreen.cpp \
+    core/src/screens/PluginMarketScreen.cpp \
+    core/src/screens/PluginOptionsScreen.cpp \
     core/src/screens/SubtitleFileScreen.cpp \
     core/src/screens/TextReaderScreen.cpp \
     core/src/screens/MediaInfoScreen.cpp \

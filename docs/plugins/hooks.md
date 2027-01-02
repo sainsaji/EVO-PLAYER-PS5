@@ -6,8 +6,8 @@ a missing function is skipped and does not count as a failed call. EVO queues
 hook calls on the plugin's worker and never waits for them; each plugin holds at
 most 64 queued calls, and anything past that is dropped.
 
-Kinds that work today: `scrobbler`, `events`. Coming next (#398): `skip`,
-`subtitles`, `source`, `playback`, `metadata`, `audio`; `theme` is #399.
+Kinds that work today: `scrobbler`, `events`, `skip`, `subtitles`, `source`, `playback`, `metadata`. Coming next (#398):
+`audio`; `theme` is #399. Any plugin can also have an options page (format.md, Options).
 
 ## The media table
 
@@ -49,10 +49,181 @@ function on_event(name, m)
 end
 ```
 
+## `skip`
+
+`markers(media)` returns the intro and credits of the file that just started,
+for the skip button (Settings > Skip intros & credits: Off, Ask, Auto). EVO
+asks once per file, as soon as its length is known, never for a live stream,
+and does not wait: the button uses the marks from when they arrive.
+
+Return a list of `{kind, start, stop}`, seconds:
+
+| Field | Value |
+|---|---|
+| `kind` | `"intro"` or `"recap"` (button: Skip intro), `"credits"` or `"outro"` (Skip credits, or Next episode). |
+| `start` | Where it begins. Negative counts from the end: `-90` is the last 90 s. |
+| `stop` | Where it ends (`end` also works, as `["end"]`). Leave it out for "to the end". |
+
+Anything shorter than 1 s, of another kind or without a `start` is dropped;
+`{}` or `nil` means no marks. Several skip plugins add up (16 marks at most).
+The media server's own segments win over plugins; chapter names (Intro,
+Credits) are used only when neither has any.
+
+```lua
+function markers(m)
+  if m.duration < 300 then return {} end       -- not an episode
+  return { {kind = "intro", start = 20, stop = 80}, {kind = "credits", start = -60} }
+end
+```
+
+## `subtitles`
+
+A subtitle site in the subtitle picker's SEARCH ONLINE list, next to the
+built-in ones. EVO asks every `subtitles` plugin while it asks the built-in
+sites, and waits for the answers within the search's 45 s limit.
+
+`search(media)` gets:
+
+| Field | Value |
+|---|---|
+| `title` | The title EVO read from the file name ("The Shawshank Redemption"), or the typed search. |
+| `query` | The typed search, `""` for a search from the file name. |
+| `year`, `season`, `episode` | From the file name; `0` when it has none. |
+| `file`, `path` | The file name and its path (no passwords, no `?query`). |
+| `moviehash` | The OpenSubtitles hash of a local file, `""` otherwise. |
+
+It returns a list of candidates. EVO shows `label` (or `name`, `release`,
+`title`), `lang` (or `language`; a two-letter code like `en` ranks English
+first) and `detail`; the whole table comes back to `download(candidate)` when
+the user picks the row, so keep whatever you need in it (an id, a URL).
+
+`download(candidate)` returns either the subtitle text (SRT, or `{text = ...}`),
+or `{url = "https://..."}` for EVO to fetch (zip and gz are unpacked). The URL's
+host must be in the plugin's network permissions. EVO saves the file next to
+the video as `<video>.<lang>.srt` when it can (the data folder otherwise) and
+loads it.
+
+```lua
+function search(m)
+  local r = evo.http.get("https://subs.example.com/api?q=" .. m.title)
+  local rows = {}
+  for _, s in ipairs(evo.json.decode(r.body).items) do
+    rows[#rows + 1] = {label = s.release, lang = s.lang, url = s.file}
+  end
+  return rows
+end
+
+function download(c) return {url = c.url} end
+```
+
+## `source`
+
+A media source under Providers, drawn by EVO's shared provider screens
+(shelves, search, stream picker, player). A running `source` plugin shows up in
+the provider chooser under its name within half a second of starting, and
+leaves it when it stops.
+
+| Function | Returns |
+|---|---|
+| `list(parent_id, page)` | The rows under `parent_id` (`""` = the top): `{items = {...}, more = bool}` or a plain list. Folders at the top become shelves. |
+| `search(query, page)` | The same, for the search screen. |
+| `resolve(item_id)` | What to play: a URL, `{url, label, headers, ...}`, or a list of those (a list opens the stream picker). |
+
+A row: `id` and `title` (or `name`) are required; `subtitle`, `overview` (or
+`plot`), `poster`, `backdrop`, `logo` (http(s) images), `duration` (seconds),
+`rating`, `folder = true`, `live = true`, `kind` (`"audio"`, `"channel"`).
+Ids are the plugin's own strings; EVO never reads them.
+
+A stream: `url` (http or https), `label`, `headers` (`{Referer = "..."}`),
+`live`, `subtitle` (a text subtitle URL), `height`, `container`. Stream and
+subtitle URLs must be within the plugin's network permissions, like
+`evo.http`; others are dropped.
+
+```lua
+function list(parent, page)
+  if parent == "" then return {items = {{id = "films", title = "Films", folder = true}}} end
+  return {{id = "bbb", title = "Big Buck Bunny", duration = 596}}
+end
+function search(q) return {} end
+function resolve(id) return {url = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"} end
+```
+
+Large files over plain HTTP are read with six connections at once and need
+their first 4 MB within 30 s; a very slow host (under ~150 KB/s) does better
+with an HLS stream.
+
+## `playback`
+
+Player actions and rules. Holding Options in the player (a short press still
+toggles the stats) opens the **player menu**, filled with what the running
+`playback` plugins offer.
+
+| Function | When | Returns |
+|---|---|---|
+| `actions(media)` | The player menu opens. | Rows: `{id, label, detail}` (`detail` defaults to the plugin's name). |
+| `action(id, media)` | The user picks one of the plugin's rows. | Player commands, or nothing. |
+| `on_tick(media)` | Every 5 s while a file plays. | Player commands, or nothing. |
+
+Player commands: `{pause = true|false}`, `{stop = true}` (closes the video),
+`{seek = seconds}`, `{seek_by = seconds}` (negative goes back), `{next = true}`,
+`{previous = true}` (the next / previous episode, like holding R1 / L1). Use
+`evo.toast` to tell the user what happened and `evo.now()` for timers.
+
+```lua
+local deadline
+function actions(m) return {{id = "m30", label = "Sleep in 30 minutes"}} end
+function action(id) deadline = evo.now() + 30 * 60 end
+function on_tick(m)
+  if deadline and evo.now() >= deadline then deadline = nil return {stop = true} end
+end
+```
+
+## `metadata`
+
+`lookup(media)` names a file that is not a media-server item (those come with
+the server's own metadata). EVO asks every `metadata` plugin when the file
+starts; the first answer with a title wins for that file.
+
+Return `{title, show, year, season, episode, imdb, plot, poster, backdrop}`.
+For an episode, `show` is the series and `title` the episode's name; for a
+film, `title` and `year`. EVO then:
+
+- shows it on the player's title line (the show or film; `S01E02 · <episode
+  name>` or the year underneath);
+- puts it in the media table every other plugin gets: `title` becomes the
+  plugin's title, and `show`, `year`, `season`, `episode`, `imdb` are added
+  (what a scrobbler needs). While a `metadata` plugin is running, `on_start`
+  and `playback_started` wait for its answer (at most 3 s), so a scrobbler's
+  first call already has these fields.
+
+```lua
+function lookup(m)        -- m.file = "Heat.1995.1080p.mkv"
+  return {title = "Heat", year = 1995, imdb = "tt0113277"}
+end
+```
+
+For a local file without a plugin, the media table's `title` is the cleaned
+title the player shows ("The Shawshank Redemption (1994)"), not the file name.
+
 ## Where the code is
 
 `addons/src/evo_plugin_events.c` watches the playback state that
-`Application.cpp` hands it once a frame (only while a `scrobbler` or `events`
-plugin is running) and queues the calls with `evo_plugins_notify()`
-(`evo_plugin_host.c`). Host tests: `t_events_watcher`, `t_notify_kinds` in
-`tests/test_cov_plugin.c`.
+`Application.cpp` hands it once a frame (only while a `scrobbler`, `events` or
+`skip` plugin is running) and queues the calls with `evo_plugins_notify()`
+(`evo_plugin_host.c`). For `skip` it calls `evo_plugin_skip_begin()`
+(`evo_plugin_skip.c`), which asks with `evo_plugins_call_kind()` and keeps the
+merged marks; `PlayerScreen.cpp` (`take_plugin_segments`) reads them once a
+frame. `subtitles`: `evo_websub.c` asks the plugins from its search and
+download workers with `evo_plugins_call_async()` / `evo_plugins_pending_wait()`;
+the tables are read in `evo_plugin_subs.c`. `source`: `evo_plugin_source.c`
+(static provider slots, `evo_provider_register_dynamic()` in
+`evo_provider_mgr.c`, synced from `Application.cpp`). `playback`:
+`core/src/screens/PlayerMenuScreen.cpp` (the menu), `on_tick` and
+`applyPluginCommands()` in `PlayerScreen.cpp`, tables in `evo_plugin_playback.c`.
+`metadata`: `evo_plugin_meta.c`, asked from the watcher; `plugin_meta_for()` in
+`PlayerScreen.cpp` puts it on the title line.
+Host tests: `t_events_watcher`,
+`t_notify_kinds`, `t_subs_mapping`, `t_subs_wait_from_worker`, `t_skip_parse`,
+`t_skip_watcher`, `t_skip_end_to_end`, `t_source_mapping`, `t_source_end_to_end`,
+`t_playback_tables`, `t_metadata`
+in `tests/test_cov_plugin.c`.

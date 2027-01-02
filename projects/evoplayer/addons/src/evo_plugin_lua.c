@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "lua/lauxlib.h"
@@ -341,6 +342,15 @@ static int l_log(lua_State *L)
     return 0;
 }
 
+/* evo.now(): seconds on a monotonic clock (for timers and timing; os is not in the sandbox). */
+static int l_now(lua_State *L)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    lua_pushnumber(L, (lua_Number)ts.tv_sec + (lua_Number)ts.tv_nsec / 1e9);
+    return 1;
+}
+
 static int l_toast(lua_State *L)
 {
     evo_plugin_vm_t *vm = vm_of(L);
@@ -383,9 +393,19 @@ static void free_headers(void *p)
 static int do_http(lua_State *L, const char *method, int url_idx, int body_idx, int hdr_idx)
 {
     evo_plugin_vm_t *vm = vm_of(L);
-    /* pin the argument slots: a missing headers argument must read as nil,
-     * not as whatever this function pushes next */
-    lua_settop(L, hdr_idx);
+    const int opt_idx = hdr_idx + 1;
+    /* pin the argument slots: a missing headers or options argument must read
+     * as nil, not as whatever this function pushes next */
+    lua_settop(L, opt_idx);
+    /* {max = bytes}: only the first bytes of the body reach Lua, so a plugin
+     * reading the head of a big feed stays inside its memory limit */
+    lua_Integer max_body = 0;
+    if (!lua_isnoneornil(L, opt_idx)) {
+        luaL_checktype(L, opt_idx, LUA_TTABLE);
+        lua_getfield(L, opt_idx, "max");
+        if (!lua_isnil(L, -1)) max_body = luaL_checkinteger(L, -1);
+        lua_pop(L, 1);
+    }
     const char *url = luaL_checkstring(L, url_idx);
     const char *body = body_idx ? luaL_checkstring(L, body_idx) : NULL;
     if (!evo_plugin_url_allowed(&vm->m, url)) {
@@ -432,7 +452,16 @@ static int do_http(lua_State *L, const char *method, int url_idx, int body_idx, 
         return 2;
     }
     box_t *rb = box_push(L, resp, plain_free);
-    lua_createtable(L, 0, 3);
+    int truncated = 0;
+    if (max_body > 0 && resp && resp_len > (size_t)max_body) {
+        resp_len = (size_t)max_body;
+        truncated = 1;
+    }
+    lua_createtable(L, 0, 4);
+    if (truncated) {
+        lua_pushboolean(L, 1);
+        lua_setfield(L, -2, "truncated");
+    }
     lua_pushboolean(L, status >= 200 && status < 300);
     lua_setfield(L, -2, "ok");
     lua_pushinteger(L, status);
@@ -657,6 +686,8 @@ static int setup_state(lua_State *L)
     lua_setfield(L, -2, "log");
     lua_pushcfunction(L, l_toast);
     lua_setfield(L, -2, "toast");
+    lua_pushcfunction(L, l_now);
+    lua_setfield(L, -2, "now");
 
     static const luaL_Reg http[] = {{"get", l_http_get}, {"post", l_http_post}, {NULL, NULL}};
     luaL_newlib(L, http);

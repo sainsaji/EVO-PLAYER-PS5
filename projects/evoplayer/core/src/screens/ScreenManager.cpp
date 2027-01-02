@@ -103,6 +103,8 @@ int ScreenManager::getSectionForScreen(ScreenId screenId) const {
         case ScreenId::SettingsSystem:
         case ScreenId::SettingsExperimental:
         case ScreenId::SettingsPlugins:      return secSettings; // Settings
+        case ScreenId::PluginMarket:         return secSettings;
+        case ScreenId::PluginOptions:        return secSettings;
         case ScreenId::AboutSupport:
         case ScreenId::Changelog:       return secAbout; // About & Support
         default:                        return -1; // Non-rail screens
@@ -173,6 +175,7 @@ bool ScreenManager::isPlaybackScreen(ScreenId screenId) const {
         case ScreenId::SubtitlePicker:
         case ScreenId::AudioTrackPicker:
         case ScreenId::ChapterPicker:
+        case ScreenId::PlayerMenu:
         case ScreenId::SubtitleFile:
         case ScreenId::PlaybackFinished:
             return true;

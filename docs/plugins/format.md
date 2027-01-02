@@ -77,8 +77,9 @@ the render thread.
 | `evo.plugin.id / name / version` | The plugin's own manifest values. |
 | `evo.log(...)` | One line in `evo.log` as `[plugin <id>] ...`. `print` does the same. |
 | `evo.toast([title,] msg)` | A toast on screen; the title defaults to the plugin's name. |
-| `evo.http.get(url [, headers])` | Returns `{ok, status, body}`, or `nil, err`. `headers` is `{["Name"] = "value"}`, at most 16. |
-| `evo.http.post(url, body [, headers])` | The same, as a POST. |
+| `evo.now()` | Seconds on a monotonic clock, for timers and timing (the sandbox has no `os`). |
+| `evo.http.get(url [, headers [, {max = bytes}]])` | Returns `{ok, status, body}`, or `nil, err`. `headers` is `{["Name"] = "value"}`, at most 16. With `max`, the body is cut to its first bytes before it enters Lua and `truncated = true` is set (a podcast feed can be 20 MB; the plugin has 16 MB). |
+| `evo.http.post(url, body [, headers [, {max = bytes}]])` | The same, as a POST. |
 | `evo.json.decode(s)` / `evo.json.encode(v)` | JSON. A JSON `null` decodes to `evo.json.null`; an empty table encodes as `{}`. |
 | `evo.settings.get(key [, default])` / `set(key, value)` | Per-plugin storage in its `settings.json` (needs the `settings` permission). Values are strings (up to 4096 bytes), numbers or booleans; `nil` deletes. At most 128 keys. |
 | `require(name)` | Loads the plugin's own `<name>.lua` (letters, digits, `_`). |
@@ -86,6 +87,31 @@ the render thread.
 `evo.http` only reaches hosts the manifest lists (checked before any network
 access; URLs with a `user@` part are refused). Requests go through `evo_net`,
 so they get its connect deadline and read timeouts.
+
+## Options (any kind)
+
+Square on a running plugin in Settings → Plugins opens its **options page**.
+EVO asks `options()` for the rows and hands changes to `set_option(key, value)`;
+the plugin keeps the values itself with `evo.settings`.
+
+| Row field | Value |
+|---|---|
+| `key`, `label` | Required. |
+| `kind` | `"text"` (the keyboard; `value` shown), `"secret"` (the keyboard starts empty, the value is never shown), `"toggle"` (`value` true/false; Cross flips it), `"action"` (a button; Cross sends `true`). |
+| `value`, `detail` | The current value; a line of help. |
+
+`set_option` may return a string, shown as a toast ("Address saved"). EVO asks
+`options()` again after every change.
+
+```lua
+function options()
+  return {{key = "url", label = "Address", kind = "text", value = evo.settings.get("url", "")},
+          {key = "test", label = "Send a test", kind = "action"}}
+end
+function set_option(key, value)
+  if key == "url" then evo.settings.set("url", value) return "Saved" end
+end
+```
 
 ## How EVO calls a plugin
 

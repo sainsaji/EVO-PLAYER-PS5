@@ -476,6 +476,13 @@ void evo_provider_mgr_rebind(void);
 
 int  evo_provider_count(void);
 const evo_provider_t *evo_provider_at(int index);
+
+/* #398: providers added while EVO runs (`source` plugins), listed after the
+ * compiled-in ones and always enabled. The vtable must stay valid for the
+ * life of the process. 0 added, -1 refused (bad vtable, id taken, full).
+ * Main thread. */
+int  evo_provider_register_dynamic(const evo_provider_t *p);
+void evo_provider_unregister_dynamic(const char *id);
 const evo_provider_t *evo_provider_find(const char *id);
 
 /*

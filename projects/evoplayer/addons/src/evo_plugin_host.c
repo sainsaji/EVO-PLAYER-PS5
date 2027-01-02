@@ -65,6 +65,7 @@ typedef struct rec {
     unsigned               gen;
     int                    call_errors;
     int                    logged_failure;
+    int                    removed;         /* #400: uninstalled; hidden, its slot reused on reinstall */
 } rec_t;
 
 typedef struct builtin {
@@ -491,11 +492,17 @@ static rec_t *new_rec(void)
     return r;
 }
 
-static int find_id(const char *id)
+static int find_any_id(const char *id)      /* removed ones too */
 {
     for (int i = 0; i < g_count; ++i)
         if (strcmp(g_recs[i].info.id, id) == 0) return i;
     return -1;
+}
+
+static int find_id(const char *id)
+{
+    const int i = find_any_id(id);
+    return i >= 0 && !g_recs[i].removed ? i : -1;
 }
 
 static void fill_info(rec_t *r)
@@ -674,16 +681,94 @@ void evo_plugins_poll(void)
     }
 }
 
-int evo_plugins_count(void) { return g_count; }
+/* The list the UI sees leaves out removed plugins (#400). */
+int evo_plugins_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < g_count; ++i) n += !g_recs[i].removed;
+    return n;
+}
 
 int evo_plugins_info(int index, evo_plugin_info_t *out)
 {
-    if (index < 0 || index >= g_count || !out) return -1;
+    if (index < 0 || !out) return -1;
+    for (int i = 0; i < g_count; ++i) {
+        if (g_recs[i].removed) continue;
+        if (index-- > 0) continue;
+        pthread_mutex_lock(&g_mu);
+        *out = g_recs[i].info;
+        pthread_mutex_unlock(&g_mu);
+        return 0;
+    }
+    return -1;
+}
+
+/* #400: (re)load <root>/<id>/ after the Marketplace installed or updated it. */
+int evo_plugins_reload(const char *id, char *err, size_t errcap)
+{
+    if (!g_inited || !id || !id[0]) return -1;
+    char dir[256], path[320];
+    snprintf(dir, sizeof dir, "%s/%s", g_root, id);
+    snprintf(path, sizeof path, "%s/plugin.json", dir);
+    char *json = read_file(path, MANIFEST_MAX, NULL);
+    if (!json) {
+        if (err && errcap) snprintf(err, errcap, "plugin.json missing");
+        return -1;
+    }
+    evo_plugin_manifest_t m;
+    char why[160];
+    const int rc = evo_plugin_manifest_parse(json, g_version, &m, why, sizeof why);
+    free(json);
+    if (rc != 0 || strcmp(m.id, id) != 0) {
+        if (err && errcap) snprintf(err, errcap, "%s", rc != 0 ? why : "folder name is not the plugin id");
+        return -1;
+    }
+    int i = find_any_id(id);
+    if (i >= 0 && g_recs[i].info.builtin) {
+        if (err && errcap) snprintf(err, errcap, "a built-in plugin has this id");
+        return -1;
+    }
+    if (i >= 0) {
+        stop_worker(i, -1);
+    } else {
+        if (!new_rec()) {
+            if (err && errcap) snprintf(err, errcap, "too many plugins");
+            return -1;
+        }
+        i = g_count - 1;
+    }
+    rec_t *r = &g_recs[i];
     pthread_mutex_lock(&g_mu);
-    *out = g_recs[index].info;
+    r->m = m;
+    fill_info(r);
+    snprintf(r->dir, sizeof r->dir, "%s", dir);
+    snprintf(path, sizeof path, "%s/icon.png", dir);
+    r->info.icon_path[0] = 0;
+    if (icon_ok(path)) snprintf(r->info.icon_path, sizeof r->info.icon_path, "%s", path);
+    r->info.error[0] = 0;
+    r->info.state = EVO_PLUGIN_STATE_OFF;
+    r->removed = 0;
+    r->info.enabled = state_enabled(id);
+    pthread_mutex_unlock(&g_mu);
+    if (r->info.enabled) start_worker(i);
+    plog(id, 0, "loaded %s from the Marketplace%s", m.version, "");
+    return 0;
+}
+
+/* #400: the Marketplace deleted <root>/<id>/: stop it and hide it. */
+int evo_plugins_forget(const char *id)
+{
+    const int i = find_id(id ? id : "");
+    if (i < 0 || g_recs[i].info.builtin) return -1;
+    stop_worker(i, EVO_PLUGIN_STATE_OFF);
+    pthread_mutex_lock(&g_mu);
+    g_recs[i].removed = 1;
     pthread_mutex_unlock(&g_mu);
     return 0;
 }
+
+const char *evo_plugins_root(void) { return g_root; }
+const char *evo_plugins_evo_version(void) { return g_version; }
 
 int evo_plugins_set_enabled(const char *id, int on)
 {
@@ -773,5 +858,109 @@ int evo_plugins_notify(const char *kind, const char *fn, const char *args_json)
     int n = 0;
     for (int i = 0; i < g_count; ++i)
         if (rec_has_kind(&g_recs[i], kind) && enqueue(i, fn, args_json, NULL, NULL) == 0) ++n;
+    return n;
+}
+
+int evo_plugins_url_allowed(const char *id, const char *url)
+{
+    const int i = find_id(id ? id : "");
+    return i >= 0 && evo_plugin_url_allowed(&g_recs[i].m, url);
+}
+
+int evo_plugins_list_kind(const char *kind, char ids[][EVO_PLUGIN_ID_MAX], char names[][64], int max)
+{
+    if (!g_inited || !kind || max <= 0) return 0;
+    int n = 0;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < g_count && n < max; ++i) {
+        if (!rec_takes_calls(&g_recs[i]) || !rec_has_kind(&g_recs[i], kind)) continue;
+        if (ids) snprintf(ids[n], EVO_PLUGIN_ID_MAX, "%s", g_recs[i].info.id);
+        if (names) snprintf(names[n], 64, "%s", g_recs[i].info.name);
+        ++n;
+    }
+    pthread_mutex_unlock(&g_mu);
+    return n;
+}
+
+/* A call a worker thread waits for. Two owners, the waiter and the result
+ * callback; whoever lets go last frees it, so a waiter that gave up early
+ * never leaves the callback writing into freed memory. */
+struct evo_plugin_pending {
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;
+    int   refs, done, ok;
+    char *json;
+    char  err[160];
+};
+
+static void pending_release(evo_plugin_pending_t *p)   /* p->mu held; unlocks */
+{
+    const int last = --p->refs == 0;
+    pthread_mutex_unlock(&p->mu);
+    if (!last) return;
+    pthread_mutex_destroy(&p->mu);
+    pthread_cond_destroy(&p->cv);
+    free(p->json);
+    free(p);
+}
+
+static void pending_cb(int ok, const char *json, const char *err, void *user)
+{
+    evo_plugin_pending_t *p = (evo_plugin_pending_t *)user;
+    pthread_mutex_lock(&p->mu);
+    p->done = 1;
+    p->ok = ok;
+    p->json = ok && json ? strdup(json) : NULL;
+    snprintf(p->err, sizeof p->err, "%s", err ? err : "");
+    pthread_cond_signal(&p->cv);
+    pending_release(p);
+}
+
+evo_plugin_pending_t *evo_plugins_call_async(const char *id, const char *fn, const char *args_json)
+{
+    evo_plugin_pending_t *p = (evo_plugin_pending_t *)calloc(1, sizeof *p);
+    if (!p) return NULL;
+    pthread_mutex_init(&p->mu, NULL);
+    pthread_cond_init(&p->cv, NULL);
+    p->refs = 2;
+    if (evo_plugins_call(id, fn, args_json, pending_cb, p) != 0) {
+        pthread_mutex_destroy(&p->mu);
+        pthread_cond_destroy(&p->cv);
+        free(p);
+        return NULL;
+    }
+    return p;
+}
+
+int evo_plugins_pending_wait(evo_plugin_pending_t *p, int timeout_ms, char **out_json, char *err, int errcap)
+{
+    if (out_json) *out_json = NULL;
+    if (!p) {
+        if (err && errcap > 0) snprintf(err, (size_t)errcap, "not running");
+        return 0;
+    }
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);   /* the clock pthread_cond_timedwait uses */
+    until.tv_sec += timeout_ms / 1000;
+    until.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) { until.tv_sec += 1; until.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&p->mu);
+    while (!p->done)
+        if (pthread_cond_timedwait(&p->cv, &p->mu, &until) != 0) break;
+    const int ok = p->done && p->ok;
+    if (ok && out_json) { *out_json = p->json; p->json = NULL; }
+    if (err && errcap > 0)
+        snprintf(err, (size_t)errcap, "%s", !p->done ? "timed out" : p->err);
+    pending_release(p);
+    return ok;
+}
+
+int evo_plugins_call_kind(const char *kind, const char *fn, const char *args_json,
+                          evo_plugin_result_cb cb, void *user)
+{
+    if (!g_inited || !kind || !fn) return 0;
+    int n = 0;
+    for (int i = 0; i < g_count; ++i)
+        if (rec_has_kind(&g_recs[i], kind) && enqueue(i, fn, args_json, cb, user) == 0) ++n;
     return n;
 }

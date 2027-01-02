@@ -3,7 +3,9 @@
 #include "evo/PlayFmtLock.hpp"
 #include "evo/services/NetworkStorageService.hpp"
 #include "evo/screens/ProviderHostScreen.hpp"
+#include "evo/screens/PlayerMenuScreen.hpp"
 #include "evo_provider.h"
+#include "evo_plugin.h"   /* #398 skip marks */
 #include "evo_rmlui_bridge.h"
 #include "evo_playback.h"
 #include "evo_demux.h"
@@ -728,6 +730,8 @@ void start_next_episode(const PlaybackSource& src)
  * folder; a media server has no "previous" to ask.
  */
 constexpr uint64_t kEpisodeHoldMs = 700;
+constexpr uint64_t kMenuHoldMs = 600;          /* #398: Options held -> player menu */
+constexpr uint64_t kPluginTickMs = 5000;       /* #398: playback plugins' on_tick */
 
 template <class P>
 void jump_episode(P& playback, const PlaybackSource& src, int dir)
@@ -797,6 +801,9 @@ struct SkipState {
     std::string key;
     std::vector<evo_provider_segment_t> chap;   /* from chapter titles */
     bool chapBuilt = false;
+    std::vector<evo_provider_segment_t> plug;   /* from skip plugins (#398) */
+    bool plugBase = false;                      /* plugGen holds the list's gen at the item change */
+    unsigned plugGen = 0;
     std::vector<SegFlags> flags;
     size_t flagsFor = 0;                        /* size of the list the flags belong to */
     bool havePrev = false;
@@ -850,10 +857,77 @@ void build_chapter_segments(IMediaMetadataService* meta, double duration)
     g_skip.chapBuilt = true;
 }
 
-/* The server's stretches win; chapter names are the fallback. */
+/*
+ * #398: marks from skip plugins, asked by the playback watcher when the file
+ * starts. The list belongs to the watcher's file, which can lag the item on
+ * screen by a frame, so only a list that changed after the item did is taken.
+ */
+void take_plugin_segments()
+{
+    evo_plugin_skip_mark_t marks[EVO_PLUGIN_SKIP_MAX];
+    unsigned gen = 0;
+    const int n = evo_plugin_skip_get(marks, EVO_PLUGIN_SKIP_MAX, &gen);
+    if (!g_skip.plugBase) {
+        g_skip.plugBase = true;
+        g_skip.plugGen = gen;
+        return;
+    }
+    if (gen == g_skip.plugGen) return;
+    g_skip.plugGen = gen;
+    g_skip.plug.clear();
+    for (int i = 0; i < n; ++i) g_skip.plug.push_back({marks[i].kind, marks[i].start_sec, marks[i].end_sec});
+    g_skip.flagsFor = static_cast<size_t>(-1);   /* a new list: fresh flags */
+    if (n > 0) evo_boot_log("skip: %d mark(s) from plugins, first %.1f-%.1f", n, marks[0].start_sec, marks[0].end_sec);
+}
+
+/*
+ * #398: a metadata plugin's answer for the file on screen. Like the skip
+ * marks, the answer belongs to the watcher's file, so only one that changed
+ * after this file started is taken.
+ */
+bool plugin_meta_for(const std::string& path, std::string& title, std::string& meta)
+{
+    static std::string s_key;
+    static unsigned s_base = 0;
+    static bool s_have = false;
+    static evo_plugin_meta_t s_m;
+    evo_plugin_meta_t cur;
+    unsigned gen = 0;
+    const int got = evo_plugin_meta_get(&cur, &gen);
+    if (path != s_key) {
+        s_key = path;
+        s_base = gen;
+        s_have = false;
+        return false;
+    }
+    if (gen != s_base) {
+        s_base = gen;
+        s_have = got != 0;
+        if (got) {
+            s_m = cur;
+            evo_boot_log("metadata: '%s' show='%s' year=%d S%02dE%02d", s_m.title, s_m.show, s_m.year,
+                         s_m.season, s_m.episode);
+        }
+    }
+    if (!s_have) return false;
+    title = s_m.show[0] ? s_m.show : s_m.title;
+    char b[256];
+    if (s_m.season > 0 || s_m.episode > 0) {
+        std::snprintf(b, sizeof b, "S%02dE%02d%s%s", s_m.season, s_m.episode,
+                      (s_m.show[0] && s_m.title[0]) ? " \xC2\xB7 " : "", s_m.show[0] ? s_m.title : "");
+        meta = b;
+    } else if (s_m.year > 0) {
+        std::snprintf(b, sizeof b, "%d", s_m.year);
+        meta = b;
+    }
+    return true;
+}
+
+/* The server's stretches win, then plugins' (#398); chapter names are the fallback. */
 const std::vector<evo_provider_segment_t>& skip_segments()
 {
-    return g_seg.segs.empty() ? g_skip.chap : g_seg.segs;
+    if (!g_seg.segs.empty()) return g_seg.segs;
+    return g_skip.plug.empty() ? g_skip.chap : g_skip.plug;
 }
 
 /* The stretch the playhead is inside (-1 for none). */
@@ -904,6 +978,7 @@ void skip_tick(P& playback, const PlaybackSource& src, uint64_t now)
     if (!g_skip.chapBuilt)
         build_chapter_segments(Application::getInstance().getMediaMetadataService(),
                                playback->getDurationSeconds());
+    take_plugin_segments();
 
     const auto& segs = skip_segments();
     if (g_skip.flagsFor != segs.size() || g_skip.flags.size() != segs.size()) {
@@ -933,7 +1008,8 @@ void skip_tick(P& playback, const PlaybackSource& src, uint64_t now)
         f.shownAt = now;
         evo_boot_log("skip: enter %s %.1f-%.1f at %.1f via %s, mode %d, auto %s",
                      sg.kind == EVO_SEGMENT_INTRO ? "intro" : "credits", sg.start_sec, sg.end_sec, pos,
-                     g_seg.segs.empty() ? "chapters" : "server", static_cast<int>(mode),
+                     !g_seg.segs.empty() ? "server" : !g_skip.plug.empty() ? "plugin" : "chapters",
+                     static_cast<int>(mode),
                      f.noAuto ? "no (seeked in)" : "yes");
     }
     if (f.handled) return;
@@ -992,7 +1068,47 @@ bool skip_dismiss()
     return true;
 }
 
+/* An on_tick() answer: the same commands as a menu action. The plugin's id
+ * is not passed through a tick's shared callback, so the log names the kind. */
+void on_plugin_tick(int ok, const char* json, const char* err, void* user)
+{
+    (void)err;
+    (void)user;
+    if (ok) applyPluginCommands(json, "playback plugin");
+}
+
 } // namespace
+
+void applyPluginCommands(const char* json, const char* pluginId)
+{
+    evo_plugin_cmds_t c;
+    if (!evo_plugin_cmds_parse(json, &c)) return;
+    auto& app = Application::getInstance();
+    auto playback = app.getPlaybackController();
+    auto sm = app.getScreenManager();
+    if (!playback || !playback->isActive() || app.isPlaybackStarting()) return;
+    evo_boot_log("plugin commands from %s: pause=%d/%d stop=%d seek=%d:%.1f seek_by=%d:%.1f next=%d prev=%d",
+                 pluginId ? pluginId : "?", c.set_pause, c.pause, c.stop, c.set_seek, c.seek,
+                 c.set_seek_by, c.seek_by, c.next, c.previous);
+    if (c.stop) {
+        playback->stopPlayback();
+        if (sm) sm->returnFromPlayback();
+        return;
+    }
+    const PlaybackSource& src = playback->getSource();
+    if (c.next || c.previous) {
+        if (!playback->isLiveSource()) jump_episode(playback, src, c.next ? 1 : -1);
+        return;
+    }
+    if ((c.set_seek || c.set_seek_by) && !playback->isLiveSource()) {
+        const double dur = playback->getDurationSeconds();
+        double to = c.set_seek ? c.seek : playback->getPositionSeconds() + c.seek_by;
+        if (to < 0.0) to = 0.0;
+        if (dur > 2.0 && to > dur - 1.0) to = dur - 1.0;
+        playback->seekTo(to);
+    }
+    if (c.set_pause && playback->isPaused() != c.pause) playback->setPaused(c.pause);
+}
 
 void PlayerScreen::setFolderQueue(const std::vector<std::string>& paths,
                                   const std::vector<std::string>& names)
@@ -1141,10 +1257,35 @@ bool PlayerScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
         }
         return true;
     }
+    /* #398: Options. A press toggles the stats when it is let go; held it
+     * opens the player menu (what playback plugins offer). Like L1/R1, a
+     * frame with nothing new pressed may not reach this screen, so a long
+     * hold is also judged at the release. */
     if (pressed & PadButtons::Options) {
-        toggleStatsForNerds();
-        toast("STATS", m_showStatsForNerds ? "ON" : "OFF");
+        m_optDown = true;
+        m_optDownMs = NowMs();
+        m_optFired = false;
         return true;
+    }
+    if (m_optDown) {
+        const bool longHold = NowMs() - m_optDownMs >= kMenuHoldMs;
+        if (held & PadButtons::Options) {
+            if (!m_optFired && longHold) {
+                m_optFired = true;
+                if (screenMgr) screenMgr->navigateTo(ScreenId::PlayerMenu);
+            }
+        } else {
+            m_optDown = false;
+            if (!m_optFired) {
+                if (longHold) {
+                    if (screenMgr) screenMgr->navigateTo(ScreenId::PlayerMenu);
+                } else {
+                    toggleStatsForNerds();
+                    toast("STATS", m_showStatsForNerds ? "ON" : "OFF");
+                }
+            }
+            return true;
+        }
     }
     if (pressed & PadButtons::Square) {
         if (screenMgr) {
@@ -1335,6 +1476,19 @@ void PlayerScreen::update(double deltaMs) {
     skip_tick(playback, playback->getSource(), now);
     if (Application::getInstance().isPlaybackStarting())
         return;
+
+    /* #398: playback plugins get on_tick(media) every few seconds; what they
+     * return (pause, stop, seek, next ...) is carried out when it arrives. */
+    if (now - m_lastPluginTickMs >= kPluginTickMs) {
+        m_lastPluginTickMs = now;
+        if (evo_plugins_has_kind("playback")) {
+            if (char* media = evo_plugin_media_json_now()) {
+                std::string args = std::string("[") + media + "]";
+                std::free(media);
+                evo_plugins_call_kind("playback", "on_tick", args.c_str(), on_plugin_tick, nullptr);
+            }
+        }
+    }
 
     /* "Up next": a media server's next episode, or (#267) the next file in the folder. */
     {
@@ -1642,6 +1796,9 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
         titleStr = playback->getDisplayTitle();
         if (titleStr.empty() && metaService) {
             metaService->cleanMediaTitle(playback->getCurrentFilePath(), titleStr, metaStr);
+            /* #398: a metadata plugin's answer for this file, once it arrives:
+             * the show (or film) on the title line, episode or year below. */
+            if (plugin_meta_for(playback->getCurrentFilePath(), titleStr, metaStr)) {}
         } else if (playback->isLiveSource()) {
             metaStr = (!video_frame_loaded) ? "BUFFERING..." : "LIVE";
         }

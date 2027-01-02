@@ -16,6 +16,8 @@
 #include "evo_direct_mem.h"
 #include "evo_updater.h"
 #include "evo_plugin.h"
+#include "evo/screens/PluginMarketScreen.hpp"
+#include "evo/screens/PluginOptionsScreen.hpp"
 
 #include <cerrno>
 #include <cstddef>
@@ -31,7 +33,7 @@ namespace evo {
 
 namespace {
 
-constexpr int kMaxDefs    = EVO_PLUGIN_MAX;   /* the Plugins section has a row per plugin */
+constexpr int kMaxDefs    = EVO_PLUGIN_MAX + 1;   /* the Plugins section: Marketplace + a row per plugin */
 constexpr int kMaxOptions = 21 > EVO_THEME_MAX ? 21 : EVO_THEME_MAX;
 constexpr int kMaxSlots   = kMaxDefs + kMaxOptions;
 
@@ -113,6 +115,7 @@ enum class SettingKey : int {
     DeepBlacks,
     WebBrowser,
     /* PLUGINS (#397): one key per row of the plugin list, built at run time */
+    PluginMarketplace,   /* #400: opens the Marketplace */
     PluginFirst,
     PluginLast = PluginFirst + EVO_PLUGIN_MAX - 1,
 };
@@ -986,17 +989,37 @@ char s_pluginDetail[EVO_PLUGIN_MAX][192];
 
 int buildPluginDefs(SettingDef* d) {
     const int n = std::min(evo_plugins_count(), static_cast<int>(EVO_PLUGIN_MAX));
+    /* #400: the Marketplace first, then the installed plugins */
+    {
+        SettingDef e{};
+        e.key = SettingKey::PluginMarketplace;
+        e.title = "MARKETPLACE";
+        e.detail = "BROWSE, INSTALL, UPDATE AND REMOVE PLUGINS";
+        e.icon = "../icons/icon_wand_sparkles.png";
+        e.kind = EVO_RMLUI_ROW_ACTION;
+        /* an action row has no badge in the kit: the update count goes in its text */
+        static char s_updDetail[96];
+        const int upd = pluginMarketUpdateCount();
+        std::snprintf(s_updDetail, sizeof s_updDetail, upd == 1 ? "1 UPDATE READY  -  PRESS X" :
+                      "%d UPDATES READY  -  PRESS X", upd);
+        if (upd > 0) e.detail = s_updDetail;
+        e.badge = "";
+        e.preview = EVO_RMLUI_PREVIEW_INFO;
+        e.benefit = "Plugins from the EVO plugin catalog: subtitle sites, sources, a sleep timer and more.";
+        d[0] = e;
+    }
+    ++d;
     if (n <= 0) {
         SettingDef e{};
         e.key = SettingKey::PluginFirst;
         e.title = "NO PLUGINS INSTALLED";
-        e.detail = "COPY A PLUGIN FOLDER TO /DATA/EVOPLAYER/PLUGINS/ AND RESTART EVO";
+        e.detail = "GET ONE FROM THE MARKETPLACE ABOVE";
         e.icon = "../icons/icon_wand_sparkles.png";
         e.kind = EVO_RMLUI_ROW_ACTION;
         e.badge = "";
         e.disabled = true;
         d[0] = e;
-        return 1;
+        return 2;
     }
     for (int i = 0; i < n; ++i) {
         evo_plugin_info_t& p = s_pluginInfo[i];
@@ -1026,7 +1049,7 @@ int buildPluginDefs(SettingDef* d) {
         e.benefit = p.description[0] ? p.description : p.name;
         d[i] = e;
     }
-    return n;
+    return n + 1;
 }
 
 int buildSectionDefs(int section, SettingDef* d) {
@@ -1127,8 +1150,10 @@ int fillSection(int section, int expanded, int cursor, evo_rmlui_settings_params
     static char s_counter[32];
     const bool plugins = section >= 0 && section < kSectionCount &&
                          kSections[section].screen == ScreenId::SettingsPlugins;
-    std::snprintf(s_counter, sizeof s_counter, "%d %s%s", n, plugins ? "PLUGIN" : "SETTING",
-                  n == 1 ? "" : "S");
+    /* the Plugins page counts plugins, not its Marketplace row */
+    const int counted = plugins ? evo_plugins_count() : n;
+    std::snprintf(s_counter, sizeof s_counter, "%d %s%s", counted, plugins ? "PLUGIN" : "SETTING",
+                  counted == 1 ? "" : "S");
     p.counter = s_counter;
     p.row_count = visible_count;
     return visible_count;
@@ -1417,6 +1442,13 @@ bool runAction(const SettingDef& def) {
     }
 
     switch (def.key) {
+    case SettingKey::PluginMarketplace:
+        if (auto sm = Application::getInstance().getScreenManager()) {
+            evo_feedback(EVO_FB_OPEN);
+            sm->navigateTo(ScreenId::PluginMarket);
+            return true;
+        }
+        return false;
     case SettingKey::SurroundTest:
         if (auto sm = Application::getInstance().getScreenManager()) {
             evo_feedback(EVO_FB_OPEN);
@@ -1803,6 +1835,27 @@ bool SettingsSectionScreen::handleInput(uint32_t pressed, uint32_t held, uint32_
     if (pressed & PadButtons::Cross) {
         activateSelection();
         return true;
+    }
+    /* #398: Square on a plugin opens its own options */
+    if (pressed & PadButtons::Square) {
+        SettingDef d[kMaxDefs];
+        DisplaySlot slots[kMaxSlots];
+        const int m = buildSlots(d, buildSectionDefs(m_section, d), m_expandedIndex, slots);
+        if (m_selectedIndex >= 0 && m_selectedIndex < m && slots[m_selectedIndex].opt < 0 &&
+            isPluginKey(d[slots[m_selectedIndex].def].key)) {
+            evo_plugin_info_t p{};
+            if (evo_plugins_info(pluginIndex(d[slots[m_selectedIndex].def].key), &p) == 0) {
+                if (p.state == EVO_PLUGIN_STATE_RUNNING || p.state == EVO_PLUGIN_STATE_LOADING) {
+                    openPluginOptions(p.id, p.name);
+                    evo_feedback(EVO_FB_OPEN);
+                    if (auto sm = Application::getInstance().getScreenManager())
+                        sm->navigateTo(ScreenId::PluginOptions);
+                } else {
+                    toast(p.name, "Switch it on to change its options");
+                }
+            }
+            return true;
+        }
     }
     if (pressed & PadButtons::Triangle) {
         SettingDef d[kMaxDefs];

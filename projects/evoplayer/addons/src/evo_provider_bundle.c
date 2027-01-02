@@ -162,6 +162,12 @@ static void sha256_buf(const void *data, size_t n, char out[65])
     sha256_hex(&s, out);
 }
 
+/* The plugin Marketplace (#400) checks zips with the same code. */
+void evo_market_sha256(const void *data, size_t n, char out[65])
+{
+    sha256_buf(data, n, out);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Status strings                                                            */
 /* ------------------------------------------------------------------------- */

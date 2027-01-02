@@ -4,7 +4,12 @@
  * end to end (folders on disk, worker threads, results on the polling thread).
  */
 #include "evo_plugin.h"
+#include "evo_plugin_source.h"
+#include "evo_plugin_market.h"
 
+#include <zlib.h>
+
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -255,7 +260,11 @@ static void t_http_permission(void)
         "  if not r then return 'ERR ' .. e end\n"
         "  return {ok = r.ok, status = r.status, hello = evo.json.decode(r.body).hello}\n"
         "end\n"
-        "function post(u) local r = evo.http.post(u, 'a=1') return r.status end\n", 0, 0, err, &rc);
+        "function post(u) local r = evo.http.post(u, 'a=1') return r.status end\n"
+        "function head(u) local r = evo.http.get(u, nil, {max = 9})\n"
+        "  return r.body .. '|' .. tostring(r.truncated) end\n"
+        "function whole(u) local r = evo.http.get(u, nil, {max = 4096})\n"
+        "  return #r.body .. '|' .. tostring(r.truncated) end\n", 0, 0, err, &rc);
     TEST_ASSERT(vm && rc == EVO_PLUGIN_OK, err);
     g_http_calls = 0;
     char *out = NULL;
@@ -273,6 +282,13 @@ static void t_http_permission(void)
     free(out);
     rc = evo_plugin_vm_call(vm, "post", "[\"https://x.cdn.test/404\"]", &out, err, sizeof err);
     TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strcmp(out, "404") == 0, out ? out : err);
+    free(out);
+    /* {max = n}: the body is cut before it reaches Lua and says so */
+    rc = evo_plugin_vm_call(vm, "head", "[\"https://api.example.com/x\"]", &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strcmp(out, "\"{\\\"hello\\\":|true\"") == 0, out ? out : err);
+    free(out);
+    rc = evo_plugin_vm_call(vm, "whole", "[\"https://api.example.com/x\"]", &out, err, sizeof err);
+    TEST_ASSERT(rc == EVO_PLUGIN_OK && out && strcmp(out, "\"29|nil\"") == 0, out ? out : err);
     free(out);
     evo_plugin_vm_free(vm);
     TEST_PASS();
@@ -638,6 +654,647 @@ static void t_notify_kinds(void)
     TEST_PASS();
 }
 
+/* ---- #398 skip kind ------------------------------------------------------ */
+
+static void t_skip_parse(void)
+{
+    TEST_START("plugin: markers() table -> skip marks");
+    evo_plugin_skip_mark_t m[EVO_PLUGIN_SKIP_MAX];
+    const char *js =
+        "[{\"kind\":\"intro\",\"start\":30,\"stop\":95},"
+        "{\"kind\":\"credits\",\"start\":-90},"          /* last 90 s */
+        "{\"kind\":\"recap\",\"start\":0,\"end\":20},"    /* recap = intro, `end` also read */
+        "{\"kind\":\"outro\",\"start\":1400,\"stop\":9999},"   /* clamped to the duration */
+        "{\"kind\":\"preview\",\"start\":5,\"stop\":50},"      /* unknown kind */
+        "{\"kind\":\"intro\",\"start\":50,\"stop\":50.5},"     /* too short */
+        "{\"kind\":\"intro\"},"                                /* no start */
+        "{\"kind\":\"intro\",\"start\":\"10\",\"stop\":40},"   /* start not a number */
+        "7, \"x\"]";
+    int n = evo_plugin_skip_parse(js, 1500.0, m, EVO_PLUGIN_SKIP_MAX);
+    TEST_ASSERT(n == 4, "kept 4");
+    TEST_ASSERT(m[0].kind == 1 && m[0].start_sec == 30.0 && m[0].end_sec == 95.0, "intro");
+    TEST_ASSERT(m[1].kind == 2 && m[1].start_sec == 1410.0 && m[1].end_sec == 1500.0, "credits from the end");
+    TEST_ASSERT(m[2].kind == 1 && m[2].start_sec == 0.0 && m[2].end_sec == 20.0, "recap");
+    TEST_ASSERT(m[3].kind == 2 && m[3].end_sec == 1500.0, "clamped");
+    /* duration unknown: no stop = to the end; from-the-end marks cannot be placed */
+    n = evo_plugin_skip_parse("[{\"kind\":\"credits\",\"start\":600},{\"kind\":\"credits\",\"start\":-60}]", 0.0, m, 4);
+    TEST_ASSERT(n == 1 && m[0].start_sec == 600.0 && m[0].end_sec >= 1e8, "to the end, unknown length");
+    TEST_ASSERT(evo_plugin_skip_parse("{}", 100.0, m, 4) == 0, "empty Lua table");
+    TEST_ASSERT(evo_plugin_skip_parse("null", 100.0, m, 4) == 0, "nil");
+    TEST_ASSERT(evo_plugin_skip_parse("not json", 100.0, m, 4) == 0, "junk");
+    TEST_ASSERT(evo_plugin_skip_parse(NULL, 100.0, m, 4) == 0, "NULL");
+    TEST_ASSERT(evo_plugin_skip_parse(js, 1500.0, m, 2) == 2, "max");
+    TEST_PASS();
+}
+
+static evo_plugin_result_cb g_sk_cb;
+static void *g_sk_user;
+static int   g_sk_asks, g_sk_plugins = 1;
+static char  g_sk_args[1024];
+static int fake_call_kind(const char *kind, const char *fn, const char *args,
+                          evo_plugin_result_cb cb, void *user)
+{
+    if (strcmp(kind, "skip") != 0 || strcmp(fn, "markers") != 0) return 0;
+    ++g_sk_asks;
+    snprintf(g_sk_args, sizeof g_sk_args, "%s", args ? args : "");
+    g_sk_cb = cb;
+    g_sk_user = user;
+    return g_sk_plugins;
+}
+static int quiet_sink(const char *k, const char *f, const char *a) { (void)k; (void)f; (void)a; return 1; }
+
+static void t_skip_watcher(void)
+{
+    TEST_START("plugin: skip plugins asked once per file, answers merged");
+    evo_plugin_events_set_sink_for_test(quiet_sink);
+    evo_plugin_skip_set_sink_for_test(fake_call_kind);
+    g_sk_asks = 0;
+    g_sk_plugins = 2;
+    evo_plugin_skip_mark_t m[EVO_PLUGIN_SKIP_MAX];
+    unsigned gen0 = 0, gen = 0;
+
+    evo_plugin_playback_t pb = {0};
+    pb.active = 1;
+    pb.title = "Show S01E02";
+    pb.path = "evo://jellyfin/abc";
+    pb.provider = "jellyfin";
+    pb.item_id = "abc";
+    evo_plugin_events_tick(&pb, 1000);             /* length not known yet */
+    TEST_ASSERT(g_sk_asks == 0, "asked before the duration was known");
+    pb.duration = 1500.0;
+    evo_plugin_events_tick(&pb, 1100);
+    evo_plugin_events_tick(&pb, 1200);
+    TEST_ASSERT(g_sk_asks == 1, "one ask per file");
+    TEST_ASSERT(strstr(g_sk_args, "[{\"title\":\"Show S01E02\"") == g_sk_args &&
+                strstr(g_sk_args, "\"path\":\"evo://jellyfin/abc\"") && strstr(g_sk_args, "\"duration\":1500"),
+                g_sk_args);
+    TEST_ASSERT(evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, &gen0) == 0, "no marks before an answer");
+
+    /* two plugins answer; one has nothing */
+    g_sk_cb(1, "[{\"kind\":\"intro\",\"start\":60,\"stop\":150}]", NULL, g_sk_user);
+    TEST_ASSERT(evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, &gen) == 1 && gen != gen0, "first answer");
+    TEST_ASSERT(m[0].kind == 1 && m[0].start_sec == 60.0 && m[0].end_sec == 150.0, "mark");
+    gen0 = gen;
+    g_sk_cb(0, NULL, "no function markers", g_sk_user);   /* frees the context */
+    TEST_ASSERT(evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, &gen) == 1 && gen == gen0, "an error adds nothing");
+
+    /* the next file: the old marks go, and a late answer for the old file is dropped */
+    g_sk_plugins = 1;
+    pb.path = "evo://jellyfin/def";
+    pb.item_id = "def";
+    evo_plugin_events_tick(&pb, 2000);
+    TEST_ASSERT(g_sk_asks == 2, "asked for the next file");
+    TEST_ASSERT(evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, &gen) == 0 && gen != gen0, "old marks cleared");
+    evo_plugin_result_cb cb2 = g_sk_cb;
+    void *u2 = g_sk_user;
+    pb.path = "evo://jellyfin/ghi";                 /* moved on before it answered */
+    pb.item_id = "ghi";
+    evo_plugin_events_tick(&pb, 3000);
+    cb2(1, "[{\"kind\":\"credits\",\"start\":-60}]", NULL, u2);
+    TEST_ASSERT(evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, &gen) == 0, "late answer for an old file kept");
+    g_sk_cb(1, "[{\"kind\":\"credits\",\"start\":-60}]", NULL, g_sk_user);
+    TEST_ASSERT(evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, &gen) == 1 && m[0].start_sec == 1440.0, "current answer");
+
+    /* live streams are never asked; stopping clears */
+    pb.active = 0;
+    evo_plugin_events_tick(&pb, 4000);
+    TEST_ASSERT(evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, &gen) == 0, "stop clears");
+    pb.active = 1; pb.live = 1; pb.path = "http://tv/x";
+    evo_plugin_events_tick(&pb, 5000);
+    evo_plugin_events_tick(&pb, 5100);
+    TEST_ASSERT(g_sk_asks == 3, "a live stream was asked");
+
+    evo_plugin_skip_set_sink_for_test(NULL);
+    evo_plugin_events_set_sink_for_test(NULL);
+    g_sk_plugins = 1;
+    TEST_PASS();
+}
+
+static int cond_skip_running(void) { return state_of("org.evo.skipper") == EVO_PLUGIN_STATE_RUNNING; }
+static int cond_skip_marks(void)
+{
+    evo_plugin_skip_mark_t m[EVO_PLUGIN_SKIP_MAX];
+    return evo_plugin_skip_get(m, EVO_PLUGIN_SKIP_MAX, NULL) > 0;
+}
+
+static void t_skip_end_to_end(void)
+{
+    TEST_START("plugin: a Lua skip plugin's markers reach the list");
+    system("rm -rf " ROOT);
+    mkdir(ROOT, 0777);
+    make_plugin("org.evo.skipper",
+                "{\"id\":\"org.evo.skipper\",\"name\":\"K\",\"version\":\"1.0.0\",\"api\":1,\"kinds\":[\"skip\"]}",
+                "function markers(m)\n"
+                "  if m.duration < 60 then return {} end\n"
+                "  return { {kind='intro', start=10, stop=40}, {kind='credits', start=m.duration - 30} }\n"
+                "end\n");
+    evo_plugins_set_root_for_test(ROOT, "0.14.0");
+    evo_plugins_init(&kOps);
+    TEST_ASSERT(wait_for(cond_skip_running, 3000), "plugin did not start");
+    TEST_ASSERT(evo_plugins_has_kind("skip"), "has_kind skip");
+    evo_plugin_skip_begin("{\"title\":\"X\",\"duration\":600}", 600.0);
+    TEST_ASSERT(wait_for(cond_skip_marks, 3000), "no marks came back");
+    evo_plugin_skip_mark_t m[4];
+    TEST_ASSERT(evo_plugin_skip_get(m, 4, NULL) == 2, "two marks");
+    TEST_ASSERT(m[0].kind == 1 && m[0].start_sec == 10.0 && m[0].end_sec == 40.0, "intro");
+    TEST_ASSERT(m[1].kind == 2 && m[1].start_sec == 570.0 && m[1].end_sec == 600.0, "credits");
+    evo_plugin_skip_clear();
+    evo_plugins_shutdown();
+    usleep(50000);
+    TEST_PASS();
+}
+
+/* ---- #398 subtitles kind ------------------------------------------------- */
+
+static void t_subs_mapping(void)
+{
+    TEST_START("plugin: subtitles search/download tables");
+    char safe[256];
+    evo_plugin_safe_path("smb://bob:secret@nas/Movies/A.mkv?x=1", safe, sizeof safe);
+    TEST_ASSERT(strcmp(safe, "smb://nas/Movies/A.mkv") == 0, safe);
+    evo_plugin_safe_path("/mnt/usb0/A b.mkv", safe, sizeof safe);
+    TEST_ASSERT(strcmp(safe, "/mnt/usb0/A b.mkv") == 0, safe);
+    evo_plugin_safe_path("https://cdn.x/p/ep1.mp4?token=abc#t", safe, sizeof safe);
+    TEST_ASSERT(strcmp(safe, "https://cdn.x/p/ep1.mp4") == 0, safe);
+
+    char *mj = evo_plugin_subs_media_json("The Show", "", 2020, 1, 2, "smb://u:p@nas/TV/The.Show.S01E02.mkv", "8e245d9679d31e12");
+    TEST_ASSERT(mj && strstr(mj, "\"title\":\"The Show\"") && strstr(mj, "\"season\":1") &&
+                strstr(mj, "\"episode\":2") && strstr(mj, "\"file\":\"The.Show.S01E02.mkv\"") &&
+                strstr(mj, "\"path\":\"smb://nas/TV/The.Show.S01E02.mkv\"") && strstr(mj, "\"moviehash\":\"8e245d9679d31e12\"") &&
+                !strstr(mj, "u:p"), mj ? mj : "NULL");
+    free(mj);
+
+    evo_plugin_sub_cand_t c[8];
+    int n = evo_plugin_subs_parse(
+        "[{\"label\":\"The.Show.S01E02.WEB\",\"lang\":\"en\",\"id\":42},"
+        "{\"name\":\"Other\",\"language\":\"fr\",\"detail\":\"3 downloads\"},"
+        "{\"lang\":\"de\"},"                 /* no label: dropped */
+        "{\"release\":77,\"url\":\"https://x/s.zip\"}, 5]", c, 8);
+    TEST_ASSERT(n == 3, "3 rows");
+    TEST_ASSERT(strcmp(c[0].label, "The.Show.S01E02.WEB") == 0 && strcmp(c[0].lang, "en") == 0 &&
+                strstr(c[0].cand_json, "\"id\":42"), c[0].cand_json);
+    TEST_ASSERT(strcmp(c[1].label, "Other") == 0 && strcmp(c[1].lang, "fr") == 0 &&
+                strcmp(c[1].detail, "3 downloads") == 0, c[1].label);
+    TEST_ASSERT(strcmp(c[2].label, "77") == 0 && c[2].lang[0] == 0, c[2].label);
+    for (int i = 0; i < n; ++i) free(c[i].cand_json);
+    TEST_ASSERT(evo_plugin_subs_parse("{}", c, 8) == 0 && evo_plugin_subs_parse("junk", c, 8) == 0, "empty");
+
+    char *text = NULL, url[128];
+    size_t len = 0;
+    TEST_ASSERT(evo_plugin_subs_download_parse("\"1\\n00:00:01,000 --> 00:00:02,000\\nHi\\n\"", &text, &len, url, sizeof url) == 1 &&
+                text && strncmp(text, "1\n00:00:01", 10) == 0 && len == strlen(text), "text");
+    free(text);
+    TEST_ASSERT(evo_plugin_subs_download_parse("{\"text\":\"WEBVTT\"}", &text, &len, url, sizeof url) == 1 &&
+                strcmp(text, "WEBVTT") == 0, "{text}");
+    free(text);
+    TEST_ASSERT(evo_plugin_subs_download_parse("{\"url\":\"https://dl.example.com/a.zip\"}", &text, &len, url, sizeof url) == 2 &&
+                strcmp(url, "https://dl.example.com/a.zip") == 0 && !text, "{url}");
+    TEST_ASSERT(evo_plugin_subs_download_parse("{\"url\":\"file:///etc/passwd\"}", &text, &len, url, sizeof url) == 0, "file url refused");
+    TEST_ASSERT(evo_plugin_subs_download_parse("null", &text, &len, url, sizeof url) == 0, "nil");
+    TEST_ASSERT(evo_plugin_subs_download_parse("\"\"", &text, &len, url, sizeof url) == 0, "empty text");
+    TEST_PASS();
+}
+
+static volatile int g_wait_done, g_wait_ok, g_wait_late;
+static char g_wait_json[256];
+static void *waiter(void *arg)
+{
+    (void)arg;
+    char *json = NULL, err[160];
+    g_wait_ok = evo_plugins_pending_wait(
+        evo_plugins_call_async("org.evo.subs", "search", "[{\"title\":\"Movie\"}]"), 3000, &json, err, sizeof err);
+    snprintf(g_wait_json, sizeof g_wait_json, "%s", json ? json : err);
+    free(json);
+    /* a waiter that gives up first: the late result must not touch freed memory */
+    g_wait_late = !evo_plugins_pending_wait(evo_plugins_call_async("org.evo.subs", "search", "[{\"title\":\"Late\"}]"), 0, &json, err, sizeof err) &&
+                  strcmp(err, "timed out") == 0;
+    g_wait_done = 1;
+    return NULL;
+}
+static int cond_subs_running(void) { return state_of("org.evo.subs") == EVO_PLUGIN_STATE_RUNNING; }
+static int cond_wait_done(void) { return g_wait_done; }
+
+static void t_subs_wait_from_worker(void)
+{
+    TEST_START("plugin: a worker thread waits for a plugin's answer");
+    system("rm -rf " ROOT);
+    mkdir(ROOT, 0777);
+    make_plugin("org.evo.subs",
+                "{\"id\":\"org.evo.subs\",\"name\":\"Subs\",\"version\":\"1.0.0\",\"api\":1,\"kinds\":[\"subtitles\"]}",
+                "function search(m) return { {label = m.title .. '.WEB', lang = 'en'} } end\n");
+    evo_plugins_set_root_for_test(ROOT, "0.14.0");
+    evo_plugins_init(&kOps);
+    TEST_ASSERT(wait_for(cond_subs_running, 3000), "plugin did not start");
+    char ids[4][EVO_PLUGIN_ID_MAX], names[4][64];
+    TEST_ASSERT(evo_plugins_list_kind("subtitles", ids, names, 4) == 1 && strcmp(ids[0], "org.evo.subs") == 0 &&
+                strcmp(names[0], "Subs") == 0, "list_kind");
+    TEST_ASSERT(evo_plugins_list_kind("skip", ids, names, 4) == 0, "list_kind other");
+    g_wait_done = 0;
+    pthread_t t;
+    pthread_create(&t, NULL, waiter, NULL);
+    TEST_ASSERT(wait_for(cond_wait_done, 5000), "waiter stuck");
+    pthread_join(t, NULL);
+    /* a Lua table has no key order: check the parts */
+    TEST_ASSERT(g_wait_ok && g_wait_json[0] == '[' && strstr(g_wait_json, "\"label\":\"Movie.WEB\"") &&
+                strstr(g_wait_json, "\"lang\":\"en\""), g_wait_json);
+    TEST_ASSERT(g_wait_late, "timeout");
+    for (int i = 0; i < 100; ++i) { evo_plugins_poll(); usleep(10000); }   /* the late answer lands */
+    char *json = NULL, err[64];
+    TEST_ASSERT(!evo_plugins_pending_wait(evo_plugins_call_async("org.evo.none", "x", NULL), 10, &json, err, sizeof err) &&
+                strcmp(err, "not running") == 0, err);
+    evo_plugins_shutdown();
+    usleep(50000);
+    TEST_PASS();
+}
+
+/* ---- #398 source kind ---------------------------------------------------- */
+
+static void t_source_mapping(void)
+{
+    TEST_START("plugin: source tables -> provider items and streams");
+    char pid[32];
+    evo_plugin_source_provider_id("org.Example.tv", pid, sizeof pid);
+    TEST_ASSERT(strcmp(pid, "org-example-tv") == 0 && evo_provider_id_valid(pid), pid);
+    evo_plugin_source_provider_id("org.example.a-very-long-plugin-name.here", pid, sizeof pid);
+    TEST_ASSERT(strlen(pid) < EVO_PROVIDER_MAX_ID && evo_provider_id_valid(pid), pid);
+
+    static evo_provider_item_t it[8];
+    int more = 0;
+    int n = evo_plugin_source_items(
+        "{\"items\":[{\"id\":\"f1\",\"title\":\"Films\",\"folder\":true,\"duration\":50},"
+        "{\"id\":\"m1\",\"name\":\"Night of the Living Dead\",\"subtitle\":\"1968\",\"plot\":\"Zombies.\","
+        "\"poster\":\"https://x/p.jpg\",\"backdrop\":\"file:///etc/x\",\"duration\":5760,\"rating\":7.8},"
+        "{\"id\":\"c1\",\"title\":\"News\",\"kind\":\"channel\",\"duration\":99},"
+        "{\"title\":\"no id\"},{\"id\":\"x\"},3],\"more\":true}", "root", it, 8, &more);
+    TEST_ASSERT(n == 3 && more == 1, "3 rows, more");
+    TEST_ASSERT(it[0].is_folder && it[0].kind == EVO_MEDIA_FOLDER && it[0].duration_sec == 0 &&
+                strcmp(it[0].parent_id, "root") == 0, "folder");
+    TEST_ASSERT(strcmp(it[1].title, "Night of the Living Dead") == 0 && strcmp(it[1].overview, "Zombies.") == 0 &&
+                strcmp(it[1].art_url, "https://x/p.jpg") == 0 && it[1].backdrop_url[0] == 0 &&
+                it[1].duration_sec == 5760 && strcmp(it[1].rating, "7.8") == 0 && it[1].kind == EVO_MEDIA_VIDEO, "movie");
+    TEST_ASSERT(it[2].is_live && it[2].kind == EVO_MEDIA_STREAM && it[2].duration_sec == 0, "channel");
+    n = evo_plugin_source_items("[{\"id\":\"a\",\"title\":\"A\"}]", "", it, 8, &more);
+    TEST_ASSERT(n == 1 && more == 0, "plain list");
+    TEST_ASSERT(evo_plugin_source_items("{}", "", it, 8, &more) == 0 && evo_plugin_source_items("junk", "", it, 8, &more) == 0, "empty");
+
+    static evo_stream_choice_t ch[4];
+    n = evo_plugin_source_streams("\"https://cdn/x.m3u8\"", ch, 4);
+    TEST_ASSERT(n == 1 && strcmp(ch[0].url, "https://cdn/x.m3u8") == 0 && strcmp(ch[0].label, "Direct") == 0, "string");
+    n = evo_plugin_source_streams(
+        "[{\"url\":\"https://a/1080.mp4\",\"label\":\"1080p\",\"headers\":{\"Referer\":\"https://a/\",\"X-Bad\":\"1\\r\\nEvil: 1\"},"
+        "\"subtitle\":\"https://a/s.srt\",\"height\":1080},"
+        "{\"url\":\"rtmp://nope\"},\"ftp://no\",{\"url\":\"http://b/live.ts\",\"live\":true}]", ch, 4);
+    TEST_ASSERT(n == 2, "2 streams");
+    TEST_ASSERT(strcmp(ch[0].label, "1080p") == 0 && strcmp(ch[0].headers, "Referer: https://a/\r\n") == 0 &&
+                strcmp(ch[0].sub_url, "https://a/s.srt") == 0 && ch[0].height == 1080, ch[0].headers);
+    TEST_ASSERT(ch[1].is_live && strcmp(ch[1].url, "http://b/live.ts") == 0, "live");
+    TEST_ASSERT(evo_plugin_source_streams("null", ch, 4) == 0, "nil");
+    TEST_PASS();
+}
+
+static int g_src_cb, g_src_ok, g_src_n, g_src_more;
+static char g_src_first[192];
+static void on_src_items(int ok, const evo_provider_item_t *items, int count, int has_more, void *ud)
+{
+    (void)ud;
+    ++g_src_cb; g_src_ok = ok; g_src_n = count; g_src_more = has_more;
+    snprintf(g_src_first, sizeof g_src_first, "%s", count > 0 ? items[0].title : "");
+}
+static void on_src_streams(int ok, const evo_stream_choice_t *c, int count, void *ud)
+{
+    (void)ud;
+    ++g_src_cb; g_src_ok = ok; g_src_n = count;
+    snprintf(g_src_first, sizeof g_src_first, "%s", count > 0 ? c[0].url : "");
+}
+static int cond_src_running(void) { return state_of("org.evo.tv") == EVO_PLUGIN_STATE_RUNNING; }
+static int cond_src_cb(void) { return g_src_cb > 0; }
+
+static void t_source_end_to_end(void)
+{
+    TEST_START("plugin: a Lua source plugin is a provider");
+    system("rm -rf " ROOT);
+    mkdir(ROOT, 0777);
+    make_plugin("org.evo.tv",
+                "{\"id\":\"org.evo.tv\",\"name\":\"Test TV\",\"version\":\"1.0.0\",\"api\":1,\"kinds\":[\"source\"],\"permissions\":[\"network:cdn.example.com\"]}",
+                "function list(parent, page)\n"
+                "  if parent == '' then return {items = {{id = 'news', title = 'News', folder = true}}, more = false} end\n"
+                "  return {{id = parent .. '/1', title = 'Item ' .. page}}\n"
+                "end\n"
+                "function search(q) return {{id = 's', title = 'Found ' .. q}} end\n"
+                "function resolve(id) return {url = 'https://cdn.example.com/' .. id .. '.m3u8', live = true} end\n");
+    evo_plugins_set_root_for_test(ROOT, "0.14.0");
+    evo_plugins_init(&kOps);
+    TEST_ASSERT(wait_for(cond_src_running, 3000), "plugin did not start");
+    const int before = evo_provider_count();
+    evo_plugin_source_sync();
+    const evo_provider_t *p = evo_provider_find("org-evo-tv");
+    TEST_ASSERT(p && evo_provider_count() == before + 1 && strcmp(p->name, "Test TV") == 0 &&
+                evo_provider_is_enabled("org-evo-tv") && p->is_configured(), "registered");
+    evo_plugin_source_sync();
+    TEST_ASSERT(evo_provider_count() == before + 1, "registered twice");
+
+    g_src_cb = 0;
+    TEST_ASSERT(p->list_catalog("", 0, on_src_items, NULL) == 0, "list queued");
+    TEST_ASSERT(wait_for(cond_src_cb, 3000) && g_src_ok && g_src_n == 1 && strcmp(g_src_first, "News") == 0, g_src_first);
+    g_src_cb = 0;
+    TEST_ASSERT(p->list_catalog("news", 2, on_src_items, NULL) == 0, "list child");
+    TEST_ASSERT(wait_for(cond_src_cb, 3000) && g_src_n == 1 && strcmp(g_src_first, "Item 2") == 0, g_src_first);
+    g_src_cb = 0;
+    TEST_ASSERT(p->search("cats", 0, on_src_items, NULL) == 0, "search");
+    TEST_ASSERT(wait_for(cond_src_cb, 3000) && strcmp(g_src_first, "Found cats") == 0, g_src_first);
+    g_src_cb = 0;
+    TEST_ASSERT(p->resolve("news/1", on_src_streams, NULL) == 0, "resolve");
+    TEST_ASSERT(wait_for(cond_src_cb, 3000) && g_src_ok && strcmp(g_src_first, "https://cdn.example.com/news/1.m3u8") == 0, g_src_first);
+
+    /* turned off: it leaves the provider list, and its calls are refused */
+    evo_plugins_set_enabled("org.evo.tv", 0);
+    evo_plugin_source_sync();
+    TEST_ASSERT(!evo_provider_find("org-evo-tv") && evo_provider_count() == before, "still listed");
+    TEST_ASSERT(p->list_catalog("", 0, on_src_items, NULL) < 0, "call on a stopped plugin accepted");
+    evo_plugins_set_enabled("org.evo.tv", 1);
+    TEST_ASSERT(wait_for(cond_src_running, 3000), "restart");
+    evo_plugin_source_sync();
+    TEST_ASSERT(evo_provider_find("org-evo-tv") == p, "same slot after restart");
+    evo_plugins_shutdown();
+    evo_plugin_source_sync();
+    TEST_ASSERT(!evo_provider_find("org-evo-tv"), "gone after shutdown");
+    usleep(50000);
+    TEST_PASS();
+}
+
+/* ---- #398 playback kind -------------------------------------------------- */
+
+static void t_playback_tables(void)
+{
+    TEST_START("plugin: playback actions and player commands");
+    evo_plugin_action_t a[4];
+    int n = evo_plugin_actions_parse(
+        "[{\"id\":\"m30\",\"label\":\"Sleep in 30 minutes\"},{\"id\":\"x\"},"
+        "{\"id\":7,\"label\":\"Seven\",\"detail\":\"d\"},\"junk\"]", a, 4);
+    TEST_ASSERT(n == 2 && strcmp(a[0].id, "m30") == 0 && strcmp(a[0].label, "Sleep in 30 minutes") == 0 &&
+                a[0].detail[0] == 0 && strcmp(a[1].id, "7") == 0 && strcmp(a[1].detail, "d") == 0, "actions");
+    TEST_ASSERT(evo_plugin_actions_parse("{}", a, 4) == 0 && evo_plugin_actions_parse(NULL, a, 4) == 0, "empty");
+
+    evo_plugin_cmds_t c;
+    TEST_ASSERT(evo_plugin_cmds_parse("{\"pause\":true}", &c) == 1 && c.set_pause && c.pause && !c.stop, "pause");
+    TEST_ASSERT(evo_plugin_cmds_parse("{\"pause\":false}", &c) == 1 && c.set_pause && !c.pause, "resume");
+    TEST_ASSERT(evo_plugin_cmds_parse("{\"stop\":true,\"seek\":-5,\"seek_by\":-30}", &c) == 1 && c.stop &&
+                !c.set_seek && c.set_seek_by && c.seek_by == -30.0, "stop, bad seek dropped");
+    TEST_ASSERT(evo_plugin_cmds_parse("{\"seek\":120.5,\"next\":true}", &c) == 1 && c.set_seek && c.seek == 120.5 && c.next, "seek next");
+    TEST_ASSERT(evo_plugin_cmds_parse("{\"pause\":1,\"stop\":\"yes\"}", &c) == 0, "wrong types do nothing");
+    TEST_ASSERT(evo_plugin_cmds_parse("null", &c) == 0 && evo_plugin_cmds_parse("{}", &c) == 0 &&
+                evo_plugin_cmds_parse("[]", &c) == 0, "nothing");
+    TEST_PASS();
+}
+
+/* ---- #400 Marketplace ------------------------------------------------------ */
+
+/* A stored (uncompressed) zip of n files, built here so the test needs no fixtures. */
+static unsigned char *make_zip(const char *const *names, const char *const *bodies, int n, size_t *len)
+{
+    unsigned char *z = (unsigned char *)calloc(1, 64 * 1024);
+    size_t p = 0, offs[16];
+    #define W16(v) do { z[p++] = (unsigned char)((v) & 0xff); z[p++] = (unsigned char)(((v) >> 8) & 0xff); } while (0)
+    #define W32(v) do { W16((v) & 0xffff); W16(((v) >> 16) & 0xffff); } while (0)
+    for (int i = 0; i < n; ++i) {
+        const unsigned nl = (unsigned)strlen(names[i]), bl = (unsigned)strlen(bodies[i]);
+        const unsigned long crc = crc32(0L, (const unsigned char *)bodies[i], bl);
+        offs[i] = p;
+        W32(0x04034b50u); W16(20); W16(0); W16(0); W16(0); W16(0); W32(crc); W32(bl); W32(bl); W16(nl); W16(0);
+        memcpy(z + p, names[i], nl); p += nl;
+        memcpy(z + p, bodies[i], bl); p += bl;
+    }
+    const size_t cd = p;
+    for (int i = 0; i < n; ++i) {
+        const unsigned nl = (unsigned)strlen(names[i]), bl = (unsigned)strlen(bodies[i]);
+        const unsigned long crc = crc32(0L, (const unsigned char *)bodies[i], bl);
+        W32(0x02014b50u); W16(20); W16(20); W16(0); W16(0); W16(0); W16(0); W32(crc); W32(bl); W32(bl);
+        W16(nl); W16(0); W16(0); W16(0); W16(0); W32(0); W32((unsigned)offs[i]);
+        memcpy(z + p, names[i], nl); p += nl;
+    }
+    const size_t cds = p - cd;
+    W32(0x06054b50u); W16(0); W16(0); W16(n); W16(n); W32((unsigned)cds); W32((unsigned)cd); W16(0);
+    #undef W16
+    #undef W32
+    *len = p;
+    return z;
+}
+
+static int file_has(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char buf[512] = {0};
+    fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    return strstr(buf, text) != NULL;
+}
+
+static void t_market_index(void)
+{
+    TEST_START("market: index.json parsing and versions");
+    static evo_market_entry_t e[8];
+    const char *sha = "b3dc7e1103c720238f7d17ecf0f4cf65edeef968f289943100f21a0e34aba208";
+    char js[4096];
+    snprintf(js, sizeof js,
+        "{\"format\":1,\"plugins\":["
+        "{\"id\":\"org.a.one\",\"name\":\"One\",\"version\":\"1.2.0\",\"api\":1,\"kinds\":[\"source\",\"skip\"],"
+        "\"permissions\":[\"network:x.com\"],\"zip\":\"https://h/one.zip\",\"sha256\":\"%s\",\"size\":99,\"icon\":\"https://h/i.png\"},"
+        "{\"id\":\"org.a.bad\",\"name\":\"Bad\",\"version\":\"one\",\"api\":1,\"zip\":\"https://h/b.zip\",\"sha256\":\"%s\"},"
+        "{\"id\":\"org.a.nozip\",\"name\":\"NoZip\",\"version\":\"1.0.0\",\"api\":1,\"sha256\":\"%s\"},"
+        "{\"id\":\"org.a.badsha\",\"name\":\"X\",\"version\":\"1.0.0\",\"api\":1,\"zip\":\"https://h/x.zip\",\"sha256\":\"ABC\"},"
+        "7]}", sha, sha, sha);
+    TEST_ASSERT(evo_market_parse_index(js, e, 8) == 1, "one good entry");
+    TEST_ASSERT(strcmp(e[0].id, "org.a.one") == 0 && strcmp(e[0].kinds, "source, skip") == 0 &&
+                strcmp(e[0].permissions, "network:x.com") == 0 && e[0].size == 99, e[0].kinds);
+    TEST_ASSERT(evo_market_parse_index("[]", e, 8) == -1 && evo_market_parse_index("junk", e, 8) == -1 &&
+                evo_market_parse_index("{\"plugins\":[]}", e, 8) == 0, "junk");
+    TEST_ASSERT(evo_market_version_cmp("1.10.0", "1.9.3") > 0 && evo_market_version_cmp("1.0.0", "1.0.0") == 0, "cmp");
+    char sum[65];
+    evo_market_sha256("abc", 3, sum);
+    TEST_ASSERT(strcmp(sum, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0, sum);
+    TEST_PASS();
+}
+
+static int cond_mk_running(void) { return state_of("org.evo.mk") == EVO_PLUGIN_STATE_RUNNING; }
+
+static void t_market_install(void)
+{
+    TEST_START("market: install, refuse bad zips, update, remove");
+    system("rm -rf " ROOT);
+    mkdir(ROOT, 0777);
+    evo_plugins_set_root_for_test(ROOT, "0.14.0");
+    evo_plugins_init(&kOps);
+    const int before = evo_plugins_count();
+
+    const char *names[] = {"plugin.json", "main.lua", "lib/util.lua"};
+    const char *v1[] = {"{\"id\":\"org.evo.mk\",\"name\":\"Mk\",\"version\":\"1.0.0\",\"api\":1,\"permissions\":[\"settings\"]}",
+                        "function hi() return 'v1' end evo.settings.set('k', 'kept')\n", "-- util\n"};
+    size_t len = 0;
+    unsigned char *zip = make_zip(names, v1, 3, &len);
+    evo_market_entry_t e;
+    memset(&e, 0, sizeof e);
+    snprintf(e.id, sizeof e.id, "org.evo.mk");
+    snprintf(e.version, sizeof e.version, "1.0.0");
+    evo_market_sha256(zip, len, e.sha256);
+    char err[160] = {0};
+
+    /* a damaged download is refused and leaves nothing */
+    char good[65];
+    snprintf(good, sizeof good, "%s", e.sha256);
+    e.sha256[0] = e.sha256[0] == 'a' ? 'b' : 'a';
+    TEST_ASSERT(evo_market_install(&e, zip, len, ROOT, "0.14.0", err, sizeof err) != 0 && strstr(err, "checksum"), err);
+    struct stat st;
+    TEST_ASSERT(stat(ROOT "/org.evo.mk", &st) != 0 && stat(ROOT "/.tmp-org.evo.mk", &st) != 0, "left behind");
+    snprintf(e.sha256, sizeof e.sha256, "%s", good);
+
+    TEST_ASSERT(evo_market_install(&e, zip, len, ROOT, "0.14.0", err, sizeof err) == 0, err);
+    TEST_ASSERT(file_has(ROOT "/org.evo.mk/main.lua", "v1") && file_has(ROOT "/org.evo.mk/lib/util.lua", "util") &&
+                stat(ROOT "/.tmp-org.evo.mk", &st) != 0, "files");
+    TEST_ASSERT(evo_plugins_reload("org.evo.mk", err, sizeof err) == 0 && evo_plugins_count() == before + 1, err);
+    TEST_ASSERT(wait_for(cond_mk_running, 3000), "did not start after install");
+    g_cb_count = 0;
+    evo_plugins_call("org.evo.mk", "hi", NULL, on_result, NULL);
+    TEST_ASSERT(wait_for(cond_one_cb, 3000) && strcmp(g_cb_json, "\"v1\"") == 0, g_cb_json);
+
+    /* a zip whose manifest does not load: refused, the installed version stays */
+    const char *broken[] = {"plugin.json", "main.lua"};
+    const char *bb[] = {"{\"id\":\"org.evo.mk\",\"name\":\"Mk\",\"version\":\"2.0.0\",\"api\":99}", "x()"};
+    size_t blen = 0;
+    unsigned char *bz = make_zip(broken, bb, 2, &blen);
+    evo_market_entry_t e2 = e;
+    snprintf(e2.version, sizeof e2.version, "2.0.0");
+    evo_market_sha256(bz, blen, e2.sha256);
+    TEST_ASSERT(evo_market_install(&e2, bz, blen, ROOT, "0.14.0", err, sizeof err) != 0 && strstr(err, "plugin.json"), err);
+    TEST_ASSERT(file_has(ROOT "/org.evo.mk/main.lua", "v1") && stat(ROOT "/.tmp-org.evo.mk", &st) != 0, "old version damaged");
+    free(bz);
+
+    /* unsafe paths are refused */
+    const char *evil[] = {"plugin.json", "../evil.lua"};
+    const char *eb[] = {v1[0], "x"};
+    bz = make_zip(evil, eb, 2, &blen);
+    evo_market_sha256(bz, blen, e.sha256);
+    TEST_ASSERT(evo_market_install(&e, bz, blen, ROOT, "0.14.0", err, sizeof err) != 0 && strstr(err, "unsafe"), err);
+    TEST_ASSERT(stat(ROOT "/../evil.lua", &st) != 0, "wrote outside");
+    free(bz);
+
+    /* an update replaces the code and keeps what the plugin stored */
+    TEST_ASSERT(file_has(ROOT "/org.evo.mk/settings.json", "kept"), "settings not written");
+    const char *v2[] = {"{\"id\":\"org.evo.mk\",\"name\":\"Mk\",\"version\":\"1.1.0\",\"api\":1,\"permissions\":[\"settings\"]}",
+                        "function hi() return 'v2:' .. tostring(evo.settings.get('k')) end\n"};
+    bz = make_zip(names, v2, 2, &blen);
+    evo_market_entry_t e3 = e;
+    snprintf(e3.version, sizeof e3.version, "1.1.0");
+    evo_market_sha256(bz, blen, e3.sha256);
+    TEST_ASSERT(evo_market_install(&e3, bz, blen, ROOT, "0.14.0", err, sizeof err) == 0, err);
+    TEST_ASSERT(evo_plugins_reload("org.evo.mk", err, sizeof err) == 0 && evo_plugins_count() == before + 1, "reload twice counted twice");
+    TEST_ASSERT(wait_for(cond_mk_running, 3000), "did not restart after update");
+    g_cb_count = 0;
+    evo_plugins_call("org.evo.mk", "hi", NULL, on_result, NULL);
+    TEST_ASSERT(wait_for(cond_one_cb, 3000) && strcmp(g_cb_json, "\"v2:kept\"") == 0, g_cb_json);
+    TEST_ASSERT(stat(ROOT "/org.evo.mk/lib/util.lua", &st) != 0, "old files stayed");
+    free(bz);
+
+    /* remove */
+    TEST_ASSERT(evo_plugins_forget("org.evo.mk") == 0 && evo_market_remove(ROOT, "org.evo.mk") == 0, "remove");
+    TEST_ASSERT(stat(ROOT "/org.evo.mk", &st) != 0 && evo_plugins_count() == before, "still there");
+    TEST_ASSERT(evo_plugins_call("org.evo.mk", "hi", NULL, on_result, NULL) != 0, "removed plugin took a call");
+    TEST_ASSERT(evo_market_remove(ROOT, "../x") != 0, "remove outside");
+    /* and it can come back */
+    snprintf(e.sha256, sizeof e.sha256, "%s", good);
+    TEST_ASSERT(evo_market_install(&e, zip, len, ROOT, "0.14.0", err, sizeof err) == 0 &&
+                evo_plugins_reload("org.evo.mk", err, sizeof err) == 0 && evo_plugins_count() == before + 1, err);
+    free(zip);
+    evo_plugins_shutdown();
+    usleep(50000);
+    TEST_PASS();
+}
+
+/* ---- #398 metadata kind ---------------------------------------------------- */
+
+static evo_plugin_result_cb g_mt_cb;
+static void *g_mt_user;
+static int g_mt_asks;
+static char g_mt_args[1024];
+static int fake_meta_call(const char *kind, const char *fn, const char *args, evo_plugin_result_cb cb, void *user)
+{
+    if (strcmp(kind, "metadata") != 0 || strcmp(fn, "lookup") != 0) return 0;
+    ++g_mt_asks;
+    snprintf(g_mt_args, sizeof g_mt_args, "%s", args ? args : "");
+    g_mt_cb = cb;
+    g_mt_user = user;
+    return 1;
+}
+static char g_mt_last[1024];
+static int meta_sink(const char *k, const char *f, const char *a)
+{
+    if (strcmp(k, "scrobbler") == 0) snprintf(g_mt_last, sizeof g_mt_last, "%s:%s", f, a);
+    return 1;
+}
+
+static void t_metadata(void)
+{
+    TEST_START("plugin: metadata lookup, merged into the media table");
+    evo_plugin_meta_t m;
+    TEST_ASSERT(evo_plugin_meta_parse("{\"title\":\"The Fellowship\",\"year\":\"2001\",\"imdb\":\"tt0120737\","
+                                      "\"poster\":\"file:///x\",\"season\":-1}", &m) == 1 &&
+                strcmp(m.title, "The Fellowship") == 0 && m.year == 2001 && m.season == 0 && m.poster[0] == 0 &&
+                strcmp(m.imdb, "tt0120737") == 0, "parse");
+    TEST_ASSERT(evo_plugin_meta_parse("{\"year\":1999}", &m) == 0 && evo_plugin_meta_parse("[]", &m) == 0 &&
+                evo_plugin_meta_parse(NULL, &m) == 0, "nothing to show");
+
+    evo_plugin_events_set_sink_for_test(meta_sink);
+    evo_plugin_meta_set_sink_for_test(fake_meta_call);
+    evo_plugin_skip_set_sink_for_test(fake_call_kind);   /* keep skip asks away from the registry */
+    g_mt_asks = 0;
+    evo_plugin_playback_t pb = {0};
+    pb.active = 1;
+    pb.duration = 1400;
+    pb.title = "Show S01E02";
+    pb.path = "/mnt/usb0/Show.S01E02.mkv";
+    pb.provider = "";
+    pb.item_id = "";
+    g_mt_last[0] = 0;
+    evo_plugin_events_tick(&pb, 1000);
+    TEST_ASSERT(g_mt_asks == 1 && strstr(g_mt_args, "\"file\":\"Show.S01E02.mkv\""), g_mt_args);
+    TEST_ASSERT(g_mt_last[0] == 0, "on_start did not wait for the metadata answer");
+    g_mt_cb(1, "{\"show\":\"The Show\",\"title\":\"Pilot\",\"season\":1,\"episode\":2,\"year\":2020}", NULL, g_mt_user);
+    unsigned gen = 0;
+    TEST_ASSERT(evo_plugin_meta_get(&m, &gen) == 1 && strcmp(m.show, "The Show") == 0 && m.episode == 2, "stored");
+    evo_plugin_events_tick(&pb, 1500);                 /* the answer is in: on_start goes, with it */
+    TEST_ASSERT(strstr(g_mt_last, "on_start:") && strstr(g_mt_last, "\"show\":\"The Show\""), g_mt_last);
+    pb.paused = 1;
+    evo_plugin_events_tick(&pb, 2000);
+    TEST_ASSERT(strstr(g_mt_last, "on_pause:") && strstr(g_mt_last, "\"title\":\"Pilot\"") &&
+                strstr(g_mt_last, "\"show\":\"The Show\"") && strstr(g_mt_last, "\"season\":1") &&
+                strstr(g_mt_last, "\"episode\":2"), g_mt_last);
+
+    /* the next file: the old answer is gone before anyone hears of it */
+    pb.paused = 0;
+    pb.path = "/mnt/usb0/Other.mkv";
+    pb.title = "";
+    evo_plugin_events_tick(&pb, 3000);
+    TEST_ASSERT(evo_plugin_meta_get(&m, NULL) == 0 && g_mt_asks == 2, "cleared");
+    TEST_ASSERT(strstr(g_mt_last, "on_stop:"), "old file not stopped first");
+    evo_plugin_events_tick(&pb, 4000);                 /* no answer yet: still held */
+    TEST_ASSERT(!strstr(g_mt_last, "on_start:"), g_mt_last);
+    evo_plugin_events_tick(&pb, 6100);                 /* 3 s without an answer: it goes anyway */
+    TEST_ASSERT(strstr(g_mt_last, "on_start:") && strstr(g_mt_last, "\"title\":\"Other.mkv\"") &&
+                !strstr(g_mt_last, "The Show"), g_mt_last);
+
+    /* media-server items are never looked up */
+    pb.active = 0;
+    evo_plugin_events_tick(&pb, 7000);
+    pb.active = 1; pb.path = "evo://jellyfin/x"; pb.provider = "jellyfin"; pb.item_id = "x";
+    evo_plugin_events_tick(&pb, 8000);
+    TEST_ASSERT(g_mt_asks == 2, "a server item was looked up");
+
+    evo_plugin_meta_set_sink_for_test(NULL);
+    evo_plugin_skip_set_sink_for_test(NULL);
+    evo_plugin_events_set_sink_for_test(NULL);
+    TEST_PASS();
+}
+
 void test_cov_plugin(void)
 {
     printf("\n--- Plugins (#397) ---\n");
@@ -654,4 +1311,15 @@ void test_cov_plugin(void)
     t_registry();
     t_events_watcher();
     t_notify_kinds();
+    t_skip_parse();
+    t_skip_watcher();
+    t_skip_end_to_end();
+    t_subs_mapping();
+    t_subs_wait_from_worker();
+    t_source_mapping();
+    t_source_end_to_end();
+    t_playback_tables();
+    t_market_index();
+    t_market_install();
+    t_metadata();
 }

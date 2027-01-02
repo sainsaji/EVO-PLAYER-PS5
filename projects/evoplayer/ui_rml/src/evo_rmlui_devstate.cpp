@@ -66,6 +66,9 @@ const char* screen_name(int id)
     case 33: return "SettingsAudio";
     case 35: return "ChapterPicker";
     case 36: return "SubtitleFile";
+    case 40: return "PlayerMenu";
+    case 41: return "PluginMarket";
+    case 42: return "PluginOptions";
     default: return "?";
     }
 }

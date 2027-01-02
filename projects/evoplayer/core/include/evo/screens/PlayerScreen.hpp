@@ -79,6 +79,12 @@ private:
     int      m_chapKeyDir = 0;          /* -1 L1, +1 R1, 0 none down */
     uint64_t m_chapKeyDownMs = 0;
     bool     m_chapKeyFired = false;
+    /* #398: Options. A press toggles the stats on release; held
+     * kMenuHoldMs it opens the player menu (plugin actions). */
+    bool     m_optDown = false;
+    uint64_t m_optDownMs = 0;
+    bool     m_optFired = false;
+    uint64_t m_lastPluginTickMs = 0;   /* playback plugins: on_tick every 5 s */
     bool m_showStatsForNerds = false;
 };
 
