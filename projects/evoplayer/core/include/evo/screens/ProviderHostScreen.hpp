@@ -157,6 +157,7 @@ private:
     /* #101: the chooser (see enterPicker). */
     bool m_picking = false;
     int  m_pickIndex = 0;
+    int  m_pickScroll = 0;    /* first chooser row on screen: the list can be longer than a page */
     std::vector<std::string> m_pickIds;
     std::vector<std::string> m_pickDetail;
 

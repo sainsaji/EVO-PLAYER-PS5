@@ -809,14 +809,21 @@ void ProviderHostScreen::renderPicker(uint32_t* framebuffer, int width, int heig
     params.cursor_index = total ? m_pickIndex : -1;
     int rows = std::min(EVO_RMLUI_LIST_ROWS, total);
     params.row_count = rows;
+    /* Keep the cursor on screen: more providers than a page (plugin sources
+     * join the list) scroll instead of the cursor leaving the rows. */
+    if (m_pickIndex < m_pickScroll) m_pickScroll = m_pickIndex;
+    if (m_pickIndex >= m_pickScroll + rows) m_pickScroll = m_pickIndex - rows + 1;
+    if (m_pickScroll > total - rows) m_pickScroll = total - rows;
+    if (m_pickScroll < 0) m_pickScroll = 0;
     std::string rowDetails[EVO_RMLUI_LIST_ROWS];
     for (int i = 0; i < rows; ++i) {
-        const evo_provider_t* p = evo_provider_find(m_pickIds[i].c_str());
+        const int idx = m_pickScroll + i;
+        const evo_provider_t* p = evo_provider_find(m_pickIds[idx].c_str());
         bool web = p && (p->caps & EVO_PROVIDER_CAP_WEBUI) && !isNativeWeb(p);
         bool server = p && isNativeWeb(p);
-        params.rows[i].title = p ? p->name : m_pickIds[i].c_str();
-        const bool isFocused = (!railFocused && i == m_pickIndex);
-        rowDetails[i] = m_pickDetail[i];
+        params.rows[i].title = p ? p->name : m_pickIds[idx].c_str();
+        const bool isFocused = (!railFocused && idx == m_pickIndex);
+        rowDetails[i] = m_pickDetail[idx];
         if (isFocused && p && p->is_configured && p->is_configured()) {
             rowDetails[i] += "  \u00b7  OPTIONS to edit";
         }
